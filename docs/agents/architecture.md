@@ -78,13 +78,15 @@ description (`v=<SCHEMA_VERSION>`).
 | Incremental | existing records | `docs-agent-mcp/pipelines/incremental-pipeline.py` |
 | Shared TEI / truncation | — | `docs-agent-mcp/pipelines/utils.py` |
 
-Gap: chunking is bounded in characters; TEI is bounded in tokens. With BAAI/bge-base-en-v1.5
-(512 tokens), inputs up to ~1400 characters are safely accommodated (even for dense Katib YAML). Related: Issue #181.
+Gap: chunking is bounded in characters; TEI is bounded in tokens. Dense YAML
+and Go overflow (~1000 chars can still 413 on `all-mpnet-base-v2`). Switching to
+`BAAI/bge-base-en-v1.5` (512 tokens, ~1400 chars) is supported via configuration
+(`maxTeiInputChars`, `bgeQueryPrefix`, `max_tei_chars`, `embeddings_model_id`). Related: Issue #181.
 
 ### 3. Vector database — `area/embeddings`
 
-One TEI InferenceService (`BAAI/bge-base-en-v1.5`, 768-d,
-IVF_FLAT COSINE) is shared by runtime MCP and ingestion. Three collections,
+One TEI InferenceService (`sentence-transformers/all-mpnet-base-v2`, 768-d,
+IVF_FLAT COSINE; `BAAI/bge-base-en-v1.5` supported via config) is shared by runtime MCP and ingestion. Three collections,
 three schemas. Hybrid BM25+dense search is not enabled.
 
 Collection strategy (one collection + partitions vs three collections) is an

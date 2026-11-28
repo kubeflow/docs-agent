@@ -226,17 +226,19 @@ def embed_chunk_records(
     *,
     embeddings_service_url: str,
     embedding_batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
+    max_tei_chars: int | None = None,
 ) -> list[dict[str, Any]]:
     """Embed every chunk via production TEI and validate 768-d vectors."""
     if not records:
         return records
 
     batch_size = max(1, int(embedding_batch_size))
-    texts = [truncate_for_tei(record["content_text"]) for record in records]
+    texts = [truncate_for_tei(record["content_text"], max_chars=max_tei_chars) for record in records]
     vectors = embed_texts(
         texts,
         embeddings_service_url,
         batch_size=batch_size,
+        max_chars=max_tei_chars,
     )
     validate_embedding_vectors(vectors)
 
