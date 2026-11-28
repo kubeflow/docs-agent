@@ -610,8 +610,8 @@ if data.get('citations'):
 </tr>
 <tr>
 <td><code>EMBEDDING_MODEL</code></td>
-<td><code>BAAI/bge-base-en-v1.5</code></td>
-<td>Embedding model</td>
+<td><code>sentence-transformers/all-mpnet-base-v2</code></td>
+<td>Embedding model (<code>BAAI/bge-base-en-v1.5</code> supported via config/values)</td>
 </tr>
 </tbody>
 </table>

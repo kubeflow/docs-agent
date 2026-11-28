@@ -11,7 +11,7 @@ from kfp import dsl
 from kfp.dsl import *
 from typing import *
 
-from utils import CODE_COLLECTION, DEFAULT_EMBEDDING_BATCH_SIZE
+from utils import CODE_COLLECTION, DEFAULT_EMBEDDING_BATCH_SIZE, MAX_TEI_INPUT_CHARS
 
 @dsl.component(
     base_image="docker.io/python:3.9",
@@ -161,6 +161,7 @@ def chunk_and_embed_code(
     embeddings_service_url: str,
     embedding_batch_size: int,
     embedded_data: dsl.Output[dsl.Dataset],
+    max_tei_chars: int = MAX_TEI_INPUT_CHARS,
 ):
     """Chunk code files using YAML-aware and Python AST-aware parsing, then embed.
 
@@ -391,8 +392,8 @@ def chunk_and_embed_code(
 
     print(f"Created {len(records)} code chunks; requesting embeddings from TEI service...")
 
-    # TEI BAAI/bge-base-en-v1.5 accommodates up to 512 tokens (~1400 chars safely for dense code).
-    max_tei_chars = 1400
+    # Default 1000 chars for all-mpnet-base-v2 (384 tokens); pass max_tei_chars=1400 for bge-base-en-v1.5 (512 tokens).
+    max_tei_chars = max(1, int(max_tei_chars))
     for i in range(0, len(records), embedding_batch_size):
         batch = records[i:i + embedding_batch_size]
         texts = [r["content_text"][:max_tei_chars] for r in batch]
@@ -580,6 +581,7 @@ def code_rag_pipeline(
         "http://embeddings-service-predictor.ml-infra.svc.cluster.local/embed"
     ),
     embedding_batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
+    max_tei_chars: int = MAX_TEI_INPUT_CHARS,
     milvus_host: str = "milvus-milvus.ml-infra.svc.cluster.local",
     milvus_port: str = "19530",
     collection_name: str = CODE_COLLECTION,
@@ -605,6 +607,7 @@ def code_rag_pipeline(
         exclude_resource_kinds=exclude_resource_kinds,
         embeddings_service_url=embeddings_service_url,
         embedding_batch_size=embedding_batch_size,
+        max_tei_chars=max_tei_chars,
     )
 
     store_task = store_code_milvus(

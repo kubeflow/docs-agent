@@ -9,7 +9,14 @@ sys.path.insert(0, str(PIPELINES_DIR))
 # Shared helpers moved to pipelines/utils/ (the pipelines add it to sys.path the same way).
 sys.path.insert(0, str(PIPELINES_DIR / "utils"))
 
-from utils import clean_content, embed_texts, resolve_github_token, truncate_for_tei
+from utils import (
+    DEFAULT_DOCS_MAX_TEI_CHARS,
+    MAX_TEI_INPUT_CHARS,
+    clean_content,
+    embed_texts,
+    resolve_github_token,
+    truncate_for_tei,
+)
 
 
 class TestResolveGithubToken:
@@ -205,9 +212,14 @@ class TestCleanContentEdgeCases:
 
 
 class TestTruncateForTei:
-    def test_truncates_long_text(self):
+    def test_defaults_keep_mpnet_safe_limits(self):
+        assert DEFAULT_DOCS_MAX_TEI_CHARS == 600
+        assert MAX_TEI_INPUT_CHARS == 1000
+
+    def test_truncates_long_text_to_default_and_custom_limit(self):
         long = "word " * 500
-        assert len(truncate_for_tei(long)) == 1400
+        assert len(truncate_for_tei(long)) == 1000
+        assert len(truncate_for_tei(long, max_chars=1400)) == 1400
 
 
 class TestEmbedTexts:
@@ -248,11 +260,15 @@ class TestEmbedTexts:
         monkeypatch.setattr("utils.requests.post", fake_post)
         long = "x" * 5000
         embed_texts([long], "http://embeddings/embed", batch_size=1)
+        assert len(sent[0]) == 1000
+
+        sent.clear()
+        embed_texts([long], "http://embeddings/embed", batch_size=1, max_chars=1400)
         assert len(sent[0]) == 1400
 
 
 class TestEmbedQuery:
-    def test_embed_query_default_no_prefix(self, monkeypatch):
+    def test_embed_query_default_no_prefix_and_mpnet_limit(self, monkeypatch):
         mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
         sys.path.insert(0, str(mcp_dir))
         import embeddings_client
@@ -270,6 +286,7 @@ class TestEmbedQuery:
             sent.extend(json["inputs"])
             return FakeResponse()
 
+        assert embeddings_client.MAX_TEI_INPUT_CHARS == 1000
         monkeypatch.setenv("EMBEDDINGS_URL", "http://fake-tei/embed")
         monkeypatch.setattr(embeddings_client, "BGE_QUERY_PREFIX", "")
         monkeypatch.setattr(embeddings_client.requests, "post", fake_post)
@@ -277,7 +294,11 @@ class TestEmbedQuery:
         embeddings_client.embed_query("how to tune katib")
         assert sent[0] == "how to tune katib"
 
-    def test_embed_query_prepends_bge_prefix_when_configured(self, monkeypatch):
+        sent.clear()
+        embeddings_client.embed_query("x" * 2000)
+        assert len(sent[0]) == 1000
+
+    def test_embed_query_prepends_bge_prefix_and_respects_configured_limit(self, monkeypatch):
         mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
         sys.path.insert(0, str(mcp_dir))
         import embeddings_client
@@ -296,6 +317,7 @@ class TestEmbedQuery:
             return FakeResponse()
 
         monkeypatch.setenv("EMBEDDINGS_URL", "http://fake-tei/embed")
+        monkeypatch.setattr(embeddings_client, "MAX_TEI_INPUT_CHARS", 1400)
         monkeypatch.setattr(
             embeddings_client,
             "BGE_QUERY_PREFIX",
@@ -304,6 +326,8 @@ class TestEmbedQuery:
         monkeypatch.setattr(embeddings_client.requests, "post", fake_post)
 
         embeddings_client.embed_query("how to tune katib")
-        assert sent[0] == (
-            "Represent this sentence for searching relevant passages: how to tune katib"
-        )
+        assert sent[0] == ("Represent this sentence for searching relevant passages: how to tune katib")
+
+        sent.clear()
+        embeddings_client.embed_query("x" * 2000)
+        assert len(sent[0]) == 1400
