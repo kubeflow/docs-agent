@@ -878,7 +878,12 @@ def build_milvus_records(
 
     for chunk_idx, chunk in enumerate(chunks):
         clean_text = chunk["content_text"].strip()
-        section_heading = chunk.get("heading") or chunk.get("section_path") or ""
+        raw_section = (chunk.get("section_path") or chunk.get("heading") or "").strip()
+        prefix = f"{title}{SECTION_PATH_SEP}"
+        if raw_section.startswith(prefix):
+            section_heading = raw_section[len(prefix) :].strip()
+        else:
+            section_heading = raw_section
 
         contextual_text = format_contextual_text(
             clean_text,
