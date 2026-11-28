@@ -252,8 +252,10 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
     if not hits or max_chars <= 0:
         return hits
 
-    # Early exit pass-through if all hits already fit within budget
-    total_chars = sum(len(hit.get("entity", {}).get("content_text", "")) for hit in hits)
+    # Early exit pass-through if all hits already fit within budget.
+    # Measure only the clean body text (excluding the breadcrumb envelope) so
+    # the fixed header does not trigger unnecessary compression when the body fits.
+    total_chars = sum(len(extract_clean_content(hit.get("entity", {}).get("content_text", ""))) for hit in hits)
     if total_chars <= max_chars:
         return hits
 

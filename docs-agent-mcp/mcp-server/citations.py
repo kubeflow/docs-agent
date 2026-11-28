@@ -19,9 +19,15 @@ _SENTINEL_MARKER = "<!--kubeflow:context:end-->"
 
 
 def extract_clean_content(text: object) -> str:
-    """Extract original clean content by stripping the breadcrumb envelope."""
+    """Extract original clean content by stripping the breadcrumb envelope.
+
+    Only splits on the sentinel when the text actually starts with a breadcrumb
+    header (``Document:`` or ``Section:`` prefix). This prevents false splits
+    on code or prose chunks that happen to contain the sentinel string verbatim
+    (e.g. a code-RAG hit that documents the ingestion pipeline itself).
+    """
     raw = str(text or "")
-    if _SENTINEL_MARKER in raw:
+    if raw.startswith(("Document:", "Section:")) and _SENTINEL_MARKER in raw:
         return raw.split(_SENTINEL_MARKER, 1)[1].strip()
     return raw
 
