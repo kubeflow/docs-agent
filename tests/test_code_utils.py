@@ -92,6 +92,7 @@ def test_code_pipeline_preserves_github_canonical_citation_url(monkeypatch, tmp_
         chunk_overlap=100,
         embeddings_service_url="http://embeddings.test/embed",
         embedding_batch_size=8,
+        max_tei_chars=1000,
         embedded_data=SimpleNamespace(path=str(embedded_path)),
     )
 

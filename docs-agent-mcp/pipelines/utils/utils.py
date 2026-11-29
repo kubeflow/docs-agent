@@ -17,24 +17,25 @@ DEFAULT_EMBEDDINGS_URL = (
     "http://embeddings-service-predictor.ml-infra.svc.cluster.local/embed"
 )
 DEFAULT_MILVUS_HOST = "milvus-milvus.ml-infra.svc.cluster.local"
-# all-mpnet-base-v2 output size; other TEI models may differ — pass embedding_dim.
+# all-mpnet-base-v2 output size (768-dim; BAAI/bge-base-en-v1.5 is also 768-dim).
 DEFAULT_EMBEDDING_DIM = 768
 # Docs defaults: YAML-heavy pages tokenize denser than prose, so keep TEI inputs
-# well under the 384-token ceiling (1000 chars produced HTTP 413 on Katib docs).
+# well under the 384-token mpnet ceiling (set to 1400 when switching to BAAI/bge-base-en-v1.5).
 DEFAULT_DOCS_CHUNK_SIZE = 600
 DEFAULT_DOCS_CHUNK_OVERLAP = 60
-DEFAULT_DOCS_MAX_TEI_CHARS = 600
-# Generic TEI ceiling used by non-docs pipelines / helpers.
-MAX_TEI_INPUT_CHARS = 1000
+DEFAULT_DOCS_MAX_TEI_CHARS = int(os.getenv("DEFAULT_DOCS_MAX_TEI_CHARS", "600"))
+# Generic TEI ceiling used by non-docs pipelines / helpers (1000 for mpnet; 1400 for bge-base-en-v1.5).
+MAX_TEI_INPUT_CHARS = int(os.getenv("MAX_TEI_INPUT_CHARS", "1000"))
 # Batch count only; per-input size is limited by max_tei_chars / MAX_TEI_INPUT_CHARS.
 DEFAULT_EMBEDDING_BATCH_SIZE = 8
 
 
-def truncate_for_tei(text: str, max_chars: int = MAX_TEI_INPUT_CHARS) -> str:
+def truncate_for_tei(text: str, max_chars: int | None = None) -> str:
     """Truncate text so TEI accepts it (413 if any input exceeds token limit)."""
     if not text:
         return ""
-    return text[:max_chars]
+    limit = MAX_TEI_INPUT_CHARS if max_chars is None else max(1, int(max_chars))
+    return text[:limit]
 
 
 def resolve_github_token(github_token: str = "") -> str:
@@ -102,6 +103,7 @@ def embed_texts(
     embeddings_service_url: str,
     batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
     timeout: int = 120,
+    max_chars: int | None = None,
 ) -> list[list[float]]:
     """Call the in-cluster TEI embeddings service for a list of texts."""
     if not texts:
@@ -113,7 +115,7 @@ def embed_texts(
     vectors: list[list[float]] = []
 
     for start in range(0, len(texts), batch_size):
-        batch = [truncate_for_tei(t) for t in texts[start : start + batch_size]]
+        batch = [truncate_for_tei(t, max_chars=max_chars) for t in texts[start : start + batch_size]]
         response = requests.post(
             embeddings_service_url.strip(),
             json={"inputs": batch},

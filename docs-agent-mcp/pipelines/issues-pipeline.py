@@ -26,7 +26,7 @@ from kfp import dsl
 from kfp.dsl import *
 from typing import *
 
-from utils import DEFAULT_EMBEDDING_BATCH_SIZE, ISSUES_COLLECTION
+from utils import DEFAULT_EMBEDDING_BATCH_SIZE, ISSUES_COLLECTION, MAX_TEI_INPUT_CHARS
 
 @dsl.component(
     base_image="docker.io/library/python:3.9",
@@ -253,6 +253,7 @@ def chunk_and_embed_issues(
     chunk_overlap: int,
     embeddings_service_url: str,
     embedding_batch_size: int,
+    max_tei_chars: int,
     embedded_data: dsl.Output[dsl.Dataset],
 ):
     """Chunk GitHub issues at comment boundaries and generate embeddings.
@@ -439,7 +440,8 @@ def chunk_and_embed_issues(
 
     print(f"Total chunks: {len(records)}; requesting embeddings from TEI service...")
 
-    max_tei_chars = 1000
+    # Default 1000 chars for all-mpnet-base-v2 (384 tokens); pass max_tei_chars=1400 for bge-base-en-v1.5 (512 tokens).
+    max_tei_chars = max(1, int(max_tei_chars))
     for i in range(0, len(records), embedding_batch_size):
         batch = records[i:i + embedding_batch_size]
         texts = [r["content_text"][:max_tei_chars] for r in batch]
@@ -630,6 +632,7 @@ def github_issues_rag_pipeline(
         "http://embeddings-service-predictor.ml-infra.svc.cluster.local/embed"
     ),
     embedding_batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
+    max_tei_chars: int = MAX_TEI_INPUT_CHARS,
     milvus_host: str = "milvus-milvus.ml-infra.svc.cluster.local",
     milvus_port: str = "19530",
     collection_name: str = ISSUES_COLLECTION,
@@ -656,6 +659,7 @@ def github_issues_rag_pipeline(
         chunk_overlap=chunk_overlap,
         embeddings_service_url=embeddings_service_url,
         embedding_batch_size=embedding_batch_size,
+        max_tei_chars=max_tei_chars,
     )
 
     store_task = store_issues_milvus(
