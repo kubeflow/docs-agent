@@ -16,9 +16,11 @@ sys.path.insert(0, str(ROOT / "docs-agent-mcp" / "mcp-server"))
 try:
     import pymilvus  # noqa: F401
 except ImportError:  # requirements-test.txt does not install pymilvus
+    # Session-wide on purpose; test_docs_pipeline.py installs its own stub per test.
     sys.modules["pymilvus"] = MagicMock()
 
 import milvus_search  # noqa: E402
+import reranker_client  # noqa: E402
 import server  # noqa: E402
 from rag_collections import DENSE_DIM, DENSE_FIELD, SPARSE_FIELD  # noqa: E402
 
@@ -26,6 +28,13 @@ EMBEDDING = [0.1] * DENSE_DIM
 FULL_SCHEMA = {"fields": [{"name": "id"}, {"name": DENSE_FIELD}, {"name": SPARSE_FIELD}, {"name": "release_date"}]}
 DENSE_ONLY_SCHEMA = {"fields": [{"name": "id"}, {"name": DENSE_FIELD}]}
 FIELDS = ["content_text", "citation_url"]
+
+
+@pytest.fixture(autouse=True)
+def no_external_services(monkeypatch):
+    """Keep the reranker and Langfuse off, whatever the developer's environment sets."""
+    monkeypatch.delenv("RERANKER_URL", raising=False)
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
 
 
 @pytest.fixture
@@ -235,11 +244,13 @@ def test_search_collection_falls_back_to_dense_without_bm25(milvus, monkeypatch)
     assert milvus.search.call_args.kwargs["filter"] == "a == 1"
 
 
-def test_search_collection_wraps_milvus_errors(milvus):
+def test_search_collection_wraps_milvus_errors(milvus, monkeypatch):
+    monkeypatch.setattr(milvus_search, "CODE_SEARCH_MODE", "dense")
     milvus.search.side_effect = Exception("collection not loaded")
+    name = milvus_search.CODE_COLLECTION_NAME
 
-    with pytest.raises(RuntimeError, match="Milvus search failed for code_rag: collection not loaded"):
-        milvus_search.search_collection("code_rag", "q", 5, FIELDS)
+    with pytest.raises(RuntimeError, match=f"Milvus search failed for {name}: collection not loaded"):
+        milvus_search.search_collection(name, "q", 5, FIELDS)
 
 
 def test_load_failure_is_reported_before_searching(milvus):
@@ -269,7 +280,7 @@ def test_auto_temporal_query_uses_filtered_bm25_then_adds_general_hits(milvus):
     # Release notes alone don't answer "is X in the latest release?", so one unfiltered
     # hybrid search adds general hits after the newest release notes.
     milvus_search.embed_query.assert_called_once()
-    assert "filter" not in milvus.hybrid_search.call_args.kwargs
+    assert all("expr" not in req for req in milvus.hybrid_search.call_args.kwargs["reqs"])
     assert [h["id"] for h in hits] == [2, 1, 3]
     assert meta["intent"] == "temporal"
     assert meta["retrieval_mode"] == "bm25"
@@ -282,10 +293,35 @@ def test_auto_retries_without_filter_when_filtered_bm25_is_empty(milvus):
 
     hits, meta = milvus_search.search_docs_auto("latest Kubeflow release", 5, FIELDS)
 
-    assert milvus.search.call_count == 2
-    assert "filter" not in milvus.search.call_args.kwargs
+    first, retry = milvus.search.call_args_list
+    assert first.kwargs["filter"] == 'doc_type == "release"'
+    assert "filter" not in retry.kwargs
     assert [h["id"] for h in hits] == [1]
     assert meta["filter_fallback"] is True
+
+
+def test_auto_keeps_release_hits_when_general_search_fails(milvus):
+    milvus.search.return_value = [[docs_hit(1, doc_type="release", release_date=1)]]
+    milvus.hybrid_search.side_effect = Exception("boom")
+
+    hits, meta = milvus_search.search_docs_auto("latest Kubeflow release", 5, FIELDS)
+
+    assert [h["id"] for h in hits] == [1]
+    assert meta["general_hits"] == 0
+
+
+def test_auto_fetches_more_candidates_when_a_reranker_is_configured(milvus, monkeypatch):
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", 20)
+    rerank = MagicMock(side_effect=lambda query, hits: list(reversed(hits)))
+    monkeypatch.setattr(reranker_client, "rerank_hits", rerank)
+    milvus.hybrid_search.return_value = [[docs_hit(i) for i in range(20)]]
+
+    hits, meta = milvus_search.search_docs_auto("how does Katib work", 5, FIELDS)
+
+    assert milvus.hybrid_search.call_args.kwargs["limit"] == 20
+    assert [h["id"] for h in hits] == [19, 18, 17, 16, 15]
+    assert meta["candidate_depth"] == 20
 
 
 def test_auto_conceptual_query_runs_hybrid_with_embedding(milvus):

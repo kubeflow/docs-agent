@@ -20,6 +20,7 @@ from intent_router import (  # noqa: E402
     RetrievalPlan,
     boost_release_docs,
     downgrade_plan_for_collection,
+    merge_release_and_general_hits,
     pick_search_plan,
     rerank_by_release_date,
     rerank_for_version_match,
@@ -66,15 +67,31 @@ def test_release_date_question_prefers_version_match():
     assert plan.rerank_by_release_date is False
 
 
-@pytest.mark.parametrize("word", ["latest", "current", "newest", "most recent", "supported"])
-def test_latest_or_current_query_filters_release_notes_and_sorts_by_date(word):
-    plan = pick_search_plan(f"what is the {word} Kubeflow release")
+@pytest.mark.parametrize(
+    "query",
+    [
+        "what is the latest Kubeflow release",
+        "which Katib version is current",
+        "newest Kubeflow Pipelines",
+        "most recent Trainer docs",
+        "is Python 3.12 supported",
+        "what is in the new release",
+        "notes for the recent release",
+        "what changes in the upcoming release",
+        "when is the next release",
+        "what was in the last release",
+    ],
+)
+def test_latest_or_current_query_filters_release_notes_and_sorts_by_date(query):
+    plan = pick_search_plan(query)
 
     assert plan.intent == "temporal"
     assert plan.retrieval_mode == "bm25"
     assert plan.filter_expr == 'doc_type == "release"'
     assert plan.rerank_by_release_date is True
     assert plan.candidate_depth == LATEST_RELEASE_FETCH_LIMIT
+    # Release notes alone do not answer "is X in the latest release?"
+    assert plan.add_general_hits is True
 
 
 @pytest.mark.parametrize(
@@ -242,12 +259,44 @@ def test_rerank_for_version_match_without_version_only_trims():
     assert ids(rerank_for_version_match(hits, "when was Katib released", top_k=2)) == [1, 2]
 
 
-def test_temporal_rerank_boosts_release_notes_then_sorts_by_date():
+def test_temporal_rerank_orders_by_release_date_over_doc_type():
     hits = [hit(1, release_date=1_730_000_000), hit(2, doc_type="release", release_date=1_700_000_000), hit(3)]
 
     reranked = rerank_hits_after_search(TEMPORAL, hits, "latest release", top_k=3)
 
     assert ids(reranked) == [1, 2, 3]
+
+
+def test_temporal_rerank_without_release_dates_puts_release_notes_first():
+    # A collection without release fields drops the date rerank, so the boost decides.
+    plan = downgrade_plan_for_collection(TEMPORAL, has_bm25=True, has_release_fields=False)
+    hits = [hit(1, doc_type="guide"), hit(2, doc_type="release"), hit(3)]
+
+    assert ids(rerank_hits_after_search(plan, hits, "latest release", top_k=3)) == [2, 1, 3]
+
+
+# --- merge_release_and_general_hits -------------------------------------------
+
+
+def test_merge_gives_general_hits_at_most_half_the_slots():
+    release = [hit(i, doc_type="release") for i in range(1, 6)]
+    general = [hit(i) for i in range(11, 16)]
+
+    assert ids(merge_release_and_general_hits(release, general, top_k=5)) == [1, 2, 3, 11, 12]
+
+
+def test_merge_drops_general_hits_already_in_release_hits():
+    release = [hit(1, doc_type="release"), hit(2, doc_type="release")]
+    general = [hit(2), hit(3)]
+
+    assert ids(merge_release_and_general_hits(release, general, top_k=4)) == [1, 2, 3]
+
+
+def test_merge_lets_either_side_fill_unused_slots():
+    many = [hit(i) for i in range(11, 16)]
+
+    assert ids(merge_release_and_general_hits([hit(1)], many, top_k=4)) == [1, 11, 12, 13]
+    assert ids(merge_release_and_general_hits([hit(i) for i in range(1, 6)], [], top_k=4)) == [1, 2, 3, 4]
 
 
 def test_release_date_rerank_filters_to_version_matches():
