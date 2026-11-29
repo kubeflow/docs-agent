@@ -8,7 +8,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-sys.modules.setdefault("pymilvus", MagicMock())
+try:
+    import pymilvus  # noqa: F401
+except ImportError:
+    sys.modules["pymilvus"] = MagicMock()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs-agent-mcp" / "mcp-server"))
 
 import flo_tracing  # noqa: E402
