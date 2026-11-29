@@ -187,6 +187,7 @@ metadata:
         overlap_tokens=60,
         embeddings_service_url="http://embeddings.test/embed",
         embedding_batch_size=8,
+        max_tei_chars=1000,
         embedded_data=SimpleNamespace(path=str(output_path)),
     )
 
