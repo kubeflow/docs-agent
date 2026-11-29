@@ -160,8 +160,8 @@ def chunk_and_embed_code(
     exclude_resource_kinds: str,
     embeddings_service_url: str,
     embedding_batch_size: int,
+    max_tei_chars: int,
     embedded_data: dsl.Output[dsl.Dataset],
-    max_tei_chars: int = MAX_TEI_INPUT_CHARS,
 ):
     """Chunk code files using YAML-aware and Python AST-aware parsing, then embed.
 

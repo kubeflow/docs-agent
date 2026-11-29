@@ -253,8 +253,8 @@ def chunk_and_embed_issues(
     chunk_overlap: int,
     embeddings_service_url: str,
     embedding_batch_size: int,
+    max_tei_chars: int,
     embedded_data: dsl.Output[dsl.Dataset],
-    max_tei_chars: int = MAX_TEI_INPUT_CHARS,
 ):
     """Chunk GitHub issues at comment boundaries and generate embeddings.
 
