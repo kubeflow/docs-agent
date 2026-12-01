@@ -415,6 +415,7 @@ def test_tools_reject_bad_query_before_searching(tool, search):
     result = tool("   ")
 
     assert text_of(result) == "Search rejected: query must be a non-empty string"
+    assert result.is_error is True
     search.assert_not_called()
 
 
@@ -459,14 +460,24 @@ def test_docs_tool_in_auto_mode_uses_the_router(search, monkeypatch):
 def test_tools_report_empty_results(tool, message, search, monkeypatch):
     monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
 
-    assert text_of(tool("q")) == message
+    result = tool("q")
+
+    assert text_of(result) == message
+    # No results is a normal answer, not a tool error.
+    assert result.is_error is False
 
 
-def test_tools_report_search_failures_as_text(search, monkeypatch):
+@pytest.mark.parametrize(
+    "tool", [server.search_kubeflow_docs, server.search_github_issues, server.search_kubeflow_code]
+)
+def test_tools_flag_search_failures_as_errors(tool, search, monkeypatch):
     monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
-    search.side_effect = RuntimeError("Milvus search failed for kubeflow_docs: down")
+    search.side_effect = RuntimeError("Milvus search failed: down")
 
-    assert text_of(server.search_kubeflow_docs("q")) == "Search failed: Milvus search failed for kubeflow_docs: down"
+    result = tool("q")
+
+    assert text_of(result) == "Search failed: Milvus search failed: down"
+    assert result.is_error is True
 
 
 def test_issues_tool_builds_repo_and_state_filter(search):

@@ -65,7 +65,7 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
     try:
         query, top_k = _search_args(query, top_k)
     except ValueError as exc:
-        return text_tool_result(f"Search rejected: {exc}")
+        return text_tool_result(f"Search rejected: {exc}", is_error=True)
     try:
         if milvus_search.SEARCH_MODE == "auto":
             hits, retrieval_meta = search_docs_auto(query, top_k, DOCS_OUTPUT_FIELDS)
@@ -79,7 +79,7 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
                 )
             )
     except RuntimeError as exc:
-        return text_tool_result(f"Search failed: {exc}")
+        return text_tool_result(f"Search failed: {exc}", is_error=True)
 
     if not hits:
         return text_tool_result("No results found for your query.")
@@ -99,7 +99,7 @@ def search_github_issues(query: str, top_k: int = 5, repo: str = "", state: str 
     try:
         query, top_k = _search_args(query, top_k)
     except ValueError as exc:
-        return text_tool_result(f"Search rejected: {exc}")
+        return text_tool_result(f"Search rejected: {exc}", is_error=True)
     filters = []
     if repo:
         repo = _safe_filter_value("repo", repo)
@@ -118,7 +118,7 @@ def search_github_issues(query: str, top_k: int = 5, repo: str = "", state: str 
             filter_expr=filter_expr,
         )
     except RuntimeError as exc:
-        return text_tool_result(f"Search failed: {exc}")
+        return text_tool_result(f"Search failed: {exc}", is_error=True)
 
     if not hits:
         return text_tool_result("No issues found for your query.")
@@ -134,7 +134,7 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
     try:
         query, top_k = _search_args(query, top_k)
     except ValueError as exc:
-        return text_tool_result(f"Search rejected: {exc}")
+        return text_tool_result(f"Search rejected: {exc}", is_error=True)
     filters = []
     if resource_kind:
         resource_kind = _safe_filter_value("resource_kind", resource_kind)
@@ -161,7 +161,7 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
             filter_expr=filter_expr,
         )
     except RuntimeError as exc:
-        return text_tool_result(f"Search failed: {exc}")
+        return text_tool_result(f"Search failed: {exc}", is_error=True)
 
     if not hits:
         return text_tool_result("No code results found for your query.")
