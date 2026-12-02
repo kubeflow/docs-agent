@@ -268,6 +268,10 @@ class TestContextualRetrievalChunks:
         breadcrumb = build_document_breadcrumb(path, title="Pipelines")
         assert breadcrumb == "Kubeflow Documentation > Components > Pipelines"
 
+        overview_path = "content/en/docs/components/katib/_index.md"
+        overview_crumb = build_document_breadcrumb(overview_path, title="Overview")
+        assert overview_crumb == "Kubeflow Documentation > Components > Katib > Overview"
+
     def test_build_document_breadcrumb_fallback_title(self):
         from canonical_rag_ingest import build_document_breadcrumb
 
@@ -332,7 +336,13 @@ class TestContextualRetrievalChunks:
             _chunk_block,
         )
 
-        long_code = "print('hello')\n" * 200
+        yaml_lines = ["apiVersion: v1", "kind: Config", "spec:"]
+        yaml_lines.extend([f"  item_{i}: value_{i}_with_padding_for_split_test" for i in range(60)])
+        yaml_lines.append("  nested:")
+        yaml_lines.append("    replicas: 2")
+        long_code = "\n".join(yaml_lines)
+        assert len(long_code) > MAX_CHUNK_BODY_CHARS
+
         block = CanonicalBlock(block_type="code_fence", content=long_code)
         section = CanonicalSection(
             heading="Code Header",
@@ -341,8 +351,11 @@ class TestContextualRetrievalChunks:
         )
         chunks = _chunk_block(block, section, target_tokens=350, overlap_tokens=50)
 
-        assert len(chunks) == 1
-        assert len(chunks[0][1]) <= MAX_CHUNK_BODY_CHARS
+        assert len(chunks) > 1
+        assert all(len(c[1]) <= MAX_CHUNK_BODY_CHARS for c in chunks)
+        reconstructed = "\n".join(c[1] for c in chunks)
+        assert reconstructed == long_code
+        assert any("\n    replicas: 2" in c[1] or c[1].startswith("    replicas: 2") for c in chunks)
 
     def test_extract_clean_content_recovers_original_content(self):
         mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"

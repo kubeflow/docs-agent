@@ -237,9 +237,7 @@ def _flush_prose(
         return
     content, links = _extract_links(raw)
     doc_links.extend(links)
-    section.blocks.append(
-        CanonicalBlock(block_type="prose", content=content, links=links)
-    )
+    section.blocks.append(CanonicalBlock(block_type="prose", content=content, links=links))
     buffer.clear()
 
 
@@ -391,7 +389,7 @@ def split_prose_by_tokens(
 
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
     if not paragraphs:
-        return [text[: MAX_CONTENT_TEXT_CHARS]]
+        return [text[:MAX_CONTENT_TEXT_CHARS]]
 
     chunks: list[str] = []
     current: list[str] = []
@@ -411,9 +409,7 @@ def split_prose_by_tokens(
         paragraph_tokens = estimate_tokens(paragraph)
         if paragraph_tokens > target_tokens:
             flush()
-            chunks.extend(
-                _split_long_paragraph(paragraph, target_tokens, overlap_tokens)
-            )
+            chunks.extend(_split_long_paragraph(paragraph, target_tokens, overlap_tokens))
             continue
 
         if current_tokens + paragraph_tokens > target_tokens and current:
@@ -429,13 +425,13 @@ def split_prose_by_tokens(
         current_tokens += paragraph_tokens
 
     flush()
-    return chunks or [text[: MAX_CONTENT_TEXT_CHARS]]
+    return chunks or [text[:MAX_CONTENT_TEXT_CHARS]]
 
 
 def _split_long_paragraph(text: str, target_tokens: int, overlap_tokens: int) -> list[str]:
     words = text.split()
     if not words:
-        return [text[: MAX_CONTENT_TEXT_CHARS]]
+        return [text[:MAX_CONTENT_TEXT_CHARS]]
 
     target_words = max(1, target_tokens * CHARS_PER_TOKEN // 5)
     overlap_words = max(0, overlap_tokens * CHARS_PER_TOKEN // 5)
@@ -484,6 +480,49 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
     return chunks or [table_text]
 
 
+def _split_text_to_max_chars(
+    text: str,
+    max_chars: int,
+    *,
+    preserve_indentation: bool = False,
+) -> list[str]:
+    """Split text into chunks of at most max_chars without dropping content."""
+    if len(text) <= max_chars:
+        return [text]
+
+    pieces: list[str] = []
+    start = 0
+    total = len(text)
+    while start < total:
+        end = min(total, start + max_chars)
+        split_on_space = False
+        if end < total:
+            newline_pos = text.rfind("\n", start + 1, end + 1)
+            if newline_pos != -1:
+                end = newline_pos
+            else:
+                space_pos = text.rfind(" ", start + 1, end + 1)
+                if space_pos != -1:
+                    end = space_pos
+                    split_on_space = True
+
+        raw_piece = text[start:end]
+        piece = raw_piece.rstrip() if preserve_indentation else raw_piece.strip()
+        if piece.strip():
+            pieces.append(piece)
+
+        start = end
+        if preserve_indentation:
+            if start < total and text[start] == "\n":
+                start += 1
+            elif split_on_space and start < total and text[start] == " ":
+                start += 1
+        else:
+            while start < total and text[start] in ("\n", " "):
+                start += 1
+    return pieces or [text[:max_chars]]
+
+
 def _chunk_block(
     block: CanonicalBlock,
     section: CanonicalSection,
@@ -495,24 +534,20 @@ def _chunk_block(
     """Return (chunk_type, content_text, links) tuples for one canonical block."""
     if block.block_type == "code_fence":
         content = block.content.strip()
-        if len(content) > max_body_chars:
-            content = content[:max_body_chars]
-        return [("code", content, block.links)]
+        return [
+            ("code", piece, block.links)
+            for piece in _split_text_to_max_chars(content, max_body_chars, preserve_indentation=True)
+        ]
 
     if block.block_type == "table":
         pieces = _split_table_by_tokens(block.content, target_tokens)
-        if len(pieces) == 1 and estimate_tokens(pieces[0]) <= target_tokens:
-            content = pieces[0]
-            if len(content) > max_body_chars:
-                content = content[:max_body_chars]
-            return [("table", content, block.links)]
+        if len(pieces) == 1 and estimate_tokens(pieces[0]) <= target_tokens and len(pieces[0]) <= max_body_chars:
+            return [("table", pieces[0], block.links)]
 
         rows: list[tuple[str, str, list[LinkRef]]] = []
         for piece in pieces:
-            content = piece
-            if len(content) > max_body_chars:
-                content = content[:max_body_chars]
-            rows.append(("table_row", content, block.links))
+            for sub_piece in _split_text_to_max_chars(piece, max_body_chars):
+                rows.append(("table_row", sub_piece, block.links))
         return rows
 
     if block.block_type == "prose":
@@ -523,18 +558,14 @@ def _chunk_block(
         )
         output: list[tuple[str, str, list[LinkRef]]] = []
         for piece in prose_chunks:
-            content = piece
-            if len(content) > max_body_chars:
-                content = content[:max_body_chars]
-            chunk_type = "admonition" if content.lstrip().startswith(("NOTE:", "WARNING:")) else "text"
-            output.append((chunk_type, content, block.links))
+            for sub_piece in _split_text_to_max_chars(piece, max_body_chars):
+                chunk_type = "admonition" if sub_piece.lstrip().startswith(("NOTE:", "WARNING:")) else "text"
+                output.append((chunk_type, sub_piece, block.links))
         return output
 
     content = block.content.strip()
-    if len(content) > max_body_chars:
-        content = content[:max_body_chars]
     chunk_type = "admonition" if block.block_type == "admonition" else "text"
-    return [(chunk_type, content, block.links)]
+    return [(chunk_type, sub_piece, block.links) for sub_piece in _split_text_to_max_chars(content, max_body_chars)]
 
 
 def chunk_canonical_document(
@@ -601,15 +632,19 @@ def build_document_breadcrumb(file_path: str, title: str = "") -> str:
     normalized = file_path.replace("\\", "/")
     if "content/en/docs" in normalized:
         rel = normalized.split("content/en/docs", 1)[1].lstrip("/")
+        is_index_page = bool(re.search(r"(^|/)_index\.(md|html)$", rel))
         rel = re.sub(r"(/_index)?\.(md|html)$", "", rel)
+        rel = re.sub(r"^_index$", "", rel)
         segments = [s.strip() for s in rel.split("/") if s.strip()]
         if segments:
-            nice_segments = [
-                re.sub(r"[-_]+", " ", s).strip().title()
-                for s in segments
-            ]
+            nice_segments = [re.sub(r"[-_]+", " ", s).strip().title() for s in segments]
             if title and title.strip():
-                nice_segments[-1] = title.strip()
+                clean_title = title.strip()
+                if is_index_page:
+                    if clean_title.lower() != nice_segments[-1].lower():
+                        nice_segments.append(clean_title)
+                else:
+                    nice_segments[-1] = clean_title
             parts.extend(nice_segments)
         elif title and title.strip():
             parts.append(title.strip())
