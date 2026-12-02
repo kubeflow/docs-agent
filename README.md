@@ -527,3 +527,8 @@ deploy/promote.sh --open     # also push to your fork and open the PR
   before asking, as for `/ok-to-test`.
 - **Diagnostics**: see [Troubleshooting](#troubleshooting) (`kubectl` checks
   for Milvus, TEI, and the MCP server).
+## Contributors
+
+<a href="https://github.com/kubeflow/docs-agent/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=kubeflow/docs-agent" alt="Contributors" />
+</a>
