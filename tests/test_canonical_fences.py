@@ -58,6 +58,19 @@ def test_comment_lines_inside_code_are_not_headings():
     assert "a comment, not a heading" not in headings
 
 
+@pytest.mark.parametrize(
+    ("line", "language"),
+    [
+        ("~~~sh title=a|b", "sh"),
+        ("```js title=a|b", "js"),
+    ],
+)
+def test_pipes_later_in_the_info_string_are_allowed(line, language):
+    match = canonical_rag_ingest.FENCE_START_RE.match(line)
+    assert match is not None
+    assert match.group(2) == language
+
+
 def test_tilde_fence_info_string_may_contain_backticks():
     match = canonical_rag_ingest.FENCE_START_RE.match("~~~sh title=`example`")
     assert match is not None
@@ -69,6 +82,7 @@ def test_tilde_fence_info_string_may_contain_backticks():
     [
         "```inline code```",  # backtick info strings cannot contain backticks
         "``` |",  # closing fence inside a converted HTML table row
+        "~~~ |",
     ],
 )
 def test_non_fence_lines_are_not_openers(line):
