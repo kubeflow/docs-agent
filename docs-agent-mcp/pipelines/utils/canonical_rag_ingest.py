@@ -56,6 +56,11 @@ RELEASE_DATE_GFM_RE = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 FRONTMATTER_RELEASE_DATE_KEYS = ("release_date", "releaseDate", "ga_date")
+# A whole ~~~ fenced block (CommonMark closer: the opener's character, at least as
+# long), used to protect its body from HTML parsing in _stash_for_html.
+TILDE_FENCE_BLOCK_RE = re.compile(
+    r"^[ \t]*(~{3,})[^\n]*\n.*?^[ \t]*\1~*[ \t]*\r?$", re.MULTILINE | re.DOTALL
+)
 
 
 @dataclass
@@ -202,6 +207,8 @@ def _stash_for_html(text: str) -> str:
         stashes[key] = match.group(0)
         return key
 
+    # html.parser strips tag-like text (e.g. `a<b and c>d`) from unprotected fences.
+    text = TILDE_FENCE_BLOCK_RE.sub(lambda m: stash("FENCE", m), text)
     text = re.sub(r"```.*?```", lambda m: stash("FENCE", m), text, flags=re.DOTALL)
     text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m), text)
     text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m), text)
@@ -217,7 +224,9 @@ def _stash_for_html(text: str) -> str:
         soup = BeautifulSoup(text, "html.parser")
         text = soup.get_text(separator="\n", strip=False)
 
-    for key, value in stashes.items():
+    # Later stashes can contain earlier placeholders (inline code inside a table),
+    # so restore newest first.
+    for key, value in reversed(stashes.items()):
         text = text.replace(key, value)
     return text
 
