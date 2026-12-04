@@ -25,6 +25,11 @@ MAX_CONTENT_TEXT_CHARS = 2000
 CHARS_PER_TOKEN = 4
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+# CommonMark fence opener: 3+ backticks or tildes, optional spaces, then an
+# info string. The first word of the info string is the language; the rest
+# (e.g. Hugo attributes like {linenos=true}) is ignored. Backtick info strings
+# may not contain backticks, so inline ```code``` lines are not fences. A `|`
+# marks a table cell (fences inside converted HTML tables), not an opener.
 FENCE_START_RE = re.compile(r"^(`{3,}|~{3,})[ \t]*([^\s`{|]*)[^`|]*$")
 GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
 ALERT_RE = re.compile(
