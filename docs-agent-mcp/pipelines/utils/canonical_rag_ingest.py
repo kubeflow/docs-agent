@@ -323,7 +323,8 @@ def parse_canonical_document(content: str) -> CanonicalDocument:
             closed = False
             while idx < len(lines):
                 block_lines.append(lines[idx])
-                if lines[idx].strip().startswith(fence_char * fence_len):
+                closing = lines[idx].strip()
+                if len(closing) >= fence_len and set(closing) == {fence_char}:
                     closed = True
                     idx += 1
                     break

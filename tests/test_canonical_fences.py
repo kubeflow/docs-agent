@@ -73,3 +73,17 @@ def test_tilde_fence_info_string_may_contain_backticks():
 )
 def test_non_fence_lines_are_not_openers(line):
     assert canonical_rag_ingest.FENCE_START_RE.match(line) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "````markdown\n```bash\nls\n```\n````\n\nAfter.\n",  # shorter fence inside a longer one
+        "```python\nx = 1\n```bash\ny = 2\n```\n\nAfter.\n",  # info string on a would-be closer
+    ],
+)
+def test_closing_fence_contains_only_fence_characters(text):
+    result = blocks(text)
+
+    assert [kind for kind, _ in result] == ["code_fence", "prose"]
+    assert result[1][1] == "After."
