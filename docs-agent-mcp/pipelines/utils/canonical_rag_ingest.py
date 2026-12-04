@@ -324,6 +324,9 @@ def parse_canonical_document(content: str) -> CanonicalDocument:
             closed = False
             while idx < len(lines):
                 block_lines.append(lines[idx])
+                # CommonMark closer: only the opening fence character, at least
+                # as many as the opener (so a ```lang line inside a block, or a
+                # ~~~ line inside a ``` block, does not end it).
                 closing = lines[idx].strip()
                 if len(closing) >= fence_len and set(closing) == {fence_char}:
                     closed = True

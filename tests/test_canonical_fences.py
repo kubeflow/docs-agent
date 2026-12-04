@@ -94,6 +94,8 @@ def test_non_fence_lines_are_not_openers(line):
     [
         "````markdown\n```bash\nls\n```\n````\n\nAfter.\n",  # shorter fence inside a longer one
         "```python\nx = 1\n```bash\ny = 2\n```\n\nAfter.\n",  # info string on a would-be closer
+        "```text\n~~~\nstill code\n```\n\nAfter.\n",  # other fence character does not close
+        "```text\ncode\n```   \n\nAfter.\n",  # trailing spaces after the closer are allowed
     ],
 )
 def test_closing_fence_contains_only_fence_characters(text):
