@@ -58,6 +58,12 @@ def test_comment_lines_inside_code_are_not_headings():
     assert "a comment, not a heading" not in headings
 
 
+def test_tilde_fence_info_string_may_contain_backticks():
+    match = canonical_rag_ingest.FENCE_START_RE.match("~~~sh title=`example`")
+    assert match is not None
+    assert match.group(2) == "sh"
+
+
 @pytest.mark.parametrize(
     "line",
     [
