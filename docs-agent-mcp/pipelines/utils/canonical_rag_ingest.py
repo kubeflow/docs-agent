@@ -25,7 +25,7 @@ MAX_CONTENT_TEXT_CHARS = 2000
 CHARS_PER_TOKEN = 4
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-FENCE_START_RE = re.compile(r"^(`{3,}|~{3,})(\w*)\s*$")
+FENCE_START_RE = re.compile(r"^(`{3,}|~{3,})[ \t]*([^\s`{|]*)[^`|]*$")
 GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",
