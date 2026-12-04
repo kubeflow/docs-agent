@@ -30,8 +30,10 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 # (e.g. Hugo attributes like {linenos=true}) is ignored. Backtick info strings
 # may not contain backticks, so inline ```code``` lines are not fences. A `|`
 # right after the fence marks a table cell (fences inside converted HTML
-# tables), not an opener; pipes later in the info string are allowed.
-FENCE_START_RE = re.compile(r"^(?!`+[^`]+`)(`{3,}|~{3,})(?![ \t]*\|)[ \t]*([^\s{]*).*$")
+# tables), not an opener; pipes later in the info string are allowed. The
+# marker group must take the whole run of fence characters, so `~~~~ |` cannot
+# match as a shorter `~~~` fence with language `~`.
+FENCE_START_RE = re.compile(r"^(?!`+[^`]+`)(`{3,}(?!`)|~{3,}(?!~))(?![ \t]*\|)[ \t]*([^\s{]*).*$")
 GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",

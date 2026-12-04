@@ -71,6 +71,21 @@ def test_pipes_later_in_the_info_string_are_allowed(line, language):
     assert match.group(2) == language
 
 
+@pytest.mark.parametrize(
+    ("line", "fence", "language"),
+    [
+        ("````python", "````", "python"),
+        ("~~~~sh title=a|b", "~~~~", "sh"),
+        ("~~~~~", "~~~~~", ""),
+    ],
+)
+def test_long_fence_markers_are_captured_whole(line, fence, language):
+    match = canonical_rag_ingest.FENCE_START_RE.match(line)
+    assert match is not None
+    assert match.group(1) == fence
+    assert match.group(2) == language
+
+
 def test_tilde_fence_info_string_may_contain_backticks():
     match = canonical_rag_ingest.FENCE_START_RE.match("~~~sh title=`example`")
     assert match is not None
@@ -83,6 +98,9 @@ def test_tilde_fence_info_string_may_contain_backticks():
         "```inline code```",  # backtick info strings cannot contain backticks
         "``` |",  # closing fence inside a converted HTML table row
         "~~~ |",
+        "~~~~ |",  # the marker must not shrink to let a fence char act as language
+        "```` |",
+        "~~~~|",
     ],
 )
 def test_non_fence_lines_are_not_openers(line):
