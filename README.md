@@ -197,7 +197,7 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
     return search_tool_result(body, citations, retrieval=retrieval_meta)
 ```
 
-The MCP server runs in-cluster and communicates with Kagent via the streaming Agent-to-Agent (A2A) protocol. Historical standalone REST/WebSocket servers are archived in [`legacy/server/`](legacy/server) and [`legacy/server-https/`](legacy/server-https).
+The MCP server runs in-cluster and communicates with Kagent over MCP using the HTTP transport. Historical standalone REST/WebSocket servers are archived in [`legacy/server/`](legacy/server) and [`legacy/server-https/`](legacy/server-https).
 </details>
 
 ---
@@ -318,7 +318,7 @@ pytest
 
 2. **Install Milvus Standalone**:
    ```bash
-   helm upgrade --install my-release zilliztech/milvus -n docs-agent \
+   helm upgrade --install my-release milvus/milvus -n docs-agent --create-namespace \
      --set cluster.enabled=false \
      --set standalone.enabled=true \
      --set etcd.replicaCount=1 \
@@ -363,7 +363,7 @@ The edge gateway is deployed via the `gateway-guardrails` Helm chart (`docs-agen
 | `MAX_QUERY_CHARS` | `512` | Max allowed character limit per query |
 | `MAX_TOP_K` | `20` | Upper bound for top_k parameter |
 | `DOCS_CONTEXT_MAX_CHARS` | `4000` | Character budget for compressed docs context |
-| `SEARCH_MODE` | `auto` | Retrieval mode (`auto`, `hybrid`, `bm25`, `dense`) |
+| `SEARCH_MODE` | `dense` | Retrieval mode (`auto`, `hybrid`, `bm25`, `dense`); runtime falls back to `dense` when unset, while the `docs-agent` Helm chart sets `mcp.config.searchMode` to `auto` |
 | `COLLECTION_NAME` | `kubeflow_docs` | Milvus docs collection name |
 | `ISSUES_COLLECTION_NAME` | `issues_rag` | Milvus issues collection name |
 | `CODE_COLLECTION_NAME` | `code_rag` | Milvus code collection name |
