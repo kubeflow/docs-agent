@@ -291,3 +291,48 @@ def test_compressor_preserves_prose_paragraph_boundaries_with_code_block():
         "First paragraph sentence one. First paragraph sentence two.\n\n"
         "Second paragraph about Kubeflow."
     ) == content
+
+
+def test_compressor_preserves_quote_boundaries_and_multiline_quotes():
+    """Quote blocks must keep newline boundaries instead of being space-joined into preceding prose."""
+    yaml_code = "```yaml\nkey: value\n```"
+    doc = f"{yaml_code}\n\nRead this.\n> Warning: do not delete data.\n> Back up your PVC first.\n\n" + (
+        "Unrelated filler sentence. " * 10
+    )
+    hits = [{"entity": {"content_text": doc}}]
+
+    compressed = compressor.compress_hits("key Read Warning delete PVC", hits, max_chars=100)
+    assert len(compressed) == 1
+    content = compressed[0]["entity"]["content_text"]
+
+    assert (f"{yaml_code}\n\nRead this.\n\n> Warning: do not delete data.\n> Back up your PVC first.") == content
+    assert "Read this. > Warning:" not in content
+    assert len(content) <= 100
+
+
+def test_compressor_keeps_table_rows_together_without_blank_line_after_heading():
+    """Tables directly after headings or before prose must remain single atomic blocks."""
+    doc = (
+        "### Compatibility Matrix\n"
+        "| Kubeflow | Kubernetes |\n"
+        "| --- | --- |\n"
+        "| v1.8 | v1.28 |\n"
+        "| v1.9 | v1.29 |\n"
+        "Review requirements before installation.\n\n" + ("Unrelated filler sentence. " * 10)
+    )
+    hits = [{"entity": {"content_text": doc}}]
+
+    compressed = compressor.compress_hits("Kubeflow v1.29 compatibility Review", hits, max_chars=155)
+    assert len(compressed) == 1
+    content = compressed[0]["entity"]["content_text"]
+
+    expected = (
+        "### Compatibility Matrix\n\n"
+        "| Kubeflow | Kubernetes |\n"
+        "| --- | --- |\n"
+        "| v1.8 | v1.28 |\n"
+        "| v1.9 | v1.29 |\n\n"
+        "Review requirements before installation."
+    )
+    assert content == expected
+    assert "| v1.8 | v1.28 |\n\n| v1.9 | v1.29 |" not in content

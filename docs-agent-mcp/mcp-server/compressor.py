@@ -99,7 +99,6 @@ ABBREVIATIONS = ("e.g.", "i.e.", "etc.", "vs.", "fig.", "v1.", "v2.", "vol.", "n
 
 
 BLOCK_START_RE = re.compile(r"^(\s*([-*+]|\d+\.)\s|#{1,6}\s|\||>)")
-LIST_OR_HEADING_RE = re.compile(r"^(\s*([-*+]|\d+\.)\s|#{1,6}\s)")
 
 
 def _is_heading(line: str) -> bool:
@@ -108,6 +107,10 @@ def _is_heading(line: str) -> bool:
 
 def _is_list_item(line: str) -> bool:
     return bool(re.match(r"^\s*([-*+]|\d+\.)\s", line))
+
+
+def _is_quote(line: str) -> bool:
+    return bool(re.match(r"^\s*>", line))
 
 
 def _is_table(text: str) -> bool:
@@ -145,6 +148,12 @@ def _block_separator(
     if _is_list_item(prev_last_line) or _is_list_item(curr_first_line):
         return "\n\n"
 
+    if _is_quote(prev_last_line) and _is_quote(curr_first_line):
+        return "\n"
+
+    if _is_quote(prev_last_line) or _is_quote(curr_first_line):
+        return "\n\n"
+
     if prev_para_id is not None and curr_para_id is not None and prev_para_id != curr_para_id:
         return "\n\n"
 
@@ -173,7 +182,7 @@ def _logical_lines(para: str) -> list[str]:
         stripped = line.strip()
         if not stripped:
             continue
-        if out and not _is_heading(out[-1]) and not BLOCK_START_RE.match(line):
+        if out and not _is_heading(out[-1]) and not _is_table(out[-1]) and not BLOCK_START_RE.match(line):
             out[-1] = f"{out[-1]} {stripped}"
         else:
             out.append(stripped)
@@ -217,20 +226,28 @@ def _split_into_blocks_with_paragraphs(text: str) -> tuple[list[str], list[int]]
 
             para_id += 1
 
-            # Detect Markdown tables as single atomic blocks
-            lines = [line.strip() for line in para.split("\n") if line.strip()]
-            if len(lines) >= 2 and all(line.startswith("|") and line.endswith("|") for line in lines):
-                blocks.append(para)
-                para_ids.append(para_id)
-                continue
-
             # Merge hard-wrapped lines into logical lines
             logical_lines = _logical_lines(para)
-            for line in logical_lines:
-                # Keep list items (- **key**: ...) and headings whole as single blocks
-                if LIST_OR_HEADING_RE.match(line):
+            i = 0
+            while i < len(logical_lines):
+                line = logical_lines[i]
+
+                # Group contiguous Markdown table rows into one atomic block
+                if _is_table(line):
+                    j = i + 1
+                    while j < len(logical_lines) and _is_table(logical_lines[j]):
+                        j += 1
+                    if j - i >= 2:
+                        blocks.append("\n".join(logical_lines[i:j]))
+                        para_ids.append(para_id)
+                        i = j
+                        continue
+
+                # Keep list items (- **key**: ...), headings, and quote lines whole as single blocks
+                if _is_list_item(line) or _is_heading(line) or _is_quote(line):
                     blocks.append(line)
                     para_ids.append(para_id)
+                    i += 1
                     continue
 
                 # Plain prose lines: split into sentences
@@ -244,6 +261,7 @@ def _split_into_blocks_with_paragraphs(text: str) -> tuple[list[str], list[int]]
 
                 blocks.extend(sentences)
                 para_ids.extend([para_id] * len(sentences))
+                i += 1
 
     return blocks, para_ids
 
