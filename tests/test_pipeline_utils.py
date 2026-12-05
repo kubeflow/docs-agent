@@ -249,3 +249,87 @@ class TestEmbedTexts:
         long = "x" * 5000
         embed_texts([long], "http://embeddings/embed", batch_size=1)
         assert len(sent[0]) == 1000
+
+
+class TestSplitCodeFence323:
+    """#323: long code fences are split, not truncated. Tests for _chunk_block."""
+
+    def _section(self):
+        from canonical_rag_ingest import CanonicalSection
+
+        return CanonicalSection(heading="", heading_level=0, section_path="")
+
+    def test_long_yaml_fence_keeps_all_lines(self):
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\n" + "key: value\n" * 400 + "```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        assert len(chunks) == 3
+        assert all(len(text) <= 2000 for _, text, _ in chunks)
+        assert all(chunk_type == "code" for chunk_type, _, _ in chunks)
+        assert sum(text.count("key: value") for _, text, _ in chunks) == 400
+
+    def test_split_preserves_nested_indentation(self):
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\n" + "a:\n  b: 1\n  c:\n    d: 2\n" * 100 + "```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        joined = "\n".join(text for _, text, _ in chunks)
+        assert "  b: 1" in joined
+        assert "    d: 2" in joined
+
+    def test_short_fence_unchanged(self):
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\nkey: value\n```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        assert chunks == [("code", content, [])]
+
+    def test_single_overlong_line_never_exceeds_limit(self):
+        # Regression test for the off-by-one: a hard-split piece used to
+        # land at 2001 chars (one over the Milvus VARCHAR(2000) limit)
+        # because the wrapping adds two newlines, not one.
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\n" + "x" * 3000 + "\n```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        assert len(chunks) == 2
+        assert all(len(text) <= 2000 for _, text, _ in chunks)
+        assert max(len(text) for _, text, _ in chunks) == 2000
+        assert sum(text.count("x") for _, text, _ in chunks) == 3000
+
+    def test_huge_delimiters_do_not_crash(self):
+        # CodeRabbit on #327: 999-backtick delimiters leave a zero body
+        # budget, and range() with a zero step raised ValueError, which
+        # stopped ingestion. Falls back to truncation instead.
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "`" * 999 + "\n" + "x" * 30 + "\n" + "`" * 999
+        block = CanonicalBlock(block_type="code_fence", content=content, language="")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        assert len(chunks) == 1
+        assert all(len(text) <= 2000 for _, text, _ in chunks)
+
+
+class TestCodeChunkBadgeFilter323:
+    """#327 CodeRabbit: short split code pieces must survive the badge filter."""
+
+    def test_short_split_code_piece_is_kept(self):
+        # A fence whose first line is short and whose second line is
+        # near the 2000-char budget splits into a short first piece
+        # ("```yaml\\na: 1\\n```", 6 alphanumerics). The badge filter
+        # used to drop it, losing those lines from search.
+        from canonical_rag_ingest import build_milvus_records
+
+        md = "---\ntitle: Test\n---\n\n# Heading\n\n```yaml\na: 1\n" + "x" * 1990 + "\n```\n"
+        records = build_milvus_records(
+            {"content": md, "path": "content/en/docs/test.md", "file_name": "test.md"},
+            repo_name="kubeflow/website",
+            base_url="https://www.kubeflow.org",
+        )
+        assert any("a: 1" in r["content_text"] for r in records)
+        assert all(len(r["content_text"]) <= 2000 for r in records)
