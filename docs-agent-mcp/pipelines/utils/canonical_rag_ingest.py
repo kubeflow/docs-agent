@@ -22,6 +22,9 @@ SECTION_PATH_SEP = " > "
 DEFAULT_TARGET_TOKENS = 350
 DEFAULT_OVERLAP_TOKENS = 50
 MAX_CONTENT_TEXT_CHARS = 2000
+CONTEXT_DELIMITER = "\n<!--kubeflow:context:end-->\n"
+MAX_BREADCRUMB_HEADER_CHARS = 300
+MAX_CHUNK_BODY_CHARS = MAX_CONTENT_TEXT_CHARS - MAX_BREADCRUMB_HEADER_CHARS  # 1700
 CHARS_PER_TOKEN = 4
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
@@ -234,9 +237,7 @@ def _flush_prose(
         return
     content, links = _extract_links(raw)
     doc_links.extend(links)
-    section.blocks.append(
-        CanonicalBlock(block_type="prose", content=content, links=links)
-    )
+    section.blocks.append(CanonicalBlock(block_type="prose", content=content, links=links))
     buffer.clear()
 
 
@@ -388,7 +389,7 @@ def split_prose_by_tokens(
 
     paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
     if not paragraphs:
-        return [text[: MAX_CONTENT_TEXT_CHARS]]
+        return [text[:MAX_CONTENT_TEXT_CHARS]]
 
     chunks: list[str] = []
     current: list[str] = []
@@ -408,9 +409,7 @@ def split_prose_by_tokens(
         paragraph_tokens = estimate_tokens(paragraph)
         if paragraph_tokens > target_tokens:
             flush()
-            chunks.extend(
-                _split_long_paragraph(paragraph, target_tokens, overlap_tokens)
-            )
+            chunks.extend(_split_long_paragraph(paragraph, target_tokens, overlap_tokens))
             continue
 
         if current_tokens + paragraph_tokens > target_tokens and current:
@@ -426,13 +425,13 @@ def split_prose_by_tokens(
         current_tokens += paragraph_tokens
 
     flush()
-    return chunks or [text[: MAX_CONTENT_TEXT_CHARS]]
+    return chunks or [text[:MAX_CONTENT_TEXT_CHARS]]
 
 
 def _split_long_paragraph(text: str, target_tokens: int, overlap_tokens: int) -> list[str]:
     words = text.split()
     if not words:
-        return [text[: MAX_CONTENT_TEXT_CHARS]]
+        return [text[:MAX_CONTENT_TEXT_CHARS]]
 
     target_words = max(1, target_tokens * CHARS_PER_TOKEN // 5)
     overlap_words = max(0, overlap_tokens * CHARS_PER_TOKEN // 5)
@@ -481,38 +480,155 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
     return chunks or [table_text]
 
 
+def _split_text_to_max_chars(
+    text: str,
+    max_chars: int,
+    *,
+    preserve_indentation: bool = False,
+) -> list[str]:
+    """Split text into chunks of at most max_chars without dropping content."""
+    if len(text) <= max_chars:
+        return [text]
+
+    pieces: list[str] = []
+    start = 0
+    total = len(text)
+    while start < total:
+        end = min(total, start + max_chars)
+        split_on_space = False
+        if end < total:
+            newline_pos = text.rfind("\n", start + 1, end + 1)
+            if newline_pos != -1:
+                end = newline_pos
+            else:
+                space_pos = text.rfind(" ", start + 1, end + 1)
+                if space_pos != -1:
+                    end = space_pos
+                    split_on_space = True
+
+        raw_piece = text[start:end]
+        piece = raw_piece.rstrip() if preserve_indentation else raw_piece.strip()
+        if piece.strip():
+            pieces.append(piece)
+
+        start = end
+        if preserve_indentation:
+            if start < total and text[start] == "\n":
+                start += 1
+            elif split_on_space and start < total and text[start] == " ":
+                start += 1
+        else:
+            while start < total and text[start] in ("\n", " "):
+                start += 1
+    return pieces or [text[:max_chars]]
+
+
+def _split_table_to_max_chars(table_piece: str, max_chars: int) -> list[str]:
+    """Split an oversized table piece while repeating its header and separator."""
+    if len(table_piece) <= max_chars:
+        return [table_piece]
+
+    header, separator, body_rows = _table_header_and_rows(table_piece)
+    if not body_rows:
+        return _split_text_to_max_chars(table_piece, max_chars)
+
+    prefix = f"{header}\n{separator}\n"
+    body_budget = max_chars - len(prefix)
+    if body_budget < 1:
+        return _split_text_to_max_chars(table_piece, max_chars)
+
+    chunks: list[str] = []
+    current_rows: list[str] = []
+
+    def flush() -> None:
+        if current_rows:
+            chunks.append(prefix + "\n".join(current_rows))
+            current_rows.clear()
+
+    for row in body_rows:
+        if len(row) > body_budget:
+            flush()
+            for sub_row in _split_text_to_max_chars(row, body_budget):
+                chunks.append(f"{prefix}{sub_row}")
+            continue
+
+        candidate_body = "\n".join([*current_rows, row])
+        if current_rows and len(candidate_body) > body_budget:
+            flush()
+            current_rows = [row]
+        else:
+            current_rows.append(row)
+
+    flush()
+    return chunks or _split_text_to_max_chars(table_piece, max_chars)
+
+
+def _split_code_fence(content: str, max_chars: int, language: str = "") -> list[str]:
+    """Split an oversized fenced code block while re-wrapping every chunk in fences."""
+    if len(content) <= max_chars:
+        return [content]
+
+    lines = content.splitlines()
+    fence_match = FENCE_START_RE.match(lines[0].strip()) if lines else None
+    if not fence_match:
+        return _split_text_to_max_chars(content, max_chars, preserve_indentation=True)
+
+    fence_token = fence_match.group(1)
+    fence_char = fence_token[0]
+    fence_len = len(fence_token)
+    lang = fence_match.group(2) or language
+
+    inner_lines = lines[1:]
+    if inner_lines and re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", inner_lines[-1].strip()):
+        inner_lines = inner_lines[:-1]
+
+    # Pick a wrapper with the opener's character that is strictly longer than any
+    # standalone closing-fence-like line inside `inner` so inner lines cannot close it.
+    max_inner_run = 0
+    closing_like_re = re.compile(rf"^{re.escape(fence_char)}{{3,}}\s*$")
+    for line in inner_lines:
+        stripped = line.strip()
+        if closing_like_re.match(stripped):
+            max_inner_run = max(max_inner_run, len(stripped))
+    safe_fence = fence_char * max(fence_len, max_inner_run + 1)
+    open_fence = f"{safe_fence}{lang}"
+    close_fence = safe_fence
+
+    inner = "\n".join(inner_lines)
+    wrapper_overhead = len(open_fence) + len(close_fence) + 2
+    inner_max = max_chars - wrapper_overhead
+    if inner_max < 1 or not inner.strip():
+        return _split_text_to_max_chars(content, max_chars, preserve_indentation=True)
+
+    pieces = _split_text_to_max_chars(inner, inner_max, preserve_indentation=True)
+    return [f"{open_fence}\n{piece}\n{close_fence}" for piece in pieces]
+
+
 def _chunk_block(
     block: CanonicalBlock,
     section: CanonicalSection,
     *,
     target_tokens: int,
     overlap_tokens: int,
+    max_body_chars: int = MAX_CHUNK_BODY_CHARS,
 ) -> list[tuple[str, str, list[LinkRef]]]:
     """Return (chunk_type, content_text, links) tuples for one canonical block."""
-    heading_prefix = ""
-    if section.heading:
-        heading_prefix = f"{section.section_path}\n\n"
-
     if block.block_type == "code_fence":
         content = block.content.strip()
-        if len(content) > MAX_CONTENT_TEXT_CHARS:
-            content = content[:MAX_CONTENT_TEXT_CHARS]
-        return [("code", content, block.links)]
+        return [
+            ("code", piece, block.links)
+            for piece in _split_code_fence(content, max_body_chars, language=block.language)
+        ]
 
     if block.block_type == "table":
         pieces = _split_table_by_tokens(block.content, target_tokens)
-        if len(pieces) == 1 and estimate_tokens(pieces[0]) <= target_tokens:
-            content = pieces[0]
-            if len(content) > MAX_CONTENT_TEXT_CHARS:
-                content = content[: MAX_CONTENT_TEXT_CHARS]
-            return [("table", content, block.links)]
+        if len(pieces) == 1 and estimate_tokens(pieces[0]) <= target_tokens and len(pieces[0]) <= max_body_chars:
+            return [("table", pieces[0], block.links)]
 
         rows: list[tuple[str, str, list[LinkRef]]] = []
         for piece in pieces:
-            content = piece
-            if len(content) > MAX_CONTENT_TEXT_CHARS:
-                content = content[: MAX_CONTENT_TEXT_CHARS]
-            rows.append(("table_row", content, block.links))
+            for sub_piece in _split_table_to_max_chars(piece, max_body_chars):
+                rows.append(("table_row", sub_piece, block.links))
         return rows
 
     if block.block_type == "prose":
@@ -523,18 +639,14 @@ def _chunk_block(
         )
         output: list[tuple[str, str, list[LinkRef]]] = []
         for piece in prose_chunks:
-            content = heading_prefix + piece if heading_prefix else piece
-            if len(content) > MAX_CONTENT_TEXT_CHARS:
-                content = content[: MAX_CONTENT_TEXT_CHARS]
-            chunk_type = "admonition" if content.lstrip().startswith(("NOTE:", "WARNING:")) else "text"
-            output.append((chunk_type, content, block.links))
+            for sub_piece in _split_text_to_max_chars(piece, max_body_chars):
+                chunk_type = "admonition" if sub_piece.lstrip().startswith(("NOTE:", "WARNING:")) else "text"
+                output.append((chunk_type, sub_piece, block.links))
         return output
 
     content = block.content.strip()
-    if len(content) > MAX_CONTENT_TEXT_CHARS:
-        content = content[: MAX_CONTENT_TEXT_CHARS]
     chunk_type = "admonition" if block.block_type == "admonition" else "text"
-    return [(chunk_type, content, block.links)]
+    return [(chunk_type, sub_piece, block.links) for sub_piece in _split_text_to_max_chars(content, max_body_chars)]
 
 
 def chunk_canonical_document(
@@ -588,6 +700,108 @@ def chunk_canonical_document(
                     }
                 )
     return chunks
+
+
+def build_document_breadcrumb(file_path: str, title: str = "") -> str:
+    """Build a human-readable document breadcrumb path from repository path and title.
+
+    Examples:
+        content/en/docs/components/katib/early-stopping.md ->
+        'Kubeflow Documentation > Components > Katib > Early Stopping'
+    """
+    parts = ["Kubeflow Documentation"]
+    normalized = file_path.replace("\\", "/")
+    if "content/en/docs" in normalized:
+        rel = normalized.split("content/en/docs", 1)[1].lstrip("/")
+        is_index_page = bool(re.search(r"(^|/)_index\.(md|html)$", rel))
+        rel = re.sub(r"(/_index)?\.(md|html)$", "", rel)
+        rel = re.sub(r"^_index$", "", rel)
+        segments = [s.strip() for s in rel.split("/") if s.strip()]
+        if segments:
+            nice_segments = [re.sub(r"[-_]+", " ", s).strip().title() for s in segments]
+            if title and title.strip():
+                clean_title = title.strip()
+                if is_index_page:
+                    if clean_title.lower() != nice_segments[-1].lower():
+                        nice_segments.append(clean_title)
+                else:
+                    nice_segments[-1] = clean_title
+            parts.extend(nice_segments)
+        elif title and title.strip():
+            parts.append(title.strip())
+    elif title and title.strip():
+        parts.append(title.strip())
+    elif file_path:
+        base = os.path.basename(normalized)
+        clean_base = re.sub(r"\.(md|html)$", "", base)
+        parts.append(re.sub(r"[-_]+", " ", clean_base).strip().title())
+
+    return SECTION_PATH_SEP.join(parts)
+
+
+def _build_contextual_header(document_breadcrumb: str, section_heading: str) -> str:
+    """Build a Document/Section header bounded by MAX_BREADCRUMB_HEADER_CHARS."""
+    doc_crumb = (document_breadcrumb or "").strip()
+    heading = (section_heading or "").strip()
+    if heading == doc_crumb:
+        heading = ""
+
+    doc_line = f"Document: {doc_crumb}" if doc_crumb else ""
+    sec_line = f"Section: {heading}" if heading else ""
+    if not doc_line and not sec_line:
+        return ""
+
+    metadata_budget = MAX_BREADCRUMB_HEADER_CHARS - len(CONTEXT_DELIMITER)
+    if doc_line and sec_line:
+        if len(doc_line) + 1 + len(sec_line) > metadata_budget:
+            avail = metadata_budget - 1
+            sec_budget = min(len(sec_line), max(90, avail - len(doc_line)))
+            sec_line = sec_line[:sec_budget].rstrip()
+            doc_budget = avail - len(sec_line)
+            doc_line = doc_line[:doc_budget].rstrip()
+    elif doc_line:
+        doc_line = doc_line[:metadata_budget].rstrip()
+    else:
+        sec_line = sec_line[:metadata_budget].rstrip()
+
+    lines = [line for line in (doc_line, sec_line) if line]
+    return "\n".join(lines) + CONTEXT_DELIMITER
+
+
+def format_contextual_text(
+    content: str,
+    *,
+    document_breadcrumb: str,
+    section_heading: str = "",
+) -> str:
+    """Prepend document breadcrumb and section heading to chunk content.
+
+    Creates structured context:
+        Document: Kubeflow Documentation > Katib > Early Stopping
+        Section: Configuring the Median Stopping Rule
+        <!--kubeflow:context:end-->
+        [clean chunk content]
+    """
+    clean_content = content.strip()
+    if not clean_content:
+        return ""
+
+    header = _build_contextual_header(document_breadcrumb, section_heading)
+
+    if len(header) + len(clean_content) <= MAX_CONTENT_TEXT_CHARS:
+        return f"{header}{clean_content}"
+
+    budget = max(50, MAX_CONTENT_TEXT_CHARS - len(header))
+    return f"{header}{clean_content[:budget]}"
+
+
+def strip_context_delimiter(text: str) -> str:
+    """Remove the context delimiter sentinel before dense embedding."""
+    if CONTEXT_DELIMITER in text:
+        return text.replace(CONTEXT_DELIMITER, "\n", 1)
+    if "<!--kubeflow:context:end-->" in text:
+        return text.replace("<!--kubeflow:context:end-->", "", 1).strip()
+    return text
 
 
 def build_citation_url(file_path: str, base_url: str) -> str:
@@ -679,7 +893,12 @@ MIN_CHUNK_WORD_CHARS = 20
 
 def is_badge_only_chunk(text: str) -> bool:
     """True for a chunk that is only badges or figure captions (no sentence to retrieve)."""
-    remaining = BADGE_OR_FIGURE_RE.sub("", text or "")
+    raw = text or ""
+    if not any(ch.isalnum() for ch in raw):
+        return True
+    remaining, removed = BADGE_OR_FIGURE_RE.subn("", raw)
+    if removed == 0:
+        return False
     return sum(ch.isalnum() for ch in remaining) < MIN_CHUNK_WORD_CHARS
 
 
@@ -730,15 +949,16 @@ def build_milvus_records(
         chunks = [
             {
                 "chunk_type": "nav",
-                "content_text": nav_text[:MAX_CONTENT_TEXT_CHARS],
+                "content_text": sub_piece,
                 "section_path": parsed.title[:512],
                 "heading": parsed.title[:256],
                 "heading_level": 0,
                 "links": [],
                 "parser_version": PARSER_VERSION,
                 "chunker_version": CHUNKER_VERSION,
-                "estimated_tokens": estimate_tokens(nav_text),
+                "estimated_tokens": estimate_tokens(sub_piece),
             }
+            for sub_piece in _split_text_to_max_chars(nav_text, MAX_CHUNK_BODY_CHARS)
         ]
     else:
         chunks = chunk_canonical_document(
@@ -746,7 +966,12 @@ def build_milvus_records(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
-        chunks = [chunk for chunk in chunks if not is_badge_only_chunk(chunk["content_text"])]
+        chunks = [
+            chunk
+            for chunk in chunks
+            if (chunk.get("chunk_type") == "code" and any(ch.isalnum() for ch in chunk["content_text"]))
+            or not is_badge_only_chunk(chunk["content_text"])
+        ]
 
     citation_url = build_citation_url(file_path, base_url)
     if doc_type == "redirect" and frontmatter.get("manualLink"):
@@ -762,7 +987,23 @@ def build_milvus_records(
     doc_status = infer_doc_status(file_path)
     records: list[dict[str, Any]] = []
 
+    doc_breadcrumb = build_document_breadcrumb(file_path, parsed.title)
+
     for chunk_idx, chunk in enumerate(chunks):
+        clean_text = chunk["content_text"].strip()
+        raw_section = (chunk.get("section_path") or chunk.get("heading") or "").strip()
+        prefix = f"{title}{SECTION_PATH_SEP}"
+        if raw_section.startswith(prefix):
+            section_heading = raw_section[len(prefix) :].strip()
+        else:
+            section_heading = raw_section
+
+        contextual_text = format_contextual_text(
+            clean_text,
+            document_breadcrumb=doc_breadcrumb,
+            section_heading=section_heading,
+        )
+
         records.append(
             {
                 "file_unique_id": file_unique_id,
@@ -771,7 +1012,7 @@ def build_milvus_records(
                 "file_name": file_name,
                 "citation_url": citation_url,
                 "chunk_index": chunk_idx,
-                "content_text": chunk["content_text"][:MAX_CONTENT_TEXT_CHARS],
+                "content_text": contextual_text[:MAX_CONTENT_TEXT_CHARS],
                 "title": title[:256],
                 "weight": parsed.weight,
                 "doc_type": doc_type[:32],
@@ -830,13 +1071,16 @@ __all__ = [
     "CanonicalDocument",
     "CanonicalSection",
     "build_citation_url",
+    "build_document_breadcrumb",
     "build_milvus_records",
     "is_badge_only_chunk",
     "chunk_canonical_document",
     "extract_release_date",
     "dumps_jsonl",
     "estimate_tokens",
+    "format_contextual_text",
     "parse_and_chunk_file",
     "parse_canonical_document",
     "split_prose_by_tokens",
+    "strip_context_delimiter",
 ]
