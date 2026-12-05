@@ -249,3 +249,55 @@ class TestEmbedTexts:
         long = "x" * 5000
         embed_texts([long], "http://embeddings/embed", batch_size=1)
         assert len(sent[0]) == 1000
+
+
+class TestSplitCodeFence323:
+    """#323: long code fences are split, not truncated. Tests for _chunk_block."""
+
+    def _section(self):
+        from canonical_rag_ingest import CanonicalSection
+
+        return CanonicalSection(heading="", heading_level=0, section_path="")
+
+    def test_long_yaml_fence_keeps_all_lines(self):
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\n" + "key: value\n" * 400 + "```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        assert len(chunks) == 3
+        assert all(len(text) <= 2000 for _, text, _ in chunks)
+        assert all(chunk_type == "code" for chunk_type, _, _ in chunks)
+        assert sum(text.count("key: value") for _, text, _ in chunks) == 400
+
+    def test_split_preserves_nested_indentation(self):
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\n" + "a:\n  b: 1\n  c:\n    d: 2\n" * 100 + "```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        joined = "\n".join(text for _, text, _ in chunks)
+        assert "  b: 1" in joined
+        assert "    d: 2" in joined
+
+    def test_short_fence_unchanged(self):
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\nkey: value\n```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        assert chunks == [("code", content, [])]
+
+    def test_single_overlong_line_never_exceeds_limit(self):
+        # Regression test for the off-by-one: a hard-split piece used to
+        # land at 2001 chars (one over the Milvus VARCHAR(2000) limit)
+        # because the wrapping adds two newlines, not one.
+        from canonical_rag_ingest import CanonicalBlock, _chunk_block
+
+        content = "```yaml\n" + "x" * 3000 + "\n```"
+        block = CanonicalBlock(block_type="code_fence", content=content, language="yaml")
+        chunks = _chunk_block(block, self._section(), target_tokens=350, overlap_tokens=50)
+        assert len(chunks) == 2
+        assert all(len(text) <= 2000 for _, text, _ in chunks)
+        assert max(len(text) for _, text, _ in chunks) == 2000
+        assert sum(text.count("x") for _, text, _ in chunks) == 3000

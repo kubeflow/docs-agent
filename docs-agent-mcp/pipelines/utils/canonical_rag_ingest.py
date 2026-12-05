@@ -481,6 +481,57 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
     return chunks or [table_text]
 
 
+def _split_code_fence(content: str, max_chars: int = MAX_CONTENT_TEXT_CHARS) -> list[str]:
+    """Split a code fence on line boundaries, preserving leading indentation.
+
+    Each piece is re-wrapped in the original opening/closing fence, so
+    language and fence character (``` / ~~~) are kept. No content line
+    is ever .strip()/.lstrip()ed - leading spaces are YAML indentation.
+    A single over-long line is hard-split. Short fences are unchanged
+    by the caller, which only calls this when len(content) > max_chars.
+    """
+    lines = content.split("\n")
+    opener = lines[0]
+    fence = opener.strip()
+    fence_marker = fence[:3] if fence.startswith(("`", "~")) else "```"
+    if (
+        len(lines) > 1
+        and lines[-1].strip().startswith(fence_marker[0])
+        and set(lines[-1].strip()) <= set(fence_marker[0])
+    ):
+        closer, inner = lines[-1], lines[1:-1]
+    else:
+        closer, inner = fence_marker, lines[1:]
+    overhead = len(opener) + 1 + len(closer)
+    # A wrapped piece has TWO newlines (after the opener, before the
+    # closer) but overhead counts only one, so the body budget loses
+    # one more char - otherwise a hard-split piece lands at 2001.
+    body_budget = max_chars - overhead - 1
+    pieces: list[str] = []
+    current: list[str] = []
+    cur_len = overhead
+
+    def flush() -> None:
+        nonlocal current, cur_len
+        if current:
+            pieces.append("\n".join([opener, *current, closer]))
+            current, cur_len = [], overhead
+
+    for line in inner:
+        if len(line) > body_budget:
+            flush()
+            budget = body_budget
+            for i in range(0, len(line), budget):
+                pieces.append("\n".join([opener, line[i : i + budget], closer]))
+            continue
+        if current and cur_len + len(line) + 1 > max_chars:
+            flush()
+        current.append(line)
+        cur_len += len(line) + 1
+    flush()
+    return pieces or [content]
+
+
 def _chunk_block(
     block: CanonicalBlock,
     section: CanonicalSection,
@@ -495,9 +546,12 @@ def _chunk_block(
 
     if block.block_type == "code_fence":
         content = block.content.strip()
-        if len(content) > MAX_CONTENT_TEXT_CHARS:
-            content = content[:MAX_CONTENT_TEXT_CHARS]
-        return [("code", content, block.links)]
+        if len(content) <= MAX_CONTENT_TEXT_CHARS:
+            return [("code", content, block.links)]
+        return [
+            ("code", piece, block.links)
+            for piece in _split_code_fence(content)
+        ]
 
     if block.block_type == "table":
         pieces = _split_table_by_tokens(block.content, target_tokens)
