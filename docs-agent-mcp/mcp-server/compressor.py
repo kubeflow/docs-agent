@@ -92,8 +92,12 @@ STOP_WORDS = {
     "they",
 }
 
-# Regex to detect fenced code blocks (```...```)
-CODE_BLOCK_RE = re.compile(r"(```[a-zA-Z0-9_\-\.]*\n[\s\S]*?\n```)", re.MULTILINE)
+# Regex to detect fenced code blocks (```...``` or ~~~...~~~, closing fence >= opener length)
+CODE_BLOCK_RE = re.compile(
+    r"(^[ \t]*(?:(?P<bt>`{3,})[a-zA-Z0-9_\-\.]*[ \t]*(?:\n[\s\S]*?)?\n[ \t]*(?P=bt)`*[ \t]*$"
+    r"|(?P<tilde>~{3,})[a-zA-Z0-9_\-\.]*[ \t]*(?:\n[\s\S]*?)?\n[ \t]*(?P=tilde)~*[ \t]*$))",
+    re.MULTILINE,
+)
 
 # Sentence boundary regex
 SENTENCE_SPLIT_RE = re.compile(r'(?<=[.?!])\s+(?=[A-Z0-9"`\'])')
@@ -216,7 +220,7 @@ def _score_block(block: str, query: str, query_terms: list[str], is_lead: bool =
         score += (term_hits / len(query_terms)) * 3.0
 
     # 4. Code block bonus if query seeks examples/manifests/config
-    is_code = block.startswith("```") and block.endswith("```")
+    is_code = bool(CODE_BLOCK_RE.fullmatch(block.strip()))
     if is_code:
         code_intent_words = {"example", "yaml", "manifest", "config", "spec", "code", "command", "args"}
         if any(w in q_clean for w in code_intent_words) or term_hits > 0:
@@ -315,7 +319,7 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
         surplus_budget = max(0, allocated_budget - used_chars)
 
         parts = [b["text"] for b in selected]
-        combined_text = "\n\n".join(parts) if any(p.startswith("```") for p in parts) else " ".join(parts)
+        combined_text = "\n\n".join(parts) if any(p.startswith(("```", "~~~")) for p in parts) else " ".join(parts)
 
         hit_copy = hit.copy()
         hit_copy["entity"] = hit_copy["entity"].copy()

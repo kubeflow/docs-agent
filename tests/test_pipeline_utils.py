@@ -556,9 +556,13 @@ class TestContextualRetrievalChunks:
         tilde_pieces = _split_code_fence(tilde_fence, MAX_CHUNK_BODY_CHARS)
         assert len(tilde_pieces) > 1
         assert all(
-            len(p) <= MAX_CHUNK_BODY_CHARS and p.startswith("```yaml\n") and p.endswith("\n```") for p in tilde_pieces
+            len(p) <= MAX_CHUNK_BODY_CHARS
+            and p.startswith("~~~yaml\n")
+            and p.endswith("\n~~~")
+            and compressor.CODE_BLOCK_RE.fullmatch(p) is not None
+            for p in tilde_pieces
         )
-        assert "\n".join(p[len("```yaml\n") : -len("\n```")] for p in tilde_pieces) == tilde_inner
+        assert "\n".join(p[len("~~~yaml\n") : -len("\n~~~")] for p in tilde_pieces) == tilde_inner
 
         unclosed_inner = "\n".join(
             [f"  field_{i}: value_{i}_padding_text" for i in range(70)] + ["  final_line: preserved"]
@@ -695,3 +699,50 @@ class TestContextualRetrievalChunks:
         assert all(len(r["content_text"]) <= MAX_CONTENT_TEXT_CHARS for r in records)
         combined = " ".join(extract_clean_content(r["content_text"]) for r in records)
         assert tail_marker in combined
+
+    def test_tilde_fence_with_literal_backticks_stays_intact_through_compressor(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        import compressor
+        from canonical_rag_ingest import MAX_CHUNK_BODY_CHARS, build_milvus_records
+        from citations import extract_clean_content
+
+        inner_lines = [
+            "Example markdown snippet:",
+            "",
+            "```yaml",
+            "apiVersion: apps/v1",
+            "kind: Deployment",
+            "spec:",
+            "  replicas: 3",
+            "```",
+            "",
+        ]
+        inner_lines.extend([f"Additional line {i} with padding text for tilde split." for i in range(45)])
+        inner_md = "\n".join(inner_lines)
+        assert len(inner_md) > MAX_CHUNK_BODY_CHARS
+
+        records = build_milvus_records(
+            {
+                "path": "content/en/docs/components/katib/nested-fences.md",
+                "file_name": "nested-fences.md",
+                "content": f"---\ntitle: Nested Fences\n---\n\n## Tutorial\n\n~~~markdown\n{inner_md}\n~~~\n",
+            },
+            repo_name="website",
+            base_url="https://www.kubeflow.org/docs",
+        )
+
+        assert len(records) > 1
+        bodies = [extract_clean_content(r["content_text"]) for r in records]
+        assert all(body.startswith("~~~markdown\n") and body.endswith("\n~~~") for body in bodies)
+        assert all(compressor.CODE_BLOCK_RE.fullmatch(body) is not None for body in bodies)
+        assert "\n".join(body[len("~~~markdown\n") : -len("\n~~~")] for body in bodies) == inner_md
+
+        hits = [{"entity": {"content_text": r["content_text"]}} for r in records]
+        compressed = compressor.compress_hits("Deployment replicas yaml", hits, max_chars=2200)
+        assert len(compressed) > 0
+        assert (
+            "```yaml\napiVersion: apps/v1\nkind: Deployment\nspec:\n  replicas: 3\n```"
+            in (compressed[0]["entity"]["content_text"])
+        )
