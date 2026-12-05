@@ -8,6 +8,7 @@ version metadata for downstream workers.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -15,6 +16,8 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
 from hugo_ingest import parse_frontmatter, process_html_table
+
+logger = logging.getLogger(__name__)
 
 PARSER_VERSION = "1.0.0"
 CHUNKER_VERSION = "1.0.0"
@@ -507,6 +510,18 @@ def _split_code_fence(content: str, max_chars: int = MAX_CONTENT_TEXT_CHARS) -> 
     # closer) but overhead counts only one, so the body budget loses
     # one more char - otherwise a hard-split piece lands at 2001.
     body_budget = max_chars - overhead - 1
+    if body_budget <= 0:
+        # The fence delimiters alone fill (or exceed) the budget, so no
+        # wrapped piece could hold any body content. Fall back to the
+        # old behaviour - truncate to max_chars - instead of crashing
+        # in range() with a zero/negative step and stopping ingestion.
+        logger.warning(
+            "code fence delimiters (%d chars) leave no body budget "
+            "(max_chars=%d); truncating fence instead of splitting",
+            overhead,
+            max_chars,
+        )
+        return [content[:max_chars]]
     pieces: list[str] = []
     current: list[str] = []
     cur_len = overhead
@@ -800,7 +815,13 @@ def build_milvus_records(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
-        chunks = [chunk for chunk in chunks if not is_badge_only_chunk(chunk["content_text"])]
+        # The badge filter is for prose only: a split code fence can
+        # legitimately produce a short piece (e.g. one short line
+        # followed by a near-2000-char line), and dropping it loses
+        # those lines from vector and BM25 search.
+        chunks = [
+            chunk for chunk in chunks if chunk["chunk_type"] == "code" or not is_badge_only_chunk(chunk["content_text"])
+        ]
 
     citation_url = build_citation_url(file_path, base_url)
     if doc_type == "redirect" and frontmatter.get("manualLink"):
