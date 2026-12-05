@@ -501,3 +501,135 @@ class TestContextualRetrievalChunks:
         assert "Document: Kubeflow Documentation > Katib" in captured[0]
         assert "Set median_stop_rule: true." in captured[0]
         assert "<!--kubeflow:context:end-->" in result[0]["content_text"]
+
+    def test_chunk_canonical_document_rewraps_split_code_fences(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        import compressor
+        from canonical_rag_ingest import (
+            MAX_CHUNK_BODY_CHARS,
+            chunk_canonical_document,
+            parse_canonical_document,
+        )
+
+        yaml_lines = ["apiVersion: apps/v1", "kind: Deployment", "spec:"]
+        yaml_lines.extend([f"  item_{i}: value_{i}_with_padding_for_fence_split_test" for i in range(60)])
+        yaml_lines.append("  template:")
+        yaml_lines.append("    replicas: 2")
+        inner_yaml = "\n".join(yaml_lines)
+        markdown = f"---\ntitle: Manifest Guide\n---\n\n## Example\n\n```yaml\n{inner_yaml}\n```\n"
+
+        parsed = parse_canonical_document(markdown)
+        chunks = chunk_canonical_document(parsed)
+
+        assert len(chunks) > 1
+        unwrapped_parts = []
+        for chunk in chunks:
+            body = chunk["content_text"]
+            assert chunk["chunk_type"] == "code"
+            assert len(body) <= MAX_CHUNK_BODY_CHARS
+            assert body.startswith("```yaml\n")
+            assert body.endswith("\n```")
+            assert compressor.CODE_BLOCK_RE.fullmatch(body) is not None
+            unwrapped_parts.append(body[len("```yaml\n") : -len("\n```")])
+
+        assert "\n".join(unwrapped_parts) == inner_yaml
+
+    def test_split_code_fence_handles_tilde_unclosed_and_compressor(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        import compressor
+        from canonical_rag_ingest import (
+            MAX_CHUNK_BODY_CHARS,
+            MAX_CONTENT_TEXT_CHARS,
+            _split_code_fence,
+            build_milvus_records,
+        )
+
+        short_fence = "```yaml\nkey: val\n```"
+        assert _split_code_fence(short_fence, MAX_CHUNK_BODY_CHARS) == [short_fence]
+
+        tilde_inner = "\n".join([f"  line_{i}: value_{i}_padding_text" for i in range(70)])
+        tilde_fence = f"~~~yaml\n{tilde_inner}\n~~~"
+        tilde_pieces = _split_code_fence(tilde_fence, MAX_CHUNK_BODY_CHARS)
+        assert len(tilde_pieces) > 1
+        assert all(
+            len(p) <= MAX_CHUNK_BODY_CHARS and p.startswith("```yaml\n") and p.endswith("\n```") for p in tilde_pieces
+        )
+        assert "\n".join(p[len("```yaml\n") : -len("\n```")] for p in tilde_pieces) == tilde_inner
+
+        unclosed_inner = "\n".join(
+            [f"  field_{i}: value_{i}_padding_text" for i in range(70)] + ["  final_line: preserved"]
+        )
+        unclosed_fence = f"```yaml\n{unclosed_inner}"
+        unclosed_pieces = _split_code_fence(unclosed_fence, MAX_CHUNK_BODY_CHARS)
+        assert len(unclosed_pieces) > 1
+        assert all(p.startswith("```yaml\n") and p.endswith("\n```") for p in unclosed_pieces)
+        assert "\n".join(p[len("```yaml\n") : -len("\n```")] for p in unclosed_pieces) == unclosed_inner
+
+        file_data = {
+            "path": "content/en/docs/components/katib/manifest.md",
+            "file_name": "manifest.md",
+            "content": f"---\ntitle: Manifest\n---\n\n## YAML\n\n```yaml\n{tilde_inner}\n```\n",
+        }
+        records = build_milvus_records(
+            file_data,
+            repo_name="website",
+            base_url="https://www.kubeflow.org/docs",
+        )
+        assert len(records) > 1
+        assert all(len(r["content_text"]) <= MAX_CONTENT_TEXT_CHARS for r in records)
+
+        hits = [{"entity": {"content_text": r["content_text"]}} for r in records]
+        compressed = compressor.compress_hits("line_0 yaml", hits, max_chars=2000)
+        assert len(compressed) > 0
+        assert "  line_0: value_0_padding_text" in compressed[0]["entity"]["content_text"]
+
+    def test_build_milvus_records_preserves_short_split_continuations_and_prose(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        from canonical_rag_ingest import (
+            MAX_CHUNK_BODY_CHARS,
+            build_milvus_records,
+            is_badge_only_chunk,
+        )
+        from citations import extract_clean_content
+
+        # Construct a >1700-char code fence whose split continuation has only 9 alnum chars.
+        prefix_line = "  item: value_padding_0123456789\n"  # 33 chars
+        inner_code = (prefix_line * 51) + "  replicas: 2"  # 1683 + 13 = 1696 chars (> 1692 inner_max)
+        assert len(f"```\n{inner_code}\n```") > MAX_CHUNK_BODY_CHARS
+        markdown = (
+            "---\n"
+            "title: Scaling Guide\n"
+            "---\n\n"
+            "[![Build](https://img.shields.io/badge/build-passing-green)](https://ci.example.com)\n\n"
+            "## Set Replicas\n\n"
+            "Set replicas: 2.\n\n"
+            "## Manifest\n\n"
+            f"```\n{inner_code}\n```\n"
+        )
+        records = build_milvus_records(
+            {
+                "path": "content/en/docs/components/katib/scaling.md",
+                "file_name": "scaling.md",
+                "content": markdown,
+            },
+            repo_name="website",
+            base_url="https://www.kubeflow.org/docs",
+        )
+
+        bodies = [extract_clean_content(r["content_text"]) for r in records]
+        assert "Set replicas: 2." in bodies
+        code_bodies = [b for b, r in zip(bodies, records) if r["chunk_type"] == "code"]
+        assert len(code_bodies) == 2
+        assert code_bodies[1] == "```\n  replicas: 2\n```"
+        assert not any("img.shields.io" in b or "Figure: Build" in b for b in bodies)
+        assert is_badge_only_chunk("```\n  replicas: 2\n```") is False
+        assert is_badge_only_chunk("Set replicas: 2.") is False
+        assert is_badge_only_chunk("") is True
+        assert is_badge_only_chunk("   \n\t  ") is True
+        assert is_badge_only_chunk("[Figure: Build](https://ci.example.com)") is True
