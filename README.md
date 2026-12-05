@@ -318,7 +318,7 @@ pytest
 
 2. **Install Milvus Standalone**:
    ```bash
-   helm upgrade --install my-release milvus/milvus -n docs-agent --create-namespace \
+   helm upgrade --install milvus-milvus milvus/milvus -n ml-infra --create-namespace \
      --set cluster.enabled=false \
      --set standalone.enabled=true \
      --set etcd.replicaCount=1 \
@@ -330,15 +330,17 @@ pytest
      --set standalone.podAnnotations."sidecar\.istio\.io/inject"="false"
    ```
 
+   This creates the `milvus-milvus` Service in `ml-infra` (`milvus-milvus.ml-infra.svc.cluster.local:19530`), matching the defaults in `docs-agent-mcp/charts/docs-agent/values.yaml` (`mcp.config.milvusUri`) and the ingestion pipelines (`milvus_host`). If you install with a different release name or namespace, update those two settings accordingly.
+
 3. **Configure KFP Access RBAC**:
    ```bash
    kubectl create role milvus-access \
-     --namespace docs-agent \
+     --namespace ml-infra \
      --verb=get,list,watch \
      --resource=services,endpoints
 
    kubectl create rolebinding kfp-to-milvus-editor \
-     --namespace docs-agent \
+     --namespace ml-infra \
      --role=milvus-access \
      --serviceaccount=kubeflow:default-editor
    ```
@@ -367,8 +369,7 @@ The edge gateway is deployed via the `gateway-guardrails` Helm chart (`docs-agen
 | `COLLECTION_NAME` | `kubeflow_docs` | Milvus docs collection name |
 | `ISSUES_COLLECTION_NAME` | `issues_rag` | Milvus issues collection name |
 | `CODE_COLLECTION_NAME` | `code_rag` | Milvus code collection name |
-| `MILVUS_HOST` | `milvus.docs-agent.svc.cluster.local` | Milvus service hostname |
-| `MILVUS_PORT` | `19530` | Milvus service port |
+| `MILVUS_URI` | `""` (required) | Milvus connection URI; the `docs-agent` Helm chart sets `mcp.config.milvusUri` to `http://milvus-milvus.ml-infra.svc.cluster.local:19530` |
 | `TEI_EMBEDDINGS_URL` | `http://tei-embeddings.ml-infra:80` | In-cluster TEI embeddings endpoint |
 | `TEI_RERANKER_URL` | `http://tei-reranker.ml-infra:80` | In-cluster TEI cross-encoder endpoint |
 
@@ -383,7 +384,7 @@ The edge gateway is deployed via the `gateway-guardrails` Helm chart (`docs-agen
 
 1. **Verify Milvus Status**:
    ```bash
-   kubectl get pods -n docs-agent -l app.kubernetes.io/name=milvus
+   kubectl get pods -n ml-infra -l app.kubernetes.io/name=milvus
    ```
 
 2. **Verify TEI Embeddings & Reranker**:
@@ -400,7 +401,7 @@ The edge gateway is deployed via the `gateway-guardrails` Helm chart (`docs-agen
 4. **Test Milvus Connection via Python**:
    ```python
    from pymilvus import connections
-   connections.connect("default", host="milvus.docs-agent.svc.cluster.local", port="19530")
+   connections.connect("default", host="milvus-milvus.ml-infra.svc.cluster.local", port="19530")
    print("Connected successfully!")
    ```
 </details>
