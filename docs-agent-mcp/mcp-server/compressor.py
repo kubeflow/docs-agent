@@ -119,38 +119,51 @@ def _is_code_fence(text: str) -> bool:
     return text.strip().startswith("```")
 
 
-def _join_blocks(parts: list[str]) -> str:
+def _block_separator(
+    prev_block: str,
+    curr_block: str,
+    prev_para_id: int | None = None,
+    curr_para_id: int | None = None,
+) -> str:
+    """Return the Markdown separator between two adjacent blocks."""
+    prev_last_line = prev_block.splitlines()[-1] if prev_block else ""
+    curr_first_line = curr_block.splitlines()[0] if curr_block else ""
+
+    if (
+        _is_heading(prev_last_line)
+        or _is_heading(curr_first_line)
+        or _is_code_fence(prev_last_line)
+        or _is_code_fence(curr_first_line)
+        or _is_table(prev_last_line)
+        or _is_table(curr_first_line)
+    ):
+        return "\n\n"
+
+    if _is_list_item(prev_last_line) and _is_list_item(curr_first_line):
+        return "\n"
+
+    if _is_list_item(prev_last_line) or _is_list_item(curr_first_line):
+        return "\n\n"
+
+    if prev_para_id is not None and curr_para_id is not None and prev_para_id != curr_para_id:
+        return "\n\n"
+
+    return " "
+
+
+def _join_blocks(parts: list[str], para_ids: list[int] | None = None) -> str:
     """Join compressed blocks while preserving Markdown document hierarchy."""
     if not parts:
         return ""
 
-    result = parts[0]
-    for curr in parts[1:]:
-        prev_last_line = result.splitlines()[-1] if result else ""
+    chunks = [parts[0]]
+    for i in range(1, len(parts)):
+        prev_pid = para_ids[i - 1] if para_ids is not None else None
+        curr_pid = para_ids[i] if para_ids is not None else None
+        chunks.append(_block_separator(parts[i - 1], parts[i], prev_pid, curr_pid))
+        chunks.append(parts[i])
 
-        prev_is_h = _is_heading(prev_last_line)
-        prev_is_list = _is_list_item(prev_last_line)
-        prev_is_code = _is_code_fence(prev_last_line)
-        prev_is_table = _is_table(prev_last_line)
-
-        curr_first_line = curr.splitlines()[0] if curr else ""
-        curr_is_h = _is_heading(curr_first_line)
-        curr_is_list = _is_list_item(curr_first_line)
-        curr_is_code = _is_code_fence(curr_first_line)
-        curr_is_table = _is_table(curr_first_line)
-
-        if prev_is_h or curr_is_h or prev_is_code or curr_is_code or prev_is_table or curr_is_table:
-            sep = "\n\n"
-        elif prev_is_list and curr_is_list:
-            sep = "\n"
-        elif prev_is_list or curr_is_list:
-            sep = "\n\n"
-        else:
-            sep = " "
-
-        result += sep + curr
-
-    return result
+    return "".join(chunks)
 
 
 def _logical_lines(para: str) -> list[str]:
@@ -167,10 +180,10 @@ def _logical_lines(para: str) -> list[str]:
     return out
 
 
-def _split_into_blocks(text: str) -> list[str]:
-    """Split text into atomic blocks (fenced code blocks, tables, list items, sentences)."""
+def _split_into_blocks_with_paragraphs(text: str) -> tuple[list[str], list[int]]:
+    """Split text into atomic blocks and track source paragraph IDs for each block."""
     if not text:
-        return []
+        return [], []
 
     # 1. Separate code blocks from non-code text
     segments: list[tuple[bool, str]] = []
@@ -185,11 +198,15 @@ def _split_into_blocks(text: str) -> list[str]:
         segments.append((False, text[last_end:]))
 
     blocks: list[str] = []
+    para_ids: list[int] = []
+    para_id = 0
     for is_code, segment in segments:
         if is_code:
             stripped = segment.strip()
             if stripped:
+                para_id += 1
                 blocks.append(stripped)
+                para_ids.append(para_id)
             continue
 
         paragraphs = re.split(r"\n\s*\n+", segment)
@@ -198,10 +215,13 @@ def _split_into_blocks(text: str) -> list[str]:
             if not para:
                 continue
 
+            para_id += 1
+
             # Detect Markdown tables as single atomic blocks
             lines = [line.strip() for line in para.split("\n") if line.strip()]
             if len(lines) >= 2 and all(line.startswith("|") and line.endswith("|") for line in lines):
                 blocks.append(para)
+                para_ids.append(para_id)
                 continue
 
             # Merge hard-wrapped lines into logical lines
@@ -210,6 +230,7 @@ def _split_into_blocks(text: str) -> list[str]:
                 # Keep list items (- **key**: ...) and headings whole as single blocks
                 if LIST_OR_HEADING_RE.match(line):
                     blocks.append(line)
+                    para_ids.append(para_id)
                     continue
 
                 # Plain prose lines: split into sentences
@@ -222,7 +243,14 @@ def _split_into_blocks(text: str) -> list[str]:
                         sentences.append(s)
 
                 blocks.extend(sentences)
+                para_ids.extend([para_id] * len(sentences))
 
+    return blocks, para_ids
+
+
+def _split_into_blocks(text: str) -> list[str]:
+    """Split text into atomic blocks (fenced code blocks, tables, list items, sentences)."""
+    blocks, _ = _split_into_blocks_with_paragraphs(text)
     return blocks
 
 
@@ -287,6 +315,23 @@ def _allocate_budgets(hits: list[dict], max_chars: int) -> list[int]:
     return budgets
 
 
+def _selection_char_delta(selected: list[dict], candidate: dict) -> tuple[int, int]:
+    """Return (insert_pos, added_chars) for inserting candidate into idx-sorted selected."""
+    pos = next((i for i, item in enumerate(selected) if item["idx"] > candidate["idx"]), len(selected))
+    delta = candidate["len"]
+    left = selected[pos - 1] if pos > 0 else None
+    right = selected[pos] if pos < len(selected) else None
+
+    if left is not None:
+        delta += len(_block_separator(left["text"], candidate["text"], left["para_id"], candidate["para_id"]))
+    if right is not None:
+        delta += len(_block_separator(candidate["text"], right["text"], candidate["para_id"], right["para_id"]))
+    if left is not None and right is not None:
+        delta -= len(_block_separator(left["text"], right["text"], left["para_id"], right["para_id"]))
+
+    return pos, delta
+
+
 def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
     """Compress hits extractively to fit within max_chars.
 
@@ -322,7 +367,7 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
             surplus_budget = allocated_budget - len(content)
             continue
 
-        blocks = _split_into_blocks(content)
+        blocks, para_ids = _split_into_blocks_with_paragraphs(content)
         if not blocks:
             compressed_hits.append(hit)
             continue
@@ -331,34 +376,42 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
         for idx, block in enumerate(blocks):
             is_lead = idx == 0
             score = _score_block(block, query, query_terms, is_lead=is_lead)
-            scored_blocks.append({"idx": idx, "text": block, "score": score, "len": len(block)})
+            scored_blocks.append(
+                {
+                    "idx": idx,
+                    "text": block,
+                    "para_id": para_ids[idx],
+                    "score": score,
+                    "len": len(block),
+                }
+            )
 
         scored_blocks_sorted = sorted(scored_blocks, key=lambda x: x["score"], reverse=True)
 
-        selected = []
+        selected: list[dict] = []
         used_chars = 0
 
         lead_block = scored_blocks[0]
         if lead_block["len"] <= allocated_budget:
             selected.append(lead_block)
-            used_chars += lead_block["len"]
+            used_chars = lead_block["len"]
 
         for b in scored_blocks_sorted:
             if b["idx"] == 0 and lead_block in selected:
                 continue
-            if used_chars + b["len"] > allocated_budget:
+            pos, delta = _selection_char_delta(selected, b)
+            if used_chars + delta > allocated_budget:
                 if not selected:
                     selected.append(b)
-                    used_chars += b["len"]
+                    used_chars = b["len"]
                 continue
-            selected.append(b)
-            used_chars += b["len"]
-
-        selected.sort(key=lambda x: x["idx"])
-        surplus_budget = max(0, allocated_budget - used_chars)
+            selected.insert(pos, b)
+            used_chars += delta
 
         parts = [b["text"] for b in selected]
-        combined_text = _join_blocks(parts)
+        selected_para_ids = [b["para_id"] for b in selected]
+        combined_text = _join_blocks(parts, selected_para_ids)
+        surplus_budget = max(0, allocated_budget - len(combined_text))
 
         hit_copy = hit.copy()
         hit_copy["entity"] = hit_copy["entity"].copy()

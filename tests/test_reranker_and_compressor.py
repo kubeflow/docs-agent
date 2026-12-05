@@ -244,3 +244,50 @@ def test_join_blocks_helper_handles_all_markdown_boundaries():
         "Trailing prose after code."
     )
     assert joined == expected
+
+
+def test_compressor_accounts_for_separator_lengths_in_budget():
+    """Separator characters must count toward allocated budget and surplus."""
+    hits = [{"entity": {"content_text": "# H\n\n- a\n\n" + ("Z" * 100)}}]
+
+    # "# H" (3) + "\n\n" (2) + "- a" (3) = 8 chars, so max_chars=7 must keep only "# H"
+    compressed_tight = compressor.compress_hits("H", hits, max_chars=7)
+    assert len(compressed_tight) == 1
+    assert compressed_tight[0]["entity"]["content_text"] == "# H"
+    assert len(compressed_tight[0]["entity"]["content_text"]) <= 7
+
+    # With max_chars=8, "# H\n\n- a" fits exactly
+    compressed_exact = compressor.compress_hits("H", hits, max_chars=8)
+    assert len(compressed_exact) == 1
+    assert compressed_exact[0]["entity"]["content_text"] == "# H\n\n- a"
+
+
+def test_compressor_preserves_oversized_atomic_code_block_fallback():
+    """An atomic block larger than allocated_budget must still be kept intact rather than dropped."""
+    yaml_code = "```yaml\napiVersion: v1\nkind: ConfigMap\n```"
+    hits = [{"entity": {"content_text": f"{yaml_code}\n\n{'Z' * 100}"}}]
+
+    compressed = compressor.compress_hits("ConfigMap", hits, max_chars=20)
+    assert len(compressed) == 1
+    assert compressed[0]["entity"]["content_text"] == yaml_code
+
+
+def test_compressor_preserves_prose_paragraph_boundaries_with_code_block():
+    """Sentences in the same paragraph use spaces; distinct prose paragraphs keep blank lines."""
+    yaml_code = "```yaml\nkey: value\n```"
+    doc = (
+        f"{yaml_code}\n\n"
+        "First paragraph sentence one. First paragraph sentence two.\n\n"
+        "Second paragraph about Kubeflow.\n\n" + ("Unrelated filler sentence. " * 10)
+    )
+    hits = [{"entity": {"content_text": doc}}]
+
+    compressed = compressor.compress_hits("key Kubeflow paragraph", hits, max_chars=120)
+    assert len(compressed) == 1
+    content = compressed[0]["entity"]["content_text"]
+
+    assert (
+        f"{yaml_code}\n\n"
+        "First paragraph sentence one. First paragraph sentence two.\n\n"
+        "Second paragraph about Kubeflow."
+    ) == content
