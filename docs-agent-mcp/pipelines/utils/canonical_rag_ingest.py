@@ -523,6 +523,44 @@ def _split_text_to_max_chars(
     return pieces or [text[:max_chars]]
 
 
+def _split_code_fence(content: str, max_chars: int, language: str = "") -> list[str]:
+    """Split an oversized fenced code block while re-wrapping every chunk in fences."""
+    if len(content) <= max_chars:
+        return [content]
+
+    lines = content.splitlines()
+    fence_match = FENCE_START_RE.match(lines[0].strip()) if lines else None
+    if not fence_match:
+        return _split_text_to_max_chars(content, max_chars, preserve_indentation=True)
+
+    fence_token = fence_match.group(1)
+    fence_char = fence_token[0]
+    fence_len = len(fence_token)
+    lang = fence_match.group(2) or language
+
+    # Normalize tilde fences to backticks so downstream Markdown consumers
+    # (e.g. context compressor CODE_BLOCK_RE) recognize every split chunk.
+    if fence_char == "`":
+        open_fence = f"{fence_token}{lang}"
+        close_fence = fence_token
+    else:
+        open_fence = f"```{lang}"
+        close_fence = "```"
+
+    inner_lines = lines[1:]
+    if inner_lines and re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", inner_lines[-1].strip()):
+        inner_lines = inner_lines[:-1]
+
+    inner = "\n".join(inner_lines)
+    wrapper_overhead = len(open_fence) + len(close_fence) + 2
+    inner_max = max_chars - wrapper_overhead
+    if inner_max < 1 or not inner.strip():
+        return _split_text_to_max_chars(content, max_chars, preserve_indentation=True)
+
+    pieces = _split_text_to_max_chars(inner, inner_max, preserve_indentation=True)
+    return [f"{open_fence}\n{piece}\n{close_fence}" for piece in pieces]
+
+
 def _chunk_block(
     block: CanonicalBlock,
     section: CanonicalSection,
@@ -536,7 +574,7 @@ def _chunk_block(
         content = block.content.strip()
         return [
             ("code", piece, block.links)
-            for piece in _split_text_to_max_chars(content, max_body_chars, preserve_indentation=True)
+            for piece in _split_code_fence(content, max_body_chars, language=block.language)
         ]
 
     if block.block_type == "table":
@@ -812,7 +850,12 @@ MIN_CHUNK_WORD_CHARS = 20
 
 def is_badge_only_chunk(text: str) -> bool:
     """True for a chunk that is only badges or figure captions (no sentence to retrieve)."""
-    remaining = BADGE_OR_FIGURE_RE.sub("", text or "")
+    raw = text or ""
+    if not any(ch.isalnum() for ch in raw):
+        return True
+    remaining, removed = BADGE_OR_FIGURE_RE.subn("", raw)
+    if removed == 0:
+        return False
     return sum(ch.isalnum() for ch in remaining) < MIN_CHUNK_WORD_CHARS
 
 
@@ -879,7 +922,12 @@ def build_milvus_records(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
-        chunks = [chunk for chunk in chunks if not is_badge_only_chunk(chunk["content_text"])]
+        chunks = [
+            chunk
+            for chunk in chunks
+            if (chunk.get("chunk_type") == "code" and any(ch.isalnum() for ch in chunk["content_text"]))
+            or not is_badge_only_chunk(chunk["content_text"])
+        ]
 
     citation_url = build_citation_url(file_path, base_url)
     if doc_type == "redirect" and frontmatter.get("manualLink"):
