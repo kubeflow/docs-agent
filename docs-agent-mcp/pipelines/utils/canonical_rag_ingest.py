@@ -523,6 +523,46 @@ def _split_text_to_max_chars(
     return pieces or [text[:max_chars]]
 
 
+def _split_table_to_max_chars(table_piece: str, max_chars: int) -> list[str]:
+    """Split an oversized table piece while repeating its header and separator."""
+    if len(table_piece) <= max_chars:
+        return [table_piece]
+
+    header, separator, body_rows = _table_header_and_rows(table_piece)
+    if not body_rows:
+        return _split_text_to_max_chars(table_piece, max_chars)
+
+    prefix = f"{header}\n{separator}\n"
+    body_budget = max_chars - len(prefix)
+    if body_budget < 1:
+        return _split_text_to_max_chars(table_piece, max_chars)
+
+    chunks: list[str] = []
+    current_rows: list[str] = []
+
+    def flush() -> None:
+        if current_rows:
+            chunks.append(prefix + "\n".join(current_rows))
+            current_rows.clear()
+
+    for row in body_rows:
+        if len(row) > body_budget:
+            flush()
+            for sub_row in _split_text_to_max_chars(row, body_budget):
+                chunks.append(f"{prefix}{sub_row}")
+            continue
+
+        candidate_body = "\n".join([*current_rows, row])
+        if current_rows and len(candidate_body) > body_budget:
+            flush()
+            current_rows = [row]
+        else:
+            current_rows.append(row)
+
+    flush()
+    return chunks or _split_text_to_max_chars(table_piece, max_chars)
+
+
 def _split_code_fence(content: str, max_chars: int, language: str = "") -> list[str]:
     """Split an oversized fenced code block while re-wrapping every chunk in fences."""
     if len(content) <= max_chars:
@@ -584,7 +624,7 @@ def _chunk_block(
 
         rows: list[tuple[str, str, list[LinkRef]]] = []
         for piece in pieces:
-            for sub_piece in _split_text_to_max_chars(piece, max_body_chars):
+            for sub_piece in _split_table_to_max_chars(piece, max_body_chars):
                 rows.append(("table_row", sub_piece, block.links))
         return rows
 
@@ -906,15 +946,16 @@ def build_milvus_records(
         chunks = [
             {
                 "chunk_type": "nav",
-                "content_text": nav_text[:MAX_CONTENT_TEXT_CHARS],
+                "content_text": sub_piece,
                 "section_path": parsed.title[:512],
                 "heading": parsed.title[:256],
                 "heading_level": 0,
                 "links": [],
                 "parser_version": PARSER_VERSION,
                 "chunker_version": CHUNKER_VERSION,
-                "estimated_tokens": estimate_tokens(nav_text),
+                "estimated_tokens": estimate_tokens(sub_piece),
             }
+            for sub_piece in _split_text_to_max_chars(nav_text, MAX_CHUNK_BODY_CHARS)
         ]
     else:
         chunks = chunk_canonical_document(
