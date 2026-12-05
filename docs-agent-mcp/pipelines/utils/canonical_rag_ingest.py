@@ -578,18 +578,21 @@ def _split_code_fence(content: str, max_chars: int, language: str = "") -> list[
     fence_len = len(fence_token)
     lang = fence_match.group(2) or language
 
-    # Normalize tilde fences to backticks so downstream Markdown consumers
-    # (e.g. context compressor CODE_BLOCK_RE) recognize every split chunk.
-    if fence_char == "`":
-        open_fence = f"{fence_token}{lang}"
-        close_fence = fence_token
-    else:
-        open_fence = f"```{lang}"
-        close_fence = "```"
-
     inner_lines = lines[1:]
     if inner_lines and re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", inner_lines[-1].strip()):
         inner_lines = inner_lines[:-1]
+
+    # Pick a wrapper with the opener's character that is strictly longer than any
+    # standalone closing-fence-like line inside `inner` so inner lines cannot close it.
+    max_inner_run = 0
+    closing_like_re = re.compile(rf"^{re.escape(fence_char)}{{3,}}\s*$")
+    for line in inner_lines:
+        stripped = line.strip()
+        if closing_like_re.match(stripped):
+            max_inner_run = max(max_inner_run, len(stripped))
+    safe_fence = fence_char * max(fence_len, max_inner_run + 1)
+    open_fence = f"{safe_fence}{lang}"
+    close_fence = safe_fence
 
     inner = "\n".join(inner_lines)
     wrapper_overhead = len(open_fence) + len(close_fence) + 2
