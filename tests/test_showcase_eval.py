@@ -244,3 +244,58 @@ def test_final_message_wins_over_partial_stream_fragments():
 def test_sse_parser_joins_multiline_data_and_skips_comments():
     stream = io.BytesIO(b': keepalive\n\ndata: {"result":\ndata: {"final": true}}\n\ndata: [DONE]\n\n')
     assert list(EVAL.iter_sse_events(stream)) == [{"result": {"final": True}}]
+
+
+
+def test_retrieval_gate_accepts_structured_citation_without_source_line():
+    url = golden_row()["expected_source_urls"][0]
+    output = json.dumps(
+        {
+            "markdown_summary": "apiVersion: kubeflow.org/v1beta1\nkind: Experiment",
+            "citations": [{"url": url, "file_path": "random.yaml"}],
+        }
+    )
+
+    result = EVAL.score_retrieval(golden_row(), output)
+
+    assert result.passed
+    assert result.missing_sources == []
+    assert result.missing_evidence == []
+
+
+
+
+def test_tool_source_gate_accepts_structured_content_citations_without_source_line():
+    url = golden_row()["expected_source_urls"][0]
+    event = {
+        "result": {
+            "message": {
+                "parts": [
+                    {
+                        "kind": "data",
+                        "data": {
+                            "name": "search_kubeflow_code",
+                            "structuredContent": {
+                                "citations": [{"url": url, "file_path": "random.yaml"}]
+                            },
+                        },
+                    }
+                ]
+            }
+        }
+    }
+
+    payloads = list(EVAL.widget_tool_result_payloads(event))
+
+    assert len(payloads) == 1
+    assert EVAL.source_urls_in_event(payloads[0]) == {url}
+    assert EVAL.structured_citation_urls(payloads[0]) == {url}
+
+
+
+def test_answer_url_does_not_count_as_tool_source_citation():
+    url = golden_row()["expected_source_urls"][0]
+
+    answer_text = f"I found the documentation here: {url}"
+
+    assert EVAL.source_urls_in_event(answer_text) == set()
