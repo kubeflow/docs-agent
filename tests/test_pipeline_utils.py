@@ -633,3 +633,65 @@ class TestContextualRetrievalChunks:
         assert is_badge_only_chunk("") is True
         assert is_badge_only_chunk("   \n\t  ") is True
         assert is_badge_only_chunk("[Figure: Build](https://ci.example.com)") is True
+
+    def test_character_split_table_retains_column_headers(self):
+        from canonical_rag_ingest import (
+            MAX_CHUNK_BODY_CHARS,
+            CanonicalBlock,
+            CanonicalSection,
+            _chunk_block,
+        )
+
+        header = "| Parameter | Description |"
+        separator = "| --- | --- |"
+        long_desc = " ".join(f"word{i}" for i in range(300))
+        assert len(long_desc) > MAX_CHUNK_BODY_CHARS
+        table_text = f"{header}\n{separator}\n| maxTrials | {long_desc} |"
+
+        block = CanonicalBlock(block_type="table", content=table_text)
+        section = CanonicalSection(heading="Params", heading_level=2, section_path="Docs > Params")
+        chunks = _chunk_block(block, section, target_tokens=350, overlap_tokens=50)
+
+        assert len(chunks) > 1
+        for chunk_type, body, _ in chunks:
+            assert chunk_type == "table_row"
+            assert len(body) <= MAX_CHUNK_BODY_CHARS
+            assert body.startswith(f"{header}\n{separator}\n")
+
+        # Also verify multi-row grouping when target_tokens permits multiple rows > max_body_chars.
+        row = "| flag | " + ("x" * 600) + " |"
+        multi_table = f"{header}\n{separator}\n" + "\n".join([row, row, row])
+        multi_block = CanonicalBlock(block_type="table", content=multi_table)
+        multi_chunks = _chunk_block(multi_block, section, target_tokens=2000, overlap_tokens=50)
+        assert len(multi_chunks) >= 2
+        for chunk_type, body, _ in multi_chunks:
+            assert chunk_type == "table_row"
+            assert len(body) <= MAX_CHUNK_BODY_CHARS
+            assert body.startswith(f"{header}\n{separator}\n")
+
+    def test_build_milvus_records_preserves_oversized_nav_description(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        from canonical_rag_ingest import MAX_CONTENT_TEXT_CHARS, build_milvus_records
+        from citations import extract_clean_content
+
+        tail_marker = "final navigation sentence preserved intact."
+        description = ("Overview sentence for the section. " * 55) + tail_marker
+        assert len(description) > 1800
+
+        records = build_milvus_records(
+            {
+                "path": "content/en/docs/components/katib/_index.md",
+                "file_name": "_index.md",
+                "content": f'---\ntitle: Katib\ndescription: "{description}"\n---\n',
+            },
+            repo_name="website",
+            base_url="https://www.kubeflow.org/docs",
+        )
+
+        assert len(records) >= 2
+        assert all(r["chunk_type"] == "nav" for r in records)
+        assert all(len(r["content_text"]) <= MAX_CONTENT_TEXT_CHARS for r in records)
+        combined = " ".join(extract_clean_content(r["content_text"]) for r in records)
+        assert tail_marker in combined
