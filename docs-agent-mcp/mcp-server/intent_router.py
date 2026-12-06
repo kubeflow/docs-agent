@@ -187,32 +187,43 @@ def rerank_by_release_date(hits: list[dict], top_k: int) -> list[dict]:
     return (dated + undated)[:top_k]
 
 
+def _version_pattern(version: str) -> re.Pattern:
+    """Match a version as a whole token: no digit or dot before it, no digit after it."""
+    normalized = version.lower().lstrip("v")
+    return re.compile(r"(?<![0-9.])" + re.escape(normalized) + r"(?![0-9])")
+
+
 def entity_matches_version(entity: dict, versions: list[str]) -> bool:
-    entity_version = str(entity.get("version", "")).lower()
-    content = str(entity.get("content_text", "")).lower()
-    file_path = str(entity.get("file_path", "")).lower()
+    """True only if a queried version appears as a whole version token.
+
+    "1.1" must not match "1.10", "1.11" or "21.1" — but it does match
+    "1.1.0": a patch release is still that version line.
+    """
+    fields = [
+        str(entity.get("version", "")).lower(),
+        str(entity.get("content_text", "")).lower(),
+        str(entity.get("file_path", "")).lower(),
+    ]
     for version in versions:
-        normalized = version.lower().lstrip("v")
-        if (
-            normalized in entity_version
-            or normalized in content
-            or normalized in file_path
-            or version.lower() in content
-        ):
+        pattern = _version_pattern(version)
+        if any(pattern.search(field) for field in fields):
             return True
     return False
 
 
 def rerank_for_version_match(hits: list[dict], query: str, top_k: int) -> list[dict]:
-    """Keep chunks that mention the version in the query. Runs after search."""
+    """Keep chunks that mention the version in the query. Runs after search.
+
+    If no hit mentions the queried version, return no hits instead of
+    the top hits for a different version: a wrong-version answer is
+    worse than no answer. (Fixes #329.)
+    """
     versions = VERSION_NUMBER.findall(query)
     if not versions:
         return hits[:top_k]
 
     matched = [hit for hit in hits if entity_matches_version(hit.get("entity", {}), versions)]
-    if matched:
-        return matched[:top_k]
-    return hits[:top_k]
+    return matched[:top_k]
 
 
 def rerank_hits_after_search(
