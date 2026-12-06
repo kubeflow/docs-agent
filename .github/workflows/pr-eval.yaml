@@ -6,7 +6,13 @@
 # Not a PR check: the eval needs the shared GPU model, so it runs only when asked.
 # Only OWNERS approvers (or repo admins/maintainers) can start it, and only one PR at a
 # time holds the preview. The commit evaluated is the PR head at the time of /eval,
-# pinned in the label `eval-sha:<sha>`; later pushes need a new /eval.
+# pinned in the label `eval-sha:<sha>`; later pushes need a new /eval. Each /eval also
+# gets its own `eval-run:<run id>` label, so a second /eval on the same commit starts a
+# new Job instead of finding the old one.
+#
+# The `release` job ends an eval: when the eval Job's report (or its "could not run"
+# notice) is posted, it removes the labels with this workflow's token. The Job's own
+# token only needs to comment, and the preview is free for the next /eval right away.
 name: PR eval
 
 on:
@@ -17,6 +23,8 @@ permissions: {}
 
 env:
   LABEL: eval
+  # First line of every comment the eval Job posts (tests/eval/pr_eval.py MARKER).
+  REPORT_MARKER: "<!-- flo-pr-eval -->"
   # An eval that has held the preview this long has died without cleaning up.
   STALE_HOURS: "3"
 
@@ -68,13 +76,29 @@ jobs:
         if: steps.auth.outputs.ok == 'true'
         run: |
           set -euo pipefail
+          # Removes the eval labels from PR $1, which ends its eval in Argo CD.
+          release() {
+            local labels
+            labels=$(gh pr view "$1" --repo "$GITHUB_REPOSITORY" --json labels \
+              --jq '[.labels[].name | select(. == env.LABEL or startswith("eval-sha:") or startswith("eval-run:"))] | join(",")')
+            [[ -z "$labels" ]] || gh pr edit "$1" --repo "$GITHUB_REPOSITORY" --remove-label "$labels"
+          }
           free=true
           for n in $(gh pr list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[].number'); do
             since=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${n}/events" --paginate \
               --jq ".[] | select(.event == \"labeled\" and .label.name == \"${LABEL}\") | .created_at" | tail -1)
+            sha=$(gh pr view "$n" --repo "$GITHUB_REPOSITORY" --json labels \
+              --jq '.labels[].name | select(startswith("eval-sha:")) | ltrimstr("eval-sha:")' | head -1)
+            # A report for the pinned commit posted after the label means the eval is
+            # done and only the labels were left behind (the release job did not run).
+            reported=$(SINCE="${since:-}" SHA8="${sha:0:8}" gh api "repos/${GITHUB_REPOSITORY}/issues/${n}/comments" --paginate \
+              --jq '[.[] | select((.body | startswith(env.REPORT_MARKER)) and (env.SHA8 != "") and (.body | contains("`" + env.SHA8 + "`")) and .created_at >= env.SINCE)] | length' \
+              | awk '{s += $1} END {print s + 0}')
             age=$(( $(date +%s) - $(date -d "${since:-now}" +%s) ))
-            if (( age > STALE_HOURS * 3600 )); then
-              gh pr edit "$n" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL"
+            if (( reported > 0 )); then
+              release "$n"
+            elif (( age > STALE_HOURS * 3600 )); then
+              release "$n"
               gh pr comment "$n" --repo "$GITHUB_REPOSITORY" --body "The eval of this PR did not finish within ${STALE_HOURS} hours and was abandoned; a maintainer can run \`/eval\` again."
             elif [[ "$n" == "$PR" ]]; then
               gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "An eval of this PR is already running; its report will be posted here."
@@ -124,16 +148,21 @@ jobs:
         run: |
           set -euo pipefail
           sha="${{ steps.head.outputs.sha }}"
-          # Only one eval runs at a time, so any older eval-sha label is finished with.
-          for old in $(gh label list --repo "$GITHUB_REPOSITORY" --search "eval-sha:" --limit 100 --json name --jq '.[].name | select(startswith("eval-sha:"))'); do
-            gh label delete "$old" --repo "$GITHUB_REPOSITORY" --yes
+          # Only one eval runs at a time, so any older eval-sha/eval-run label is finished with.
+          for prefix in eval-sha: eval-run:; do
+            for old in $(gh label list --repo "$GITHUB_REPOSITORY" --search "$prefix" --limit 100 --json name --jq ".[].name | select(startswith(\"$prefix\"))"); do
+              gh label delete "$old" --repo "$GITHUB_REPOSITORY" --yes
+            done
           done
           gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color 5319e7 \
             --description "Pre-merge eval running (/eval)" 2>/dev/null || true
           gh label create "eval-sha:${sha}" --repo "$GITHUB_REPOSITORY" --color ededed \
             --description "Commit under /eval for #${PR}"
-          # The pin first: the ApplicationSets act once `eval` is present.
-          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "eval-sha:${sha}"
+          # Names the eval Job, so a repeated /eval on the same commit is a new Job.
+          gh label create "eval-run:${GITHUB_RUN_ID}" --repo "$GITHUB_REPOSITORY" --color ededed \
+            --description "/eval run for #${PR}"
+          # The pins first: the ApplicationSets act once `eval` is present.
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "eval-sha:${sha},eval-run:${GITHUB_RUN_ID}"
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "Eval of \`${sha::8}\` requested by @${ACTOR}. Argo CD deploys it to the preview within a few minutes; the comparison with main is posted here when the run finishes (usually 10–20 minutes)."
 
@@ -142,3 +171,55 @@ jobs:
         run: |
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
             --body "Could not start the eval: see ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+  # Ends an eval once the eval Job has reported on the PR. The Job comments with a
+  # personal token (Secret pr-eval-github), so its comment triggers this workflow; a
+  # comment made with GITHUB_TOKEN would not.
+  release:
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '<!-- flo-pr-eval -->')
+    runs-on: ubuntu-latest
+    # Per PR, not the pr-eval group: a release must never wait behind, or cancel, a start.
+    concurrency:
+      group: pr-eval-release-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR: ${{ github.event.issue.number }}
+      AUTHOR: ${{ github.event.comment.user.login }}
+      BODY: ${{ github.event.comment.body }}
+      # Optional repository variable: the account whose token is in pr-eval-github.
+      # When set, only its reports end an eval.
+      REPORTER: ${{ vars.PR_EVAL_REPORTER }}
+    steps:
+      - name: Remove the eval labels
+        run: |
+          set -euo pipefail
+          if [[ -n "$REPORTER" && "${AUTHOR,,}" != "${REPORTER,,}" ]]; then
+            echo "::notice::report marker from ${AUTHOR}, not ${REPORTER}; ignoring"
+            exit 0
+          fi
+          sha=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
+            --jq '.labels[].name | select(startswith("eval-sha:")) | ltrimstr("eval-sha:")' | head -1)
+          if [[ -z "$sha" ]]; then
+            # The Job removed `eval` and `eval-sha:` itself (its token has triage); only
+            # the run label it does not know about can be left.
+            leftover=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
+              --jq '[.labels[].name | select(startswith("eval-run:"))] | join(",")')
+            [[ -z "$leftover" ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$leftover"
+            echo "No eval-sha label on #${PR}; nothing else to release"
+            exit 0
+          fi
+          # Only the report for the commit under eval ends it, not a late one for an older commit.
+          if [[ "$BODY" != *"\`${sha::8}\`"* ]]; then
+            echo "Report is not for ${sha::8}; leaving the labels"
+            exit 0
+          fi
+          labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
+            --jq '[.labels[].name | select(. == env.LABEL or startswith("eval-sha:") or startswith("eval-run:"))] | join(",")')
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$labels"
+          echo "Released the preview: removed ${labels} from #${PR}"

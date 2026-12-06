@@ -1,6 +1,9 @@
 # Set per pull request by the docs-agent-pr-eval ApplicationSet.
 pr: ""
 headSha: ""
+# The /eval workflow run (label `eval-run:<id>`), part of the Job name: a repeated /eval
+# on the same commit is a new Job. Empty for a Job named after the commit only.
+run: ""
 # MCP image tag the preview must run before the eval starts (pr-<number>-<sha8>).
 imageTag: ""
 

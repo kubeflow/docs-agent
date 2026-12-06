@@ -48,8 +48,10 @@ model, so it only runs when an OWNERS approver (or a repo admin/maintainer) asks
 1. `.github/workflows/pr-eval.yaml` builds the PR's MCP image as
    `ghcr.io/kubeflow/mcp-kubeflow-docs:pr-<n>-<sha8>` and labels the PR `eval` and
    `eval-sha:<sha>`. The second label pins the commit the maintainer reviewed:
-   commits pushed afterwards are not deployed. One PR holds the preview at a time; a
-   second `/eval` is told to wait, and an eval holding it for over 3 hours is cleared.
+   commits pushed afterwards are not deployed. A third label, `eval-run:<run id>`,
+   names the eval Job, so `/eval` again on the same commit runs a new Job. One PR
+   holds the preview at a time; a second `/eval` is told to wait, and an eval holding
+   it for over 3 hours is cleared.
 2. The `docs-agent-preview` ApplicationSet deploys the pinned commit (its chart,
    prompts and image, with the values in the ApplicationSet itself, from `main`) into
    `docs-agent-preview`, under the AppProject `docs-agent-preview`: that namespace
@@ -61,7 +63,12 @@ model, so it only runs when an OWNERS approver (or a repo admin/maintainer) asks
    staging (`main`), and comments the comparison on the PR: the metrics side by side,
    the cases that got worse or better, the judge's reasons and a public Langfuse trace
    per case, so contributors can see where an answer went wrong without an account.
-4. The Job removes both labels, and Argo CD deletes both Applications and the preview.
+4. The Job's comment (report or "could not run" notice, both starting with
+   `<!-- flo-pr-eval -->`) triggers the workflow's `release` job, which removes the
+   labels with the workflow's own token. Argo CD then deletes both Applications and
+   the preview, and the next `/eval` can start. The Job's token therefore only needs
+   to comment; set the repository variable `PR_EVAL_REPORTER` to that account so
+   only its comments end an eval.
 
 Posting needs the optional Secret `pr-eval-github` (below); create or rotate it
 without any code change:
@@ -72,8 +79,8 @@ read -s T; kubectl -n docs-agent-staging create secret generic pr-eval-github \
 ```
 
 Without it, or if GitHub rejects the token, the report is only in the Job log
-(`kubectl -n docs-agent-staging logs job/pr-eval-<n>-<sha8>`) and the labels stay
-until removed by hand or by the next `/eval` after 3 hours.
+(`kubectl -n docs-agent-staging logs job/pr-eval-<n>-<sha8>-<run id>`) and the labels
+stay until removed by hand or by the next `/eval` after 3 hours.
 
 The grading (script, dataset, judge) always comes from `main`, and main is measured
 first, so a PR cannot change how it is scored or load the shared services during
