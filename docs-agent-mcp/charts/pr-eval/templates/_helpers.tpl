@@ -1,5 +1,5 @@
 {{- define "pr-eval.name" -}}
-pr-eval-{{ required "pr is required" .Values.pr }}-{{ required "headSha is required" .Values.headSha | trunc 8 }}
+pr-eval-{{ required "pr is required" .Values.pr }}-{{ required "headSha is required" .Values.headSha | trunc 8 }}{{ with .Values.run }}-{{ . }}{{ end }}
 {{- end }}
 
 {{- define "pr-eval.labels" -}}
