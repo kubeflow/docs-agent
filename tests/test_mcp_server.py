@@ -1,1082 +1,530 @@
-"""Tests for the MCP server (docs-agent-mcp/mcp-server/server.py).
+"""MCP server search path: mcp-server/milvus_search.py and the tools in server.py.
 
-Mocks pymilvus and embeddings HTTP calls — no in-process sentence-transformers.
+Milvus and the embeddings service are mocked; no network or live Milvus.
+Routing and reranking rules are covered in test_intent_router.py.
 """
 
 import sys
-import importlib.util
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
-# These tests target the pre-#249 server internals (server.client, _init,
-# _rerank_hits, _merge_ordered_content, ...), which moved to milvus_search.py /
-# intent_router.py or were replaced by hybrid retrieval. They cannot pass as
-# written and need a rewrite against the new modules.
-pytestmark = pytest.mark.skip(reason="stale since #249: rewrite for milvus_search/intent_router")
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "docs-agent-mcp" / "mcp-server"))
 
-
-def _tool_payload(result) -> dict:
-    """Parse JSON returned by search_* MCP tools, or convert ToolResult."""
-    if isinstance(result, str):
-        return __import__("json").loads(result)
-
-    content_text = ""
-    if isinstance(result.content, list):
-        content_text = "".join(item.text for item in result.content if hasattr(item, "text"))
-    else:
-        content_text = str(result.content)
-
-    payload = {"markdown_summary": content_text}
-    if result.structured_content:
-        payload.update(result.structured_content)
-    return payload
-
-
-MCP_SERVER_DIR = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
-MCP_SERVER_PATH = MCP_SERVER_DIR / "server.py"
-
-sys.modules.setdefault("pymilvus", MagicMock())
-
-sys.path.insert(0, str(MCP_SERVER_DIR))
-spec = importlib.util.spec_from_file_location("docs_agent_mcp_server", MCP_SERVER_PATH)
-server = importlib.util.module_from_spec(spec)
-sys.modules["docs_agent_mcp_server"] = server
-spec.loader.exec_module(server)
+try:
+    import pymilvus  # noqa: F401
+except ImportError:  # requirements-test.txt does not install pymilvus
+    # Session-wide on purpose; test_docs_pipeline.py installs its own stub per test.
+    sys.modules["pymilvus"] = MagicMock()
 
 import milvus_search  # noqa: E402
+import reranker_client  # noqa: E402
+import server  # noqa: E402
+from rag_collections import DENSE_DIM, DENSE_FIELD, SPARSE_FIELD  # noqa: E402
+
+EMBEDDING = [0.1] * DENSE_DIM
+FULL_SCHEMA = {"fields": [{"name": "id"}, {"name": DENSE_FIELD}, {"name": SPARSE_FIELD}, {"name": "release_date"}]}
+DENSE_ONLY_SCHEMA = {"fields": [{"name": "id"}, {"name": DENSE_FIELD}]}
+FIELDS = ["content_text", "citation_url"]
 
 
 @pytest.fixture(autouse=True)
-def reset_server_globals():
-    """Reset server globals before each test so state doesn't leak."""
-    import milvus_search
-
-    original_client = milvus_search.client
-    original_password = milvus_search.MILVUS_PASSWORD
-    milvus_search.MILVUS_PASSWORD = "test-password"
-    yield
-    milvus_search.client = original_client
-    milvus_search.MILVUS_PASSWORD = original_password
+def no_external_services(monkeypatch):
+    """Keep the reranker and Langfuse off, whatever the developer's environment sets."""
+    monkeypatch.delenv("RERANKER_URL", raising=False)
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
 
 
 @pytest.fixture
-def inject_mocks(mock_milvus_client):
-    """Inject mock Milvus client and fixed query embedding."""
-    import milvus_search
-    import embeddings_client
+def milvus(monkeypatch):
+    """A mocked Milvus client with a hybrid-capable schema, and a fixed embedding."""
+    client = MagicMock()
+    client.describe_collection.return_value = FULL_SCHEMA
+    client.search.return_value = [[]]
+    client.hybrid_search.return_value = [[]]
+    monkeypatch.setattr(milvus_search, "client", client)
+    monkeypatch.setattr(milvus_search, "_schema_cache", {})
+    monkeypatch.setattr(milvus_search, "embed_query", MagicMock(return_value=EMBEDDING))
+    # Record pymilvus request/ranker construction as plain dicts so the tests
+    # do not depend on whether the real pymilvus is installed.
+    monkeypatch.setattr(milvus_search, "AnnSearchRequest", lambda **kw: kw)
+    monkeypatch.setattr(milvus_search, "RRFRanker", lambda **kw: ("rrf", kw))
+    monkeypatch.setattr(milvus_search, "WeightedRanker", lambda *a: ("weighted", a))
+    return client
 
-    milvus_search.client = mock_milvus_client
-    fake_vector = [0.0] * 768
 
-    # We must patch embed_query where milvus_search imported it, plus the compressor's usage.
-    with patch.object(milvus_search, "embed_query", return_value=fake_vector) as embed_mock:
-        with patch.object(embeddings_client, "embed_query", return_value=fake_vector):
-            with patch.object(embeddings_client, "embed_texts", return_value=[fake_vector] * 100):
-                yield mock_milvus_client, embed_mock
+def docs_hit(hit_id, **entity):
+    entity.setdefault("content_text", f"chunk {hit_id}")
+    entity.setdefault("citation_url", f"https://www.kubeflow.org/docs/{hit_id}/")
+    return {"id": hit_id, "distance": 0.5, "entity": entity}
 
 
-class TestInit:
-    """Tests for the _init() lazy initialization function."""
+def text_of(result):
+    return result.content[0].text
 
-    def test_init_requires_milvus_password(self):
-        milvus_search.client = None
-        milvus_search.MILVUS_URI = "mock"
-        milvus_search.MILVUS_PASSWORD = ""
+
+# --- connect ------------------------------------------------------------------
+
+
+class TestConnect:
+    @pytest.fixture(autouse=True)
+    def no_client(self, monkeypatch):
+        monkeypatch.setattr(milvus_search, "client", None)
+        monkeypatch.setattr(milvus_search, "MILVUS_URI", "http://milvus:19530")
+        monkeypatch.setattr(milvus_search, "MILVUS_USER", "root")
+        monkeypatch.setattr(milvus_search, "MILVUS_PASSWORD", "secret")
+        monkeypatch.setattr(milvus_search, "MILVUS_LOCAL_MODE", False)
+        self.factory = MagicMock()
+        monkeypatch.setattr(milvus_search, "MilvusClient", self.factory)
+
+    def test_requires_uri(self, monkeypatch):
+        monkeypatch.setattr(milvus_search, "MILVUS_URI", "")
+        with pytest.raises(RuntimeError, match="MILVUS_URI"):
+            milvus_search.connect()
+
+    def test_requires_password_outside_local_mode(self, monkeypatch):
+        monkeypatch.setattr(milvus_search, "MILVUS_PASSWORD", "")
         with pytest.raises(RuntimeError, match="MILVUS_PASSWORD"):
-            milvus_search._load("test")
+            milvus_search.connect()
+        self.factory.assert_not_called()
 
-    def test_init_creates_client_when_none(self):
-        milvus_search.client = None
-        milvus_search.MILVUS_URI = "mock"
-        milvus_search.MILVUS_PASSWORD = "secret"
-        mock_mc_class = MagicMock(return_value=MagicMock())
-        milvus_search.MilvusClient = mock_mc_class
+    def test_local_mode_allows_empty_password(self, monkeypatch):
+        monkeypatch.setattr(milvus_search, "MILVUS_PASSWORD", "")
+        monkeypatch.setattr(milvus_search, "MILVUS_LOCAL_MODE", True)
+        milvus_search.connect()
+        self.factory.assert_called_once()
 
-        milvus_search._load("test")
+    def test_creates_one_client_per_process(self):
+        milvus_search.connect()
+        milvus_search.connect()
 
-        mock_mc_class.assert_called_once_with(
-            uri=milvus_search.MILVUS_URI,
-            user=milvus_search.MILVUS_USER,
-            password="secret",
-        )
+        self.factory.assert_called_once_with(uri="http://milvus:19530", user="root", password="secret")
+        assert milvus_search.client is self.factory.return_value
 
-    def test_init_is_idempotent(self):
-        milvus_search.client = None
-        milvus_search.MILVUS_URI = "mock"
-        milvus_search.MILVUS_PASSWORD = "secret"
-        mock_mc_class = MagicMock(return_value=MagicMock())
-        milvus_search.MilvusClient = mock_mc_class
 
-        milvus_search._load("test")
-        milvus_search._load("test")
+# --- collection capabilities and modes ---------------------------------------
 
-        mock_mc_class.assert_called_once()
 
+def test_schema_is_described_once_per_collection(milvus):
+    assert milvus_search.collection_has_bm25("kubeflow_docs") is True
+    assert milvus_search.collection_has_release_fields("kubeflow_docs") is True
 
-class TestSearchKubeflowDocs:
-    """Tests for the search_kubeflow_docs MCP tool."""
+    milvus.describe_collection.assert_called_once_with("kubeflow_docs")
 
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_no_results_message_when_empty(self, inject_mocks):
-        """Should return 'No results found' when Milvus returns empty."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        result = server.search_kubeflow_docs("test query")
-
-        assert result == "No results found for your query."
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_formatted_results(self, inject_mocks, sample_milvus_hits):
-        """Should return markdown-formatted results with scores and citations."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_milvus_hits
-
-        result = server.search_kubeflow_docs("KServe")
-        payload = _tool_payload(result)
-        summary = payload["markdown_summary"]
-
-        assert "Result 1" in summary
-        assert "Result 2" in summary
-        assert "0.9234" in summary
-        assert "https://www.kubeflow.org/docs/kserve/" in summary
-        assert "KServe provides serverless inference" in summary
-        assert len(payload["citations"]) == 2
-        assert payload["citations"][0]["url"] == "https://www.kubeflow.org/docs/kserve/"
-        assert payload["citations"][0]["file"] == "content/en/docs/kserve/overview.md"
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_includes_file_path_in_results(self, inject_mocks, sample_milvus_hits):
-        """Result should include the file path from Milvus."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_milvus_hits
-
-        result = server.search_kubeflow_docs("KServe")
-
-        assert "content/en/docs/kserve/overview.md" in _tool_payload(result)["markdown_summary"]
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_top_k_controls_bounded_candidate_pool(self, inject_mocks):
-        """top_k should expand to a bounded reranking candidate pool."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("test", top_k=3)
-
-        assert mock_client.search.call_args.kwargs["limit"] == 12
-
-    def test_calls_embeddings_service_for_query(self, inject_mocks):
-        mock_client, embed_mock = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("KServe setup guide")
-
-        embed_mock.assert_called_once()
-        assert embed_mock.call_args[0][0] == "KServe setup guide"
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_deterministically_focuses_broad_katib_configuration_query(self, inject_mocks):
-        mock_client, embed_mock = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("Katib hyperparameter tuning configuration")
-
-        focused = embed_mock.call_args[0][0]
-        assert focused.endswith("parallelTrialCount sidecar.istio.io/inject")
-
-    def test_passes_embedding_to_milvus(self, inject_mocks):
-        mock_client, embed_mock = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("test")
-
-        data = mock_client.search.call_args.kwargs["data"]
-        assert len(data) == 1
-        assert len(data[0]) == 768
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_requests_correct_output_fields(self, inject_mocks):
-        """Should request content_text, citation_url, and file_path from Milvus."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("test")
-
-        output_fields = mock_client.search.call_args.kwargs["output_fields"]
-        assert "content_text" in output_fields
-        assert "citation_url" in output_fields
-        assert "file_path" in output_fields
-        assert "chunk_index" in output_fields
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_reranks_and_expands_the_best_document(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [
-            [
-                {
-                    "distance": 0.90,
-                    "entity": {
-                        "content_text": "Katib introduction",
-                        "citation_url": "https://www.kubeflow.org/docs/components/katib/getting-started",
-                        "file_path": "content/en/docs/components/katib/getting-started.md",
-                        "chunk_index": 0,
-                    },
-                },
-                {
-                    "distance": 0.82,
-                    "entity": {
-                        "content_text": "Experiment overview",
-                        "citation_url": (
-                            "https://www.kubeflow.org/docs/components/katib/user-guides/hp-tuning/configure-experiment"
-                        ),
-                        "file_path": ("content/en/docs/components/katib/user-guides/hp-tuning/configure-experiment.md"),
-                        "chunk_index": 0,
-                    },
-                },
-            ]
-        ]
-        mock_client.query.return_value = [
-            {
-                "chunk_index": 11,
-                "content_text": '"sidecar.istio.io/inject": "false"',
-                "citation_url": (
-                    "https://www.kubeflow.org/docs/components/katib/user-guides/hp-tuning/configure-experiment"
-                ),
-                "file_path": ("content/en/docs/components/katib/user-guides/hp-tuning/configure-experiment.md"),
-            },
-            {
-                "chunk_index": 6,
-                "content_text": "parallelTrialCount controls concurrent Trials.",
-                "citation_url": (
-                    "https://www.kubeflow.org/docs/components/katib/user-guides/hp-tuning/configure-experiment"
-                ),
-                "file_path": ("content/en/docs/components/katib/user-guides/hp-tuning/configure-experiment.md"),
-            },
-        ]
-
-        result = server.search_kubeflow_docs("Katib hyperparameter tuning configuration", top_k=10)
-        summary = _tool_payload(result)["markdown_summary"]
-
-        assert "parallelTrialCount controls" in summary
-        assert '"sidecar.istio.io/inject": "false"' in summary
-        assert "getting-started" not in summary
-        assert summary.count("**Source:**") == 1
-        assert "configure-experiment" in mock_client.query.call_args.kwargs["filter"]
-        assert "**Required verbatim identifiers:** `parallelTrialCount`, `sidecar.istio.io/inject`" in summary
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_expansion_retains_selected_hit_when_bounded_rows_omit_it(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        source = "https://www.kubeflow.org/docs/components/katib/target-guide"
-        file_path = "content/en/docs/components/katib/target-guide.md"
-        selected_evidence = "SELECTED MATCHING EVIDENCE parallelTrialCount"
-        mock_client.search.return_value = [
-            [
-                {
-                    "distance": 0.8,
-                    "entity": {
-                        "content_text": selected_evidence,
-                        "citation_url": source,
-                        "file_path": file_path,
-                        "chunk_index": 30,
-                    },
-                }
-            ]
-        ]
-        # Simulate an unordered, limit-sized query response which omits the
-        # selected vector hit. Earlier chunks also exhaust the char budget.
-        mock_client.query.return_value = [
-            {
-                "chunk_index": index,
-                "content_text": f"chunk-{index} " + ("x" * 1_800),
-                "citation_url": source,
-                "file_path": file_path,
-            }
-            for index in reversed(range(23, 39))
-            if index != 30
-        ]
-
-        result = server.search_kubeflow_docs("Katib target guide parallelTrialCount", top_k=1)
-        summary = _tool_payload(result)["markdown_summary"]
-
-        assert selected_evidence in summary
-        assert "chunk-23" not in summary
-        assert "chunk_index >= 23" in mock_client.query.call_args.kwargs["filter"]
-        assert "chunk_index <= 38" in mock_client.query.call_args.kwargs["filter"]
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_expansion_query_failure_never_returns_candidate_pool_over_top_k(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [
-            [
-                {
-                    "distance": 0.9 - (index / 100),
-                    "entity": {
-                        "content_text": f"candidate {index}",
-                        "citation_url": f"https://www.kubeflow.org/docs/candidate-{index}",
-                        "file_path": f"content/en/docs/candidate-{index}.md",
-                        "chunk_index": index,
-                    },
-                }
-                for index in range(8)
-            ]
-        ]
-        mock_client.query.side_effect = RuntimeError("query unavailable")
-
-        result = server.search_kubeflow_docs("candidate", top_k=2)
-        payload = _tool_payload(result)
-
-        assert payload["markdown_summary"].count("### Result") == 2
-        assert len(payload["citations"]) == 2
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_searches_correct_collection(self, inject_mocks):
-        """Should search the configured COLLECTION_NAME."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("test")
-
-        assert mock_client.search.call_args.kwargs["collection_name"] == server.COLLECTION_NAME
-
-    def test_handles_missing_entity_fields_gracefully(self, inject_mocks):
-        """Should handle results where entity fields are missing without crashing."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [
-            [
-                {
-                    "id": 1,
-                    "distance": 0.5,
-                    "entity": {},  # no fields
-                }
-            ]
-        ]
-
-        result = server.search_kubeflow_docs("test")
-        summary = _tool_payload(result)["markdown_summary"]
-
-        assert "Result 1" in summary
-        assert "0.5000" in summary
-
-    def test_results_separated_by_divider(self, inject_mocks, sample_milvus_hits):
-        """Multiple results should be separated by --- dividers."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_milvus_hits
-
-        result = server.search_kubeflow_docs("test")
-
-        assert "\n---\n" in _tool_payload(result)["markdown_summary"]
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_default_top_k_fetches_twenty_candidates(self, inject_mocks):
-        """Default top_k=5 should fetch twenty candidates for hybrid reranking."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("test")
-
-        assert mock_client.search.call_args.kwargs["limit"] == 20
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_rejects_oversized_query_without_embedding(self, inject_mocks):
-        mock_client, embed_mock = inject_mocks
-
-        result = server.search_kubeflow_docs("x" * (server.MAX_QUERY_CHARS + 1))
-
-        assert result == f"Search rejected: query exceeds the {server.MAX_QUERY_CHARS}-character limit"
-        embed_mock.assert_not_called()
-        mock_client.search.assert_not_called()
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_clamps_excessive_top_k(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_docs("Katib", top_k=10_000)
-
-        assert mock_client.search.call_args.kwargs["limit"] == server.MAX_CANDIDATE_HITS
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_trusted_structured_citation(self, inject_mocks, sample_milvus_hits):
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_milvus_hits
-
-        result = server.search_kubeflow_docs("KServe")
-        payload = _tool_payload(result)
-        summary = payload["markdown_summary"]
-
-        assert "**Citation Markdown (copy exactly):**" not in summary
-        assert "**Trust:** Official Kubeflow documentation" in summary
-        assert payload["citations"] == [
-            {
-                "url": "https://www.kubeflow.org/docs/kserve/",
-                "file": "content/en/docs/kserve/overview.md",
-            },
-            {
-                "url": "https://www.kubeflow.org/docs/pipelines/install/",
-                "file": "content/en/docs/pipelines/install.md",
-            },
-        ]
-
-
-class TestSearchCollection:
-    """Tests for the _search_collection shared helper."""
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_empty_list_when_no_results(self, inject_mocks):
-        """Should return empty list when Milvus returns no hits."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        result = server._search_collection(
-            collection_name="test_col",
-            query="test",
-            top_k=5,
-            output_fields=["content_text", "citation_url"],
-        )
-        assert result == []
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_passes_filter_expr_to_milvus(self, inject_mocks):
-        """Should pass filter expression to Milvus search when provided."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server._search_collection(
-            collection_name="test_col",
-            query="test",
-            top_k=5,
-            output_fields=["content_text", "citation_url"],
-            filter_expr='repo_name == "kubeflow/kubeflow"',
-        )
-
-        assert mock_client.search.call_args.kwargs["filter"] == 'repo_name == "kubeflow/kubeflow"'
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_omits_filter_when_empty(self, inject_mocks):
-        """Should not include filter key when filter_expr is empty."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server._search_collection(
-            collection_name="test_col",
-            query="test",
-            top_k=5,
-            output_fields=["content_text", "citation_url"],
-            filter_expr="",
-        )
-
-        assert "filter" not in mock_client.search.call_args.kwargs
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_raw_hits_with_entity_data(self, inject_mocks):
-        """Should return raw Milvus hits with entity data intact."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [
-            [
-                {
-                    "id": 1,
-                    "distance": 0.9,
-                    "entity": {
-                        "content_text": "Test content",
-                        "citation_url": "https://example.com",
-                        "issue_number": 42,
-                    },
-                }
-            ]
-        ]
-
-        result = server._search_collection(
-            collection_name="test_col",
-            query="test",
-            top_k=5,
-            output_fields=["content_text", "citation_url", "issue_number"],
-        )
-
-        assert len(result) == 1
-        assert result[0]["entity"]["issue_number"] == 42
-        assert result[0]["entity"]["content_text"] == "Test content"
-        assert result[0]["distance"] == 0.9
-
-
-class TestEvidencePolicy:
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_exact_query_terms_require_literal_evidence(self):
-        terms = server._exact_query_terms(
-            "Katib parallelTrialCount sidecar.istio.io/inject missingField",
-            "Use parallelTrialCount and set sidecar.istio.io/inject to false.",
-        )
-
-        assert terms == ["parallelTrialCount", "sidecar.istio.io/inject"]
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_merges_ordered_chunks_without_repeating_overlap(self):
-        rows = [
-            {"chunk_index": 1, "content_text": "gamma delta"},
-            {"chunk_index": 0, "content_text": "alpha beta gamma"},
-        ]
-
-        assert server._merge_ordered_content(rows, 100) == "alpha beta gamma delta"
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_merge_keeps_evidence_with_missing_chunk_index(self):
-        rows = [
-            {"chunk_index": 0, "content_text": "indexed evidence"},
-            {"chunk_index": None, "content_text": "unindexed evidence"},
-        ]
-
-        assert server._merge_ordered_content(rows, 100) == "indexed evidence\n\nunindexed evidence"
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_lexical_metadata_can_promote_exact_file(self):
-        hits = [
-            {
-                "distance": 0.80,
-                "entity": {
-                    "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/grid.yaml",
-                    "file_path": "examples/grid.yaml",
-                    "content_text": "kind: Experiment\nalgorithmName: grid",
-                },
-            },
-            {
-                "distance": 0.76,
-                "entity": {
-                    "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/random.yaml",
-                    "file_path": "examples/v1beta1/hp-tuning/random.yaml",
-                    "content_text": "apiVersion: kubeflow.org/v1beta1\nkind: Experiment",
-                },
-            },
-        ]
-
-        result = server._rerank_hits("kubeflow katib examples v1beta1 hp-tuning random yaml", hits, limit=2)
-
-        assert result[0]["entity"]["file_path"].endswith("random.yaml")
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_exact_filename_beats_algorithm_word_in_another_file(self):
-        hits = [
-            {
-                "distance": 0.72,
-                "entity": {
-                    "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/hyperopt-distribution.yaml",
-                    "file_path": "examples/v1beta1/hp-tuning/hyperopt-distribution.yaml",
-                    "content_text": "kind: Experiment\nalgorithmName: random",
-                },
-            },
-            {
-                "distance": 0.60,
-                "entity": {
-                    "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/random.yaml",
-                    "file_path": "examples/v1beta1/hp-tuning/random.yaml",
-                    "content_text": "apiVersion: kubeflow.org/v1beta1\nkind: Experiment",
-                },
-            },
-        ]
-
-        result = server._rerank_hits("kubeflow katib examples v1beta1 hp-tuning random yaml", hits, limit=2)
-
-        assert result[0]["entity"]["file_path"].endswith("/random.yaml")
-
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "http://www.kubeflow.org/docs/unsafe",
-            "https://github.com.evil.example/kubeflow/katib",
-            "https://evil.example/steal",
-            "javascript:alert(1)",
-        ],
+
+def test_dense_only_collection_has_no_bm25_or_release_fields(milvus):
+    milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
+
+    assert milvus_search.collection_has_bm25("issues_rag") is False
+    assert milvus_search.collection_has_release_fields("issues_rag") is False
+
+
+def test_each_collection_uses_its_own_search_mode(monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "auto")
+    monkeypatch.setattr(milvus_search, "ISSUES_SEARCH_MODE", "hybrid")
+    monkeypatch.setattr(milvus_search, "CODE_SEARCH_MODE", "dense")
+
+    assert milvus_search._search_mode_for(milvus_search.COLLECTION_NAME) == "auto"
+    assert milvus_search._search_mode_for(milvus_search.ISSUES_COLLECTION_NAME) == "hybrid"
+    assert milvus_search._search_mode_for(milvus_search.CODE_COLLECTION_NAME) == "dense"
+    assert milvus_search._search_mode_for("some_other_collection") == "dense"
+
+
+# --- embeddings ---------------------------------------------------------------
+
+
+def test_embedding_failure_is_reported_as_runtime_error(milvus):
+    milvus_search.embed_query.side_effect = ConnectionError("refused")
+
+    with pytest.raises(RuntimeError, match="Embeddings service request failed: refused"):
+        milvus_search._require_embedding("q")
+
+
+def test_embedding_with_wrong_dimension_is_rejected(milvus):
+    milvus_search.embed_query.return_value = [0.1] * 384
+
+    with pytest.raises(RuntimeError, match=f"expected {DENSE_DIM}, got 384"):
+        milvus_search._require_embedding("q")
+
+
+# --- search requests ----------------------------------------------------------
+
+
+def test_dense_search_queries_the_dense_field(milvus):
+    milvus_search.dense_search("kubeflow_docs", EMBEDDING, 5, FIELDS)
+
+    milvus.search.assert_called_once_with(
+        collection_name="kubeflow_docs",
+        data=[EMBEDDING],
+        anns_field=DENSE_FIELD,
+        limit=5,
+        output_fields=FIELDS,
     )
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_rejects_untrusted_source_urls(self, url):
-        assert server._source_url({"citation_url": url}) == ""
 
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "https://www.kubeflow.org/docs/components/katib",
-            "https://github.com/kubeflow/katib/blob/master/random.yaml",
-        ],
+
+def test_bm25_search_sends_the_query_text_to_the_sparse_field(milvus):
+    milvus_search.bm25_search("kubeflow_docs", "kfp 2.5.0", 30, FIELDS, filter_expr='doc_type == "release"')
+
+    milvus.search.assert_called_once_with(
+        collection_name="kubeflow_docs",
+        data=["kfp 2.5.0"],
+        anns_field=SPARSE_FIELD,
+        search_params={"metric_type": "BM25"},
+        limit=30,
+        output_fields=FIELDS,
+        filter='doc_type == "release"',
     )
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_accepts_trusted_source_urls(self, url):
-        assert server._source_url({"citation_url": url}) == url
 
 
-class TestSearchGithubIssues:
-    """Tests for the search_github_issues MCP tool."""
+def test_hybrid_search_fetches_candidate_depth_per_leg_and_returns_top_k(milvus, monkeypatch):
+    monkeypatch.setattr(milvus_search, "HYBRID_RANKER", "rrf")
+    monkeypatch.setattr(milvus_search, "HYBRID_RRF_K", 60)
 
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_no_results_when_empty(self, inject_mocks):
-        """Should return 'No issues found' when no issues match."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
+    milvus_search.hybrid_search("kubeflow_docs", "q", EMBEDDING, 5, FIELDS, filter_expr="x == 1", candidate_depth=30)
 
-        result = server.search_github_issues("GPU OOM error")
-        assert result == "No issues found for your query."
+    kwargs = milvus.hybrid_search.call_args.kwargs
+    dense_req, sparse_req = kwargs["reqs"]
+    assert dense_req == {
+        "data": [EMBEDDING],
+        "anns_field": DENSE_FIELD,
+        "param": {"metric_type": "COSINE"},
+        "limit": 30,
+        "expr": "x == 1",
+    }
+    assert sparse_req == {
+        "data": ["q"],
+        "anns_field": SPARSE_FIELD,
+        "param": {"metric_type": "BM25"},
+        "limit": 30,
+        "expr": "x == 1",
+    }
+    assert kwargs["limit"] == 5
+    assert kwargs["ranker"] == ("rrf", {"k": 60})
 
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_formatted_results(self, inject_mocks, sample_issues_milvus_hits):
-        """Should return formatted results with issue-specific fields."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_issues_milvus_hits
 
-        result = server.search_github_issues("KServe model loading")
-        payload = _tool_payload(result)
-        summary = payload["markdown_summary"]
+def test_hybrid_search_without_candidate_depth_fetches_top_k_per_leg(milvus):
+    milvus_search.hybrid_search("kubeflow_docs", "q", EMBEDDING, 7, FIELDS)
 
-        assert "Result 1" in summary
-        assert "0.8912" in summary
-        assert "github.com/kubeflow/kubeflow/issues/42" in summary
-        assert "KServe model not loading" in summary
-        assert payload["citations"][0]["issue"] == 42
-        assert payload["citations"][0]["repo"] == "kubeflow/kubeflow"
+    for req in milvus.hybrid_search.call_args.kwargs["reqs"]:
+        assert req["limit"] == 7
+        assert "expr" not in req
 
-    def test_includes_issue_number(self, inject_mocks, sample_issues_milvus_hits):
-        """Should include issue number in formatted output."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_issues_milvus_hits
 
-        result = server.search_github_issues("test")
-        assert "**Issue:** #42" in _tool_payload(result)["markdown_summary"]
+def test_weighted_ranker_uses_configured_weights(monkeypatch):
+    monkeypatch.setattr(milvus_search, "HYBRID_RANKER", "weighted")
+    monkeypatch.setattr(milvus_search, "HYBRID_DENSE_WEIGHT", 0.6)
+    monkeypatch.setattr(milvus_search, "HYBRID_SPARSE_WEIGHT", 0.4)
+    monkeypatch.setattr(milvus_search, "WeightedRanker", lambda *a: ("weighted", a))
 
-    def test_includes_issue_labels(self, inject_mocks, sample_issues_milvus_hits):
-        """Should include issue_labels in formatted output."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_issues_milvus_hits
+    assert milvus_search._ranker() == ("weighted", (0.6, 0.4))
 
-        result = server.search_github_issues("test")
-        assert "kind/bug, area/kserve" in _tool_payload(result)["markdown_summary"]
 
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_expands_only_the_best_issue_in_chunk_order(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [
-            [
-                {
-                    "distance": 0.8,
-                    "entity": {
-                        "content_text": "matching chunk",
-                        "citation_url": "https://github.com/kserve/kserve/issues/5885",
-                        "repo_name": "kserve/kserve",
-                        "issue_number": 5885,
-                        "issue_state": "open",
-                        "issue_labels": "kind/bug",
-                        "chunk_index": 1,
-                    },
-                },
-                {
-                    "distance": 0.7,
-                    "entity": {
-                        "content_text": "unrelated workaround",
-                        "citation_url": "https://github.com/kserve/kserve/issues/5914",
-                        "repo_name": "kserve/kserve",
-                        "issue_number": 5914,
-                        "issue_state": "open",
-                        "issue_labels": "kind/bug",
-                        "chunk_index": 0,
-                    },
-                },
-            ]
-        ]
-        mock_client.query.return_value = [
-            {
-                "content_text": "second chunk",
-                "citation_url": "https://github.com/kserve/kserve/issues/5885",
-                "repo_name": "kserve/kserve",
-                "issue_number": 5885,
-                "issue_state": "open",
-                "issue_labels": "kind/bug",
-                "chunk_index": 1,
-            },
-            {
-                "content_text": "first chunk",
-                "citation_url": "https://github.com/kserve/kserve/issues/5885",
-                "repo_name": "kserve/kserve",
-                "issue_number": 5885,
-                "issue_state": "open",
-                "issue_labels": "kind/bug",
-                "chunk_index": 0,
-            },
-        ]
+# --- search_collection (issues / code, and docs outside auto mode) -----------
 
-        result = server.search_github_issues(
-            "deploymentMode cannot be changed from Knative to Serverless",
-            repo="kserve/kserve",
-        )
-        summary = _tool_payload(result)["markdown_summary"]
 
-        assert summary.count("**Source:**") == 1
-        assert summary.index("first chunk") < summary.index("second chunk")
-        assert "issues/5914" not in summary
-        assert "issue_number == 5885" in mock_client.query.call_args.kwargs["filter"]
+def test_search_collection_uses_hybrid_when_mode_and_schema_allow(milvus, monkeypatch):
+    monkeypatch.setattr(milvus_search, "ISSUES_SEARCH_MODE", "hybrid")
 
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_issue_expansion_retains_later_selected_chunk_when_query_omits_it(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        source = "https://github.com/kserve/kserve/issues/5885"
-        selected_evidence = "SELECTED ISSUE EVIDENCE deploymentMode remains unchanged"
-        mock_client.search.return_value = [
-            [
-                {
-                    "distance": 0.9,
-                    "entity": {
-                        "content_text": selected_evidence,
-                        "citation_url": source,
-                        "repo_name": "kserve/kserve",
-                        "issue_number": 5885,
-                        "issue_state": "closed",
-                        "issue_labels": "kind/bug",
-                        "chunk_index": 30,
-                    },
-                }
-            ]
-        ]
-        mock_client.query.return_value = [
-            {
-                "content_text": f"issue chunk {index} " + ("x" * 1_800),
-                "citation_url": source,
-                "repo_name": "kserve/kserve",
-                "issue_number": 5885,
-                "issue_state": "closed",
-                "issue_labels": "kind/bug",
-                "chunk_index": index,
-            }
-            for index in reversed(range(23, 39))
-            if index != 30
-        ]
+    milvus_search.search_collection(milvus_search.ISSUES_COLLECTION_NAME, "q", 5, FIELDS)
 
-        result = server.search_github_issues("deploymentMode remains unchanged", repo="kserve/kserve")
-        summary = _tool_payload(result)["markdown_summary"]
+    milvus.hybrid_search.assert_called_once()
+    milvus.search.assert_not_called()
+    milvus.load_collection.assert_called_once_with(milvus_search.ISSUES_COLLECTION_NAME)
 
-        assert selected_evidence in summary
-        assert "issue chunk 23" not in summary
-        assert "chunk_index >= 23" in mock_client.query.call_args.kwargs["filter"]
-        assert "chunk_index <= 38" in mock_client.query.call_args.kwargs["filter"]
 
-    def test_filters_by_repo(self, inject_mocks):
-        """Should construct repo filter expression."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
+def test_search_collection_falls_back_to_dense_without_bm25(milvus, monkeypatch):
+    monkeypatch.setattr(milvus_search, "ISSUES_SEARCH_MODE", "hybrid")
+    milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
 
-        server.search_github_issues("test", repo="kubeflow/pipelines")
+    milvus_search.search_collection(milvus_search.ISSUES_COLLECTION_NAME, "q", 5, FIELDS, filter_expr="a == 1")
 
-        filter_val = mock_client.search.call_args.kwargs.get("filter", "")
-        assert 'repo_name == "kubeflow/pipelines"' in filter_val
+    milvus.hybrid_search.assert_not_called()
+    assert milvus.search.call_args.kwargs["filter"] == "a == 1"
 
-    def test_filters_by_state(self, inject_mocks):
-        """Should construct state filter expression."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
 
-        server.search_github_issues("test", state="open")
+def test_search_collection_wraps_milvus_errors(milvus, monkeypatch):
+    monkeypatch.setattr(milvus_search, "CODE_SEARCH_MODE", "dense")
+    milvus.search.side_effect = Exception("collection not loaded")
+    name = milvus_search.CODE_COLLECTION_NAME
 
-        filter_val = mock_client.search.call_args.kwargs.get("filter", "")
-        assert 'issue_state == "open"' in filter_val
+    with pytest.raises(RuntimeError, match=f"Milvus search failed for {name}: collection not loaded"):
+        milvus_search.search_collection(name, "q", 5, FIELDS)
 
-    def test_filters_by_repo_and_state(self, inject_mocks):
-        """Should combine repo and state filters with 'and'."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
 
-        server.search_github_issues("test", repo="kubeflow/kubeflow", state="closed")
+def test_load_failure_is_reported_before_searching(milvus):
+    milvus.load_collection.side_effect = Exception("no such collection")
 
-        filter_val = mock_client.search.call_args.kwargs["filter"]
-        assert "repo_name" in filter_val
-        assert "issue_state" in filter_val
-        assert " and " in filter_val
+    with pytest.raises(RuntimeError, match="load_collection failed for code_rag"):
+        milvus_search.search_collection("code_rag", "q", 5, FIELDS)
+    milvus.search.assert_not_called()
 
-    def test_no_filter_when_params_empty(self, inject_mocks):
-        """Should not include filter when repo and state are empty."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
 
-        server.search_github_issues("test")
+# --- search_docs_auto ---------------------------------------------------------
 
-        assert "filter" not in mock_client.search.call_args.kwargs
 
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_searches_issues_collection(self, inject_mocks):
-        """Should search the ISSUES_COLLECTION_NAME."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_github_issues("test")
-
-        assert mock_client.search.call_args.kwargs["collection_name"] == server.ISSUES_COLLECTION_NAME
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_default_top_k_fetches_twenty_candidates(self, inject_mocks):
-        """Default top_k=5 should fetch twenty candidates for reranking."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_github_issues("test")
-
-        assert mock_client.search.call_args.kwargs["limit"] == 20
-
-    @pytest.mark.parametrize(
-        ("field_name", "kwargs"),
+def test_auto_temporal_query_uses_filtered_bm25_then_adds_general_hits(milvus):
+    milvus.search.return_value = [
         [
-            ("repo", {"repo": 'kubeflow/pipelines" or issue_state == "open'}),
-            ("state", {"state": 'open" or repo_name == "kubeflow/kubeflow'}),
-        ],
-    )
-    def test_rejects_unsafe_filter_values(self, inject_mocks, field_name, kwargs):
-        """User-controlled issue filters should not be interpolated unchecked."""
-        mock_client, _ = inject_mocks
-
-        with pytest.raises(ValueError, match=f"Invalid {field_name} filter value"):
-            server.search_github_issues("test", **kwargs)
-
-        mock_client.search.assert_not_called()
-
-
-class TestSearchKubeflowCode:
-    """Tests for the search_kubeflow_code MCP tool."""
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_no_results_when_empty(self, inject_mocks):
-        """Should return 'No code results found' when code search is empty."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        result = server.search_kubeflow_code("deployment")
-
-        assert result == "No code results found for your query."
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_formatted_code_results(self, inject_mocks, sample_code_milvus_hits):
-        """Should return code results with resource metadata and fenced content."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_code_milvus_hits
-
-        result = server.search_kubeflow_code("pipeline deployment")
-        payload = _tool_payload(result)
-        summary = payload["markdown_summary"]
-
-        assert "### Result 1 (score: 0.8123)" in summary
-        assert "https://github.com/kubeflow/manifests/blob/main/apps/pipeline/deployment.yaml" in summary
-        assert "**File:** apps/pipeline/deployment.yaml" in summary
-        assert "**Resource:** Deployment `ml-pipeline` (namespace: kubeflow)" in summary
-        assert "**Type:** yaml" in summary
-        assert "```\napiVersion: apps/v1\nkind: Deployment" in summary
-        assert payload["citations"][0]["kind"] == "Deployment"
-
-    def test_results_separated_by_divider(self, inject_mocks, sample_code_milvus_hits):
-        """Multiple code results should be separated by markdown dividers."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = sample_code_milvus_hits
-
-        result = server.search_kubeflow_code("test")
-
-        assert "\n---\n" in _tool_payload(result)["markdown_summary"]
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_searches_code_collection(self, inject_mocks):
-        """Should search the CODE_COLLECTION_NAME."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_code("test")
-
-        assert mock_client.search.call_args.kwargs["collection_name"] == server.CODE_COLLECTION_NAME
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_default_top_k_fetches_twenty_candidates(self, inject_mocks):
-        """Default top_k=5 should fetch twenty candidates for reranking."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_code("test")
-
-        assert mock_client.search.call_args.kwargs["limit"] == 20
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_top_k_controls_bounded_candidate_pool(self, inject_mocks):
-        """top_k should expand to a bounded reranking candidate pool."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_code("test", top_k=2)
-
-        assert mock_client.search.call_args.kwargs["limit"] == 8
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_requests_code_output_fields(self, inject_mocks):
-        """Should request code-specific output fields from Milvus."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_code("test")
-
-        output_fields = mock_client.search.call_args.kwargs["output_fields"]
-        assert "content_text" in output_fields
-        assert "citation_url" in output_fields
-        assert "repo_name" in output_fields
-        assert "file_path" in output_fields
-        assert "chunk_index" in output_fields
-        assert "resource_kind" in output_fields
-        assert "resource_name" in output_fields
-        assert "resource_namespace" in output_fields
-        assert "file_type" in output_fields
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_filters_by_resource_kind(self, inject_mocks):
-        """Should construct a resource_kind filter expression."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_code("test", resource_kind="Deployment")
-
-        assert mock_client.search.call_args.kwargs["filter"] == 'resource_kind == "Deployment"'
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_filters_by_repo_and_resource_kind(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_code("random yaml", resource_kind="Experiment", repo="kubeflow/katib")
-
-        assert mock_client.search.call_args.kwargs["filter"] == (
-            'resource_kind == "Experiment" and repo_name == "kubeflow/katib"'
-        )
-
-    def test_no_filter_when_resource_kind_empty(self, inject_mocks):
-        """Should not include filter when resource_kind is empty."""
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [[]]
-
-        server.search_kubeflow_code("test")
-
-        assert "filter" not in mock_client.search.call_args.kwargs
-
-    def test_rejects_unsafe_resource_kind_filter(self, inject_mocks):
-        """resource_kind should not allow expression injection."""
-        mock_client, _ = inject_mocks
-
-        with pytest.raises(ValueError, match="Invalid resource_kind filter value"):
-            server.search_kubeflow_code("test", resource_kind="Deployment' or file_type == 'python")
-
-        mock_client.search.assert_not_called()
-
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_returns_only_selected_yaml_resource_without_merging_documents(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        mock_client.search.return_value = [
-            [
-                {
-                    "distance": 0.8,
-                    "entity": {
-                        "content_text": "kind: Experiment\nspec:\n  algorithm:\n    algorithmName: random",
-                        "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/random.yaml",
-                        "repo_name": "kubeflow/katib",
-                        "file_path": "examples/random.yaml",
-                        "resource_kind": "Experiment",
-                        "resource_name": "random",
-                        "resource_namespace": "kubeflow",
-                        "file_type": "yaml",
-                        "chunk_index": 0,
-                    },
-                },
-                {
-                    "distance": 0.7,
-                    "entity": {
-                        "content_text": "kind: Experiment",
-                        "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/grid.yaml",
-                        "repo_name": "kubeflow/katib",
-                        "file_path": "examples/grid.yaml",
-                        "resource_kind": "Experiment",
-                        "resource_name": "grid",
-                        "resource_namespace": "kubeflow",
-                        "file_type": "yaml",
-                        "chunk_index": 0,
-                    },
-                },
-            ]
+            docs_hit(1, doc_type="release", release_date=1_700_000_000),
+            docs_hit(2, doc_type="release", release_date=1_720_000_000),
         ]
-        # These are two independently valid YAML documents from the same file.
-        # Treating their chunks as one file would silently remove the `---`
-        # boundary and produce a corrupt manifest.
-        mock_client.query.return_value = [
-            {
-                "content_text": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings",
-                "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/random.yaml",
-                "repo_name": "kubeflow/katib",
-                "file_path": "examples/random.yaml",
-                "resource_kind": "ConfigMap",
-                "resource_name": "settings",
-                "resource_namespace": "kubeflow",
-                "file_type": "yaml",
-                "chunk_index": 0,
-            },
-            {
-                "content_text": "spec:\n  algorithm:\n    algorithmName: random",
-                "citation_url": "https://github.com/kubeflow/katib/blob/master/examples/random.yaml",
-                "repo_name": "kubeflow/katib",
-                "file_path": "examples/random.yaml",
-                "resource_kind": "Experiment",
-                "resource_name": "random",
-                "resource_namespace": "kubeflow",
-                "file_type": "yaml",
-                "chunk_index": 1,
-            },
-        ]
+    ]
+    milvus.hybrid_search.return_value = [[docs_hit(3, doc_type="guide")]]
 
-        result = server.search_kubeflow_code("random yaml", resource_kind="Experiment", repo="kubeflow/katib")
-        summary = _tool_payload(result)["markdown_summary"]
+    hits, meta = milvus_search.search_docs_auto("latest Kubeflow release", 5, FIELDS)
 
-        assert summary.count("**Source:**") == 1
-        assert "algorithmName: random" in summary
-        assert "kind: ConfigMap" not in summary
-        assert "examples/grid.yaml" not in summary
-        mock_client.query.assert_not_called()
+    assert milvus.search.call_args.kwargs["filter"] == 'doc_type == "release"'
+    assert milvus.search.call_args.kwargs["limit"] == milvus_search.pick_search_plan("latest").candidate_depth
+    # Release notes alone don't answer "is X in the latest release?", so one unfiltered
+    # hybrid search adds general hits after the newest release notes.
+    milvus_search.embed_query.assert_called_once()
+    assert all("expr" not in req for req in milvus.hybrid_search.call_args.kwargs["reqs"])
+    assert [h["id"] for h in hits] == [2, 1, 3]
+    assert meta["intent"] == "temporal"
+    assert meta["retrieval_mode"] == "bm25"
+    assert meta["filter_fallback"] is False
+    assert meta["general_hits"] == 1
 
-    @pytest.mark.skip(reason="Obsolete after removing _expand_top_document")
-    def test_non_yaml_expansion_retains_later_selected_chunk_when_query_omits_it(self, inject_mocks):
-        mock_client, _ = inject_mocks
-        source = "https://github.com/kubeflow/katib/blob/master/pkg/controller/suggestion.go"
-        file_path = "pkg/controller/suggestion.go"
-        selected_evidence = "func reconcileSelectedSuggestion() { /* matching evidence */ }"
-        mock_client.search.return_value = [
-            [
-                {
-                    "distance": 0.9,
-                    "entity": {
-                        "content_text": selected_evidence,
-                        "citation_url": source,
-                        "repo_name": "kubeflow/katib",
-                        "file_path": file_path,
-                        "resource_kind": "function",
-                        "resource_name": "reconcileSelectedSuggestion",
-                        "resource_namespace": "",
-                        "file_type": "go",
-                        "chunk_index": 50,
-                    },
-                }
-            ]
-        ]
-        mock_client.query.return_value = [
-            {
-                "content_text": f"code chunk {index} " + ("x" * 1_600),
-                "citation_url": source,
-                "repo_name": "kubeflow/katib",
-                "file_path": file_path,
-                "resource_kind": "function",
-                "resource_name": f"other{index}",
-                "resource_namespace": "",
-                "file_type": "go",
-                "chunk_index": index,
-            }
-            for index in reversed(range(39, 63))
-            if index != 50
-        ]
 
-        result = server.search_kubeflow_code("reconcileSelectedSuggestion", repo="kubeflow/katib")
-        summary = _tool_payload(result)["markdown_summary"]
+def test_auto_retries_without_filter_when_filtered_bm25_is_empty(milvus):
+    milvus.search.side_effect = [[[]], [[docs_hit(1)]]]
 
-        assert selected_evidence in summary
-        assert "code chunk 39" not in summary
-        assert "chunk_index >= 39" in mock_client.query.call_args.kwargs["filter"]
-        assert "chunk_index <= 62" in mock_client.query.call_args.kwargs["filter"]
+    hits, meta = milvus_search.search_docs_auto("latest Kubeflow release", 5, FIELDS)
+
+    first, retry = milvus.search.call_args_list
+    assert first.kwargs["filter"] == 'doc_type == "release"'
+    assert "filter" not in retry.kwargs
+    assert [h["id"] for h in hits] == [1]
+    assert meta["filter_fallback"] is True
+
+
+def test_auto_keeps_release_hits_when_general_search_fails(milvus):
+    milvus.search.return_value = [[docs_hit(1, doc_type="release", release_date=1)]]
+    milvus.hybrid_search.side_effect = Exception("boom")
+
+    hits, meta = milvus_search.search_docs_auto("latest Kubeflow release", 5, FIELDS)
+
+    assert [h["id"] for h in hits] == [1]
+    assert meta["general_hits"] == 0
+
+
+def test_auto_fetches_more_candidates_when_a_reranker_is_configured(milvus, monkeypatch):
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", 20)
+    rerank = MagicMock(side_effect=lambda query, hits: list(reversed(hits)))
+    monkeypatch.setattr(reranker_client, "rerank_hits", rerank)
+    milvus.hybrid_search.return_value = [[docs_hit(i) for i in range(20)]]
+
+    hits, meta = milvus_search.search_docs_auto("how does Katib work", 5, FIELDS)
+
+    assert milvus.hybrid_search.call_args.kwargs["limit"] == 20
+    assert [h["id"] for h in hits] == [19, 18, 17, 16, 15]
+    assert meta["candidate_depth"] == 20
+
+
+def test_auto_conceptual_query_runs_hybrid_with_embedding(milvus):
+    milvus.hybrid_search.return_value = [[docs_hit(1)]]
+
+    hits, meta = milvus_search.search_docs_auto("how does Katib work", 5, FIELDS)
+
+    milvus_search.embed_query.assert_called_once()
+    assert milvus.hybrid_search.call_args.kwargs["limit"] == 5
+    assert meta["retrieval_mode"] == "hybrid"
+    assert meta["candidate_depth"] == 5
+
+
+def test_auto_on_dense_only_collection_downgrades_to_dense(milvus):
+    milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
+    milvus.search.return_value = [[docs_hit(1)]]
+
+    hits, meta = milvus_search.search_docs_auto("latest Kubeflow release", 5, FIELDS)
+
+    kwargs = milvus.search.call_args.kwargs
+    assert kwargs["anns_field"] == DENSE_FIELD
+    assert kwargs["limit"] == 5
+    assert "filter" not in kwargs
+    milvus.hybrid_search.assert_not_called()
+    assert meta["retrieval_mode"] == "dense"
+
+
+def test_auto_wraps_hybrid_errors(milvus):
+    milvus.hybrid_search.side_effect = Exception("boom")
+
+    with pytest.raises(RuntimeError, match="Milvus hybrid_search failed for kubeflow_docs: boom"):
+        milvus_search.search_docs_auto("Kubeflow notebooks", 5, FIELDS)
+
+
+# --- server.py argument checks ------------------------------------------------
+
+
+@pytest.mark.parametrize("query", ["", "   ", None, 42])
+def test_search_args_reject_empty_or_non_string_query(query):
+    with pytest.raises(ValueError, match="non-empty string"):
+        server._search_args(query, 5)
+
+
+def test_search_args_collapse_whitespace():
+    assert server._search_args("  katib \n\t experiments  ", 5) == ("katib experiments", 5)
+
+
+def test_search_args_reject_overlong_query():
+    with pytest.raises(ValueError, match=f"{server.MAX_QUERY_CHARS}-character limit"):
+        server._search_args("a" * (server.MAX_QUERY_CHARS + 1), 5)
+
+
+@pytest.mark.parametrize("top_k, expected", [(0, 1), (-3, 1), ("3", 3), (10**6, server.MAX_TOP_K)])
+def test_search_args_clamp_top_k(top_k, expected):
+    assert server._search_args("q", top_k)[1] == expected
+
+
+def test_search_args_reject_non_integer_top_k():
+    with pytest.raises(ValueError, match="top_k must be an integer"):
+        server._search_args("q", "five")
+
+
+@pytest.mark.parametrize("value", ["kubeflow/pipelines", "open", "Deployment", "a_b-c.d"])
+def test_safe_filter_value_accepts_plain_identifiers(value):
+    assert server._safe_filter_value("repo", value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    ['kubeflow/pipelines" or repo_name != "', "open' or 1==1 or '", "a b", "x;y", "", "a\nb"],
+)
+def test_safe_filter_value_rejects_expression_injection(value):
+    with pytest.raises(ValueError, match="Invalid repo filter value"):
+        server._safe_filter_value("repo", value)
+
+
+# --- server.py tools ----------------------------------------------------------
+
+
+@pytest.fixture
+def search(monkeypatch):
+    fake = MagicMock(return_value=[])
+    monkeypatch.setattr(server, "search_collection", fake)
+    return fake
+
+
+@pytest.mark.parametrize(
+    "tool", [server.search_kubeflow_docs, server.search_github_issues, server.search_kubeflow_code]
+)
+def test_tools_reject_bad_query_before_searching(tool, search):
+    result = tool("   ")
+
+    assert text_of(result) == "Search rejected: query must be a non-empty string"
+    assert result.is_error is True
+    search.assert_not_called()
+
+
+def test_docs_tool_in_explicit_mode_searches_docs_collection(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    search.return_value = [docs_hit(1, version="1.9", file_path="docs/a.md")]
+
+    result = server.search_kubeflow_docs("katib", top_k=3)
+
+    search.assert_called_once_with(milvus_search.COLLECTION_NAME, "katib", 3, server.DOCS_OUTPUT_FIELDS)
+    assert result.structured_content["retrieval"] == {
+        "retrieval_mode": "hybrid",
+        "intent": "explicit",
+        "reason": "SEARCH_MODE=hybrid",
+    }
+    citation = result.structured_content["citations"][0]
+    assert citation["url"] == "https://www.kubeflow.org/docs/1/"
+    assert citation["version"] == "1.9"
+    assert "[c1]" in text_of(result)
+
+
+def test_docs_tool_in_auto_mode_uses_the_router(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "auto")
+    auto = MagicMock(return_value=([docs_hit(1)], {"intent": "temporal"}))
+    monkeypatch.setattr(server, "search_docs_auto", auto)
+
+    result = server.search_kubeflow_docs("latest release")
+
+    auto.assert_called_once_with("latest release", 5, server.DOCS_OUTPUT_FIELDS)
+    search.assert_not_called()
+    assert result.structured_content["retrieval"] == {"intent": "temporal"}
+
+
+@pytest.mark.parametrize(
+    "tool, message",
+    [
+        (server.search_kubeflow_docs, "No results found for your query."),
+        (server.search_github_issues, "No issues found for your query."),
+        (server.search_kubeflow_code, "No code results found for your query."),
+    ],
+)
+def test_tools_report_empty_results(tool, message, search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
+
+    result = tool("q")
+
+    assert text_of(result) == message
+    # No results is a normal answer, not a tool error.
+    assert result.is_error is False
+
+
+@pytest.mark.parametrize(
+    "tool", [server.search_kubeflow_docs, server.search_github_issues, server.search_kubeflow_code]
+)
+def test_tools_flag_search_failures_as_errors(tool, search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
+    search.side_effect = RuntimeError("Milvus search failed: down")
+
+    result = tool("q")
+
+    assert text_of(result) == "Search failed: Milvus search failed: down"
+    assert result.is_error is True
+
+
+def test_issues_tool_builds_repo_and_state_filter(search):
+    server.search_github_issues("q", repo="kubeflow/pipelines", state="open")
+
+    args, kwargs = search.call_args
+    assert args[0] == milvus_search.ISSUES_COLLECTION_NAME
+    assert kwargs["filter_expr"] == 'repo_name == "kubeflow/pipelines" and issue_state == "open"'
+
+
+def test_code_tool_builds_kind_and_repo_filter(search):
+    server.search_kubeflow_code("q", resource_kind="Deployment", repo="kubeflow/manifests")
+
+    args, kwargs = search.call_args
+    assert args[0] == milvus_search.CODE_COLLECTION_NAME
+    assert kwargs["filter_expr"] == "resource_kind == 'Deployment' and repo_name == \"kubeflow/manifests\""
+
+
+def test_tools_without_filters_send_empty_filter(search):
+    server.search_github_issues("q")
+    server.search_kubeflow_code("q")
+
+    assert [c.kwargs["filter_expr"] for c in search.call_args_list] == ["", ""]
+
+
+@pytest.mark.parametrize(
+    "tool, kwargs, field",
+    [
+        (server.search_github_issues, {"repo": 'x" or repo_name != "'}, "repo"),
+        (server.search_github_issues, {"state": "open' or '1'=='1"}, "state"),
+        (server.search_kubeflow_code, {"resource_kind": "Deployment' or 'a'=='a"}, "resource_kind"),
+        (server.search_kubeflow_code, {"repo": "a b"}, "repo"),
+    ],
+)
+def test_tools_refuse_injected_filters_without_searching(tool, kwargs, field, search):
+    with pytest.raises(ValueError, match=f"Invalid {field} filter value"):
+        tool("q", **kwargs)
+    search.assert_not_called()
+
+
+def test_issue_results_carry_structured_citations(search, sample_issues_milvus_hits):
+    search.return_value = sample_issues_milvus_hits[0]
+
+    result = server.search_github_issues("model not loading")
+
+    urls = [c["url"] for c in result.structured_content["citations"]]
+    assert urls == [
+        "https://github.com/kubeflow/kubeflow/issues/42",
+        "https://github.com/kubeflow/pipelines/issues/100",
+    ]
