@@ -25,7 +25,15 @@ MAX_CONTENT_TEXT_CHARS = 2000
 CHARS_PER_TOKEN = 4
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-FENCE_START_RE = re.compile(r"^(`{3,}|~{3,})(\w*)\s*$")
+# CommonMark fence opener: 3+ backticks or tildes, optional spaces, then an
+# info string. The first word of the info string is the language; the rest
+# (e.g. Hugo attributes like {linenos=true}) is ignored. Backtick info strings
+# may not contain backticks, so inline ```code``` lines are not fences. A `|`
+# right after the fence marks a table cell (fences inside converted HTML
+# tables), not an opener; pipes later in the info string are allowed. The
+# marker group must take the whole run of fence characters, so `~~~~ |` cannot
+# match as a shorter `~~~` fence with language `~`.
+FENCE_START_RE = re.compile(r"^(?!`+[^`]+`)(`{3,}(?!`)|~{3,}(?!~))(?![ \t]*\|)[ \t]*([^\s{]*).*$")
 GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",
@@ -320,7 +328,11 @@ def parse_canonical_document(content: str) -> CanonicalDocument:
             closed = False
             while idx < len(lines):
                 block_lines.append(lines[idx])
-                if lines[idx].strip().startswith(fence_char * fence_len):
+                # CommonMark closer: only the opening fence character, at least
+                # as many as the opener (so a ```lang line inside a block, or a
+                # ~~~ line inside a ``` block, does not end it).
+                closing = lines[idx].strip()
+                if len(closing) >= fence_len and set(closing) == {fence_char}:
                     closed = True
                     idx += 1
                     break
