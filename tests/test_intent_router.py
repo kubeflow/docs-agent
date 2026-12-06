@@ -74,7 +74,7 @@ def test_release_date_question_prefers_version_match():
         "which Katib version is current",
         "newest Kubeflow Pipelines",
         "most recent Trainer docs",
-        "is Python 3.12 supported",
+        "which Python versions are supported",
         "what is in the new release",
         "notes for the recent release",
         "what changes in the upcoming release",
