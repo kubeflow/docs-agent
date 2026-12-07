@@ -29,6 +29,10 @@ Environment (defaults suit the in-cluster PostSync Job in docs-agent-staging):
   MIN_ROUTING         gate: share of cases with correct tool routing (default 0.85)
   MIN_GROUNDED        gate: share of judged answers rated grounded=yes (default 0.65)
   FAITHFULNESS        "0" skips the claim-level judge call (default on)
+  JUDGE_CONTEXT_CHARS, JUDGE_ANSWER_CHARS
+                      judge input limits for the tool text and the answer (defaults 12000 and
+                      4000 characters). The grounded judge sees longer inputs cut; the
+                      faithfulness call gives them no score instead.
   CONCURRENCY, LIMIT, DATASET_FILE
   ENVIRONMENT         Langfuse environment of the recorded runs (default staging)
   PUBLIC_TRACES       "1" marks the recorded traces public, so they open without a login
@@ -67,6 +71,8 @@ MIN_ROUTING = float(os.getenv("MIN_ROUTING", "0.85"))
 MIN_GROUNDED = float(os.getenv("MIN_GROUNDED", "0.65"))
 FAITHFULNESS = os.getenv("FAITHFULNESS", "1") != "0"
 MAX_CLAIMS = 10
+JUDGE_CONTEXT_CHARS = int(os.getenv("JUDGE_CONTEXT_CHARS", "12000"))
+JUDGE_ANSWER_CHARS = int(os.getenv("JUDGE_ANSWER_CHARS", "4000"))
 CONCURRENCY = int(os.getenv("CONCURRENCY", "2"))
 LIMIT = int(os.getenv("LIMIT", "0"))
 DATASET_FILE = os.getenv("DATASET_FILE", str(Path(__file__).with_name("flo_eval_dataset.json")))
@@ -221,7 +227,9 @@ def judge(case: dict, out: dict) -> dict | None:
     if case["expect"]["type"] != "call" or not out["answer"]:
         return None
     prompt = JUDGE_PROMPT.format(
-        q=case["q"], context=out["context"][:12000] or "(nothing)", answer=out["answer"][:4000]
+        q=case["q"],
+        context=out["context"][:JUDGE_CONTEXT_CHARS] or "(nothing)",
+        answer=out["answer"][:JUDGE_ANSWER_CHARS],
     )
     try:
         r = http(
@@ -270,8 +278,15 @@ Reply with JSON only: {{"claims": [{{"claim": "...", "supported": "yes"}}, ...]}
 If the answer makes no factual claims, reply {{"claims": []}}."""
 
 
+SUPPORTED = {"yes": True, "true": True, "no": False, "false": False}
+
+
 def parse_claims(text: str) -> list[dict]:
-    """The judge's claim list; raises ValueError when the reply is not one."""
+    """The judge's claim list; raises ValueError when the reply is not one.
+
+    Every entry kept must have a claim and a yes/no "supported", so a partly unreadable
+    list counts as a judge error instead of a score over the readable part.
+    """
     start = text.find("{")
     if start < 0:
         raise ValueError(f"no JSON in judge reply: {text[:80]!r}")
@@ -281,16 +296,13 @@ def parse_claims(text: str) -> list[dict]:
         raise ValueError("judge reply has no claims list")
     claims = []
     for item in items[:MAX_CLAIMS]:
-        if isinstance(item, dict) and str(item.get("claim") or "").strip():
-            supported = item.get("supported")
-            claims.append(
-                {
-                    "claim": str(item["claim"]).strip(),
-                    "supported": supported is True or str(supported).strip().lower() in ("yes", "true"),
-                }
-            )
-    if items and not claims:
-        raise ValueError("judge listed claims in an unreadable form")
+        claim = str(item.get("claim") or "").strip() if isinstance(item, dict) else ""
+        supported = item.get("supported") if isinstance(item, dict) else None
+        if isinstance(supported, str):
+            supported = SUPPORTED.get(supported.strip().rstrip(".").lower())
+        if not claim or not isinstance(supported, bool):
+            raise ValueError(f"unreadable claim in judge reply: {str(item)[:80]!r}")
+        claims.append({"claim": claim, "supported": supported})
     return claims
 
 
@@ -298,14 +310,18 @@ def faithfulness(case: dict, out: dict) -> dict | None:
     """Share of the answer's claims that the text the tools returned supports.
 
     One more judge call per judged answer. An answer without factual claims (a greeting,
-    "I could not find that") gets no score, not a perfect one.
+    "I could not find that") gets no score, not a perfect one. Neither does a turn whose
+    text or answer is longer than the judge limits: a cut answer hides claims, and cut text
+    can make supported claims look unsupported.
     """
     if not FAITHFULNESS or case["expect"]["type"] != "call" or not out["answer"]:
         return None
+    if len(out["context"]) > JUDGE_CONTEXT_CHARS or len(out["answer"]) > JUDGE_ANSWER_CHARS:
+        return {"score": None, "truncated": True}
     prompt = FAITHFULNESS_PROMPT.format(
         q=case["q"],
-        context=out["context"][:12000] or "(nothing)",
-        answer=out["answer"][:4000],
+        context=out["context"] or "(nothing)",
+        answer=out["answer"],
         max_claims=MAX_CLAIMS,
     )
     try:
@@ -390,16 +406,18 @@ def retrieval_scores(case: dict, out: dict) -> dict | None:
 
     Counted over the distinct pages the tools returned in this turn, first call first: the
     evidence the model actually saw. Precision is a lower bound, because a useful page that
-    is not listed as gold counts against it, and is None when nothing was retrieved.
+    is not listed as gold counts against it. A turn that retrieved nothing scores 0 on all
+    four. A request that failed gets no scores, so it is not counted as a retrieval miss;
+    the errors gate covers it.
     """
     gold = {normalize_url(u) for u in case["expect"].get("source_urls") or []}
-    if not gold:
+    if not gold or out.get("error"):
         return None
     pages = list(dict.fromkeys(normalize_url(u) for u in out.get("sources") or []))
     ranks = [rank for rank, page in enumerate(pages, 1) if page in gold]
     return {
         "recall": len(ranks) / len(gold),
-        "precision": len(ranks) / len(pages) if pages else None,
+        "precision": len(ranks) / len(pages) if pages else 0.0,
         "mrr": 1 / ranks[0] if ranks else 0.0,
         "hit": bool(ranks),
         "found": len(ranks),
@@ -585,10 +603,9 @@ def quality_scores(row: dict) -> list[tuple]:
         comment = f"{retrieval['found']} of {retrieval['gold']} gold pages among {retrieval['pages']} pages retrieved"
         vals += [
             ("retrieval_recall", round(retrieval["recall"], 3), "NUMERIC", comment),
+            ("retrieval_precision", round(retrieval["precision"], 3), "NUMERIC", comment),
             ("retrieval_mrr", round(retrieval["mrr"], 3), "NUMERIC", comment),
         ]
-        if retrieval["precision"] is not None:
-            vals.append(("retrieval_precision", round(retrieval["precision"], 3), "NUMERIC", comment))
     reference = row.get("reference")
     if reference:
         vals += [
@@ -766,7 +783,9 @@ def quality_summary(rows: list[dict]) -> dict:
         "faithfulness": mean(scored),
         "faithfulness_cases": len(scored),
         # Judged answers that made no factual claim ("not found", a refusal): left out of the mean.
-        "no_claims": sum(f.get("score") is None and "error" not in f for f in faith),
+        "no_claims": sum(f.get("score") is None and "error" not in f and not f.get("truncated") for f in faith),
+        # Turns longer than the judge limits: left out of the mean too.
+        "faithfulness_truncated": sum(bool(f.get("truncated")) for f in faith),
         "faithfulness_errors": sum("error" in f for f in faith),
     }
 

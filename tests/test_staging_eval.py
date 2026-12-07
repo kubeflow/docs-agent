@@ -14,6 +14,12 @@ import staging_eval as se  # noqa: E402
 DOCS = "https://www.kubeflow.org/docs/"
 
 
+@pytest.fixture(autouse=True)
+def faithfulness_on(monkeypatch):
+    """Test the enabled path even when the run inherits FAITHFULNESS=0; the off test sets it."""
+    monkeypatch.setattr(se, "FAITHFULNESS", True)
+
+
 def docs_response(*urls, text="### Result 1 [c1]\n\nsome text"):
     """A function_response data part as kagent sends it: the MCP CallToolResult, camelCase keys."""
     return {
@@ -131,11 +137,13 @@ def test_retrieval_scores_count_distinct_pages_in_rank_order():
     assert third["mrr"] == pytest.approx(1 / 3) and third["recall"] == 0.5
 
 
-def test_retrieval_scores_when_nothing_or_no_gold():
+def test_retrieval_scores_when_nothing_retrieved_no_gold_or_the_request_failed():
     c = case({"source_urls": [DOCS + "a"]})
     nothing = se.retrieval_scores(c, out([]))
-    assert nothing == {"recall": 0.0, "precision": None, "mrr": 0.0, "hit": False, "found": 0, "gold": 1, "pages": 0}
+    assert nothing == {"recall": 0.0, "precision": 0.0, "mrr": 0.0, "hit": False, "found": 0, "gold": 1, "pages": 0}
     assert se.retrieval_scores(case(), out([DOCS + "a"])) is None
+    # A failed request is not a retrieval miss: the errors gate reports it.
+    assert se.retrieval_scores(c, dict(out([]), error="connection refused")) is None
 
 
 # ----- Reference metrics -------------------------------------------------------------------
@@ -198,6 +206,18 @@ def test_parse_claims_rejects_replies_that_are_not_a_claim_list():
     assert se.parse_claims('{"claims": []}') == []
 
 
+def test_parse_claims_rejects_unreadable_entries_instead_of_dropping_them():
+    for claims in (
+        [{"claim": "A", "supported": "yes"}, "B"],
+        [{"claim": "A", "supported": "yes"}, {"claim": " ", "supported": "yes"}],
+        [{"claim": "A", "supported": "partly"}],
+        [{"claim": "A"}],
+    ):
+        with pytest.raises(ValueError):
+            se.parse_claims(json.dumps({"claims": claims}))
+    assert se.parse_claims('{"claims": [{"claim": "A", "supported": " Yes."}]}') == [{"claim": "A", "supported": True}]
+
+
 def test_parse_claims_keeps_at_most_max_claims():
     many = {"claims": [{"claim": f"c{i}", "supported": "yes"} for i in range(se.MAX_CLAIMS + 5)]}
     assert len(se.parse_claims(json.dumps(many))) == se.MAX_CLAIMS
@@ -221,6 +241,19 @@ def test_faithfulness_has_no_score_without_claims_and_survives_judge_errors(monk
     assert "error" in se.faithfulness(case(), out())
 
 
+def test_faithfulness_gives_no_score_when_the_judge_would_see_cut_text(monkeypatch):
+    def no_judge(*_args, **_kwargs):
+        raise AssertionError("the judge should not be called")
+
+    monkeypatch.setattr(se, "http", no_judge)
+    monkeypatch.setattr(se, "JUDGE_CONTEXT_CHARS", 20)
+    monkeypatch.setattr(se, "JUDGE_ANSWER_CHARS", 10)
+    assert se.faithfulness(case(), out(context="x" * 21)) == {"score": None, "truncated": True}
+    assert se.faithfulness(case(), out(answer="y" * 11)) == {"score": None, "truncated": True}
+    monkeypatch.setattr(se, "http", judge_reply('{"claims": [{"claim": "a", "supported": "yes"}]}'))
+    assert se.faithfulness(case(), out(context="x" * 20, answer="y" * 10))["score"] == 1.0
+
+
 def test_faithfulness_skips_no_call_cases_empty_answers_and_when_off(monkeypatch):
     monkeypatch.setattr(se, "http", judge_reply('{"claims": []}'))
     no_call = {"id": "hi", "agent": "docs", "q": "hi", "expect": {"type": "no_call"}}
@@ -241,17 +274,18 @@ def test_quality_summary_averages_each_metric_over_its_own_cases():
             "faithfulness": {"score": 1.0, "claims": 2, "unsupported": []},
         },
         {
-            "retrieval": {"recall": 0.0, "precision": None, "mrr": 0.0, "hit": False, "pages": 0},
+            "retrieval": {"recall": 0.0, "precision": 0.0, "mrr": 0.0, "hit": False, "pages": 0},
             "reference": None,
             "faithfulness": {"score": None, "claims": 0, "unsupported": []},
         },
         {"retrieval": None, "reference": None, "faithfulness": {"error": "timeout"}},
+        {"retrieval": None, "reference": None, "faithfulness": {"score": None, "truncated": True}},
     ]
     assert se.quality_summary(rows) == {
         "retrieval_cases": 2,
         "retrieval_hit": 0.5,
         "retrieval_recall": 0.5,
-        "retrieval_precision": 0.5,
+        "retrieval_precision": 0.25,
         "retrieval_mrr": 0.5,
         "reference_cases": 1,
         "rouge_l": 0.4,
@@ -259,6 +293,7 @@ def test_quality_summary_averages_each_metric_over_its_own_cases():
         "faithfulness": 1.0,
         "faithfulness_cases": 1,
         "no_claims": 1,
+        "faithfulness_truncated": 1,
         "faithfulness_errors": 1,
     }
     empty = se.quality_summary([{"retrieval": None, "reference": None, "faithfulness": None}])
@@ -269,7 +304,7 @@ def test_quality_scores_are_numeric_langfuse_scores_with_useful_comments():
     row = {
         "retrieval": {
             "recall": 0.5,
-            "precision": None,
+            "precision": 0.3333333,
             "mrr": 0.3333333,
             "hit": True,
             "found": 1,
@@ -280,9 +315,16 @@ def test_quality_scores_are_numeric_langfuse_scores_with_useful_comments():
         "faithfulness": {"score": 0.5, "claims": 2, "unsupported": ["It needs Redis."]},
     }
     scores = {name: (value, dtype, comment) for name, value, dtype, comment in se.quality_scores(row)}
-    assert set(scores) == {"retrieval_recall", "retrieval_mrr", "rouge_l", "bleu", "faithfulness"}
+    assert set(scores) == {
+        "retrieval_recall",
+        "retrieval_precision",
+        "retrieval_mrr",
+        "rouge_l",
+        "bleu",
+        "faithfulness",
+    }
     assert all(dtype == "NUMERIC" and isinstance(value, float) for value, dtype, _ in scores.values())
-    assert scores["retrieval_mrr"][0] == 0.333
+    assert scores["retrieval_mrr"][0] == 0.333 and scores["retrieval_precision"][0] == 0.333
     assert scores["retrieval_recall"][2] == "1 of 2 gold pages among 3 pages retrieved"
     assert scores["faithfulness"][2] == "unsupported: It needs Redis."
     assert se.quality_scores({"retrieval": None, "reference": None, "faithfulness": None}) == []
