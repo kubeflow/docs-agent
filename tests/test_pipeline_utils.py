@@ -252,8 +252,6 @@ class TestEmbedTexts:
 
 
 class TestSplitCodeFence323:
-    """#323: long code fences are split, not truncated. Tests for _chunk_block."""
-
     def _section(self):
         from canonical_rag_ingest import CanonicalSection
 
@@ -289,9 +287,6 @@ class TestSplitCodeFence323:
         assert chunks == [("code", content, [])]
 
     def test_single_overlong_line_never_exceeds_limit(self):
-        # Regression test for the off-by-one: a hard-split piece used to
-        # land at 2001 chars (one over the Milvus VARCHAR(2000) limit)
-        # because the wrapping adds two newlines, not one.
         from canonical_rag_ingest import CanonicalBlock, _chunk_block
 
         content = "```yaml\n" + "x" * 3000 + "\n```"
@@ -303,9 +298,6 @@ class TestSplitCodeFence323:
         assert sum(text.count("x") for _, text, _ in chunks) == 3000
 
     def test_huge_delimiters_do_not_crash(self):
-        # CodeRabbit on #327: 999-backtick delimiters leave a zero body
-        # budget, and range() with a zero step raised ValueError, which
-        # stopped ingestion. Falls back to truncation instead.
         from canonical_rag_ingest import CanonicalBlock, _chunk_block
 
         content = "`" * 999 + "\n" + "x" * 30 + "\n" + "`" * 999
@@ -316,13 +308,7 @@ class TestSplitCodeFence323:
 
 
 class TestCodeChunkBadgeFilter323:
-    """#327 CodeRabbit: short split code pieces must survive the badge filter."""
-
     def test_short_split_code_piece_is_kept(self):
-        # A fence whose first line is short and whose second line is
-        # near the 2000-char budget splits into a short first piece
-        # ("```yaml\\na: 1\\n```", 6 alphanumerics). The badge filter
-        # used to drop it, losing those lines from search.
         from canonical_rag_ingest import build_milvus_records
 
         md = "---\ntitle: Test\n---\n\n# Heading\n\n```yaml\na: 1\n" + "x" * 1990 + "\n```\n"

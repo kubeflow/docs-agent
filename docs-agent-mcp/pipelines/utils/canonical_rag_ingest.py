@@ -485,14 +485,7 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
 
 
 def _split_code_fence(content: str, max_chars: int = MAX_CONTENT_TEXT_CHARS) -> list[str]:
-    """Split a code fence on line boundaries, preserving leading indentation.
-
-    Each piece is re-wrapped in the original opening/closing fence, so
-    language and fence character (``` / ~~~) are kept. No content line
-    is ever .strip()/.lstrip()ed - leading spaces are YAML indentation.
-    A single over-long line is hard-split. Short fences are unchanged
-    by the caller, which only calls this when len(content) > max_chars.
-    """
+    """Split a code fence on line boundaries, re-wrapping each piece in the original fence."""
     lines = content.split("\n")
     opener = lines[0]
     fence = opener.strip()
@@ -506,15 +499,8 @@ def _split_code_fence(content: str, max_chars: int = MAX_CONTENT_TEXT_CHARS) -> 
     else:
         closer, inner = fence_marker, lines[1:]
     overhead = len(opener) + 1 + len(closer)
-    # A wrapped piece has TWO newlines (after the opener, before the
-    # closer) but overhead counts only one, so the body budget loses
-    # one more char - otherwise a hard-split piece lands at 2001.
     body_budget = max_chars - overhead - 1
     if body_budget <= 0:
-        # The fence delimiters alone fill (or exceed) the budget, so no
-        # wrapped piece could hold any body content. Fall back to the
-        # old behaviour - truncate to max_chars - instead of crashing
-        # in range() with a zero/negative step and stopping ingestion.
         logger.warning(
             "code fence delimiters (%d chars) leave no body budget "
             "(max_chars=%d); truncating fence instead of splitting",
@@ -563,10 +549,7 @@ def _chunk_block(
         content = block.content.strip()
         if len(content) <= MAX_CONTENT_TEXT_CHARS:
             return [("code", content, block.links)]
-        return [
-            ("code", piece, block.links)
-            for piece in _split_code_fence(content)
-        ]
+        return [("code", piece, block.links) for piece in _split_code_fence(content)]
 
     if block.block_type == "table":
         pieces = _split_table_by_tokens(block.content, target_tokens)
@@ -815,10 +798,6 @@ def build_milvus_records(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
-        # The badge filter is for prose only: a split code fence can
-        # legitimately produce a short piece (e.g. one short line
-        # followed by a near-2000-char line), and dropping it loses
-        # those lines from vector and BM25 search.
         chunks = [
             chunk for chunk in chunks if chunk["chunk_type"] == "code" or not is_badge_only_chunk(chunk["content_text"])
         ]
