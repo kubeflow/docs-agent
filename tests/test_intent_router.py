@@ -1,4 +1,4 @@
-"""Version reranking in mcp-server/intent_router.py (Fixes #329)."""
+"""Version reranking in mcp-server/intent_router.py."""
 
 import sys
 from pathlib import Path
@@ -17,7 +17,6 @@ def _hit(version="", content="", file_path=""):
 
 
 def test_no_version_match_returns_no_hits():
-    # #329 repro: "When was Kubeflow 1.9 released?" used to return 1.10 hits.
     hits = [_hit("1.10", "Kubeflow 1.10 released"), _hit("1.10", "Kubeflow 1.10 notes")]
     assert intent_router.rerank_for_version_match(hits, "When was Kubeflow 1.9 released?", 5) == []
 
@@ -41,11 +40,9 @@ def test_query_without_version_keeps_hits():
 
 
 def test_substring_version_does_not_match():
-    # "1.1" is a substring of "1.10" — it must not match.
     entity = {"version": "1.10", "content_text": "", "file_path": ""}
     assert intent_router.entity_matches_version(entity, ["1.1"]) is False
     assert intent_router.entity_matches_version({**entity, "version": "1.1"}, ["1.1"]) is True
-    # Same for the other substring traps: 21.1, and v1beta1 vs v1beta10.
     assert intent_router.entity_matches_version({**entity, "version": "21.1"}, ["1.1"]) is False
     assert (
         intent_router.entity_matches_version({"version": "v1beta10", "content_text": "", "file_path": ""}, ["v1beta1"])
@@ -54,7 +51,6 @@ def test_substring_version_does_not_match():
 
 
 def test_patch_version_matches():
-    # A 1.1 query keeps 1.1.0 hits: a patch release is still that version line.
     entity = {"version": "1.1.0", "content_text": "", "file_path": ""}
     assert intent_router.entity_matches_version(entity, ["1.1"]) is True
 
@@ -65,7 +61,6 @@ def test_v_prefixed_version_matches():
 
 
 def test_v_prefixed_entity_matches_bare_query():
-    # Spec sentence: a 1.1 query keeps v1.1 docs.
     entity = {"version": "v1.9", "content_text": "", "file_path": ""}
     assert intent_router.entity_matches_version(entity, ["1.9"]) is True
 

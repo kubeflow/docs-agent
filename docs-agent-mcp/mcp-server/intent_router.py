@@ -194,11 +194,7 @@ def _version_pattern(version: str) -> re.Pattern:
 
 
 def entity_matches_version(entity: dict, versions: list[str]) -> bool:
-    """True only if a queried version appears as a whole version token.
-
-    "1.1" must not match "1.10", "1.11" or "21.1" — but it does match
-    "1.1.0": a patch release is still that version line.
-    """
+    """True only if a queried version appears as a whole version token."""
     fields = [
         str(entity.get("version", "")).lower(),
         str(entity.get("content_text", "")).lower(),
@@ -214,9 +210,7 @@ def entity_matches_version(entity: dict, versions: list[str]) -> bool:
 def rerank_for_version_match(hits: list[dict], query: str, top_k: int) -> list[dict]:
     """Keep chunks that mention the version in the query. Runs after search.
 
-    If no hit mentions the queried version, return no hits instead of
-    the top hits for a different version: a wrong-version answer is
-    worse than no answer. (Fixes #329.)
+    If no hit mentions the queried version, return no hits.
     """
     versions = VERSION_NUMBER.findall(query)
     if not versions:
