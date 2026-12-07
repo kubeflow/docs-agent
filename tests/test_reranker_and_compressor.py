@@ -156,3 +156,27 @@ def test_wrapped_sentence_is_not_cut():
         "Katib searches the latest reported `accuracy` metrics for each Trial.",
         "Check the metrics strategies example.",
     ]
+
+
+def test_fence_scanner_accepts_space_separated_info_string():
+    text = "Intro.\n\n``` yaml\nkey: value\nother: 1\n```\n\nAfter.\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["``` yaml\nkey: value\nother: 1\n```\n"]
+
+
+def test_fence_scanner_rejects_backtick_in_backtick_info_string():
+    # CommonMark 4.5: a backtick fence info string may not contain backticks.
+    text = "```use `literal`\nnot a fence\n```\n"
+    assert compressor._fence_spans(text) == []
+
+
+def test_fence_scanner_keeps_indented_marker_inside_unindented_block():
+    text = "```yaml\nscript: |\n    ```\n    a: b\n```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == [text]
+
+
+def test_fence_scanner_accepts_list_indented_block():
+    text = "- step\n    ```yaml\n    a: b\n    ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["    ```yaml\n    a: b\n    ```\n"]

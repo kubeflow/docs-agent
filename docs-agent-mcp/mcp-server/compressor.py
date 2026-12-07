@@ -99,19 +99,30 @@ def _fence_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     open_char = ""
     open_len = 0
+    open_indent = 0
     start = 0
     pos = 0
     for line in text.splitlines(keepends=True):
         line_start = pos
         pos += len(line)
         stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
         if not open_char:
             match = _FENCE_OPEN_RE.match(line)
-            if match:
-                fence = match.group("fence")
-                open_char, open_len, start = fence[0], len(fence), line_start
+            if not match:
+                continue
+            fence = match.group("fence")
+            # A backtick fence info string may not contain backticks, so an
+            # inline ```code``` line is not an opener (CommonMark 4.5).
+            if fence[0] == "`" and "`" in line[match.end() :]:
+                continue
+            open_char, open_len, open_indent, start = fence[0], len(fence), indent, line_start
             continue
-        if stripped and len(stripped) >= open_len and set(stripped) == {open_char}:
+        # A closing fence uses the opening character, at least as many times,
+        # and is not indented more than three spaces beyond the opener. The
+        # opener indentation keeps list-indented blocks closing at their own
+        # indentation while a deeper marker inside the block does not close it.
+        if stripped and len(stripped) >= open_len and set(stripped) == {open_char} and indent <= max(3, open_indent):
             spans.append((start, pos))
             open_char = ""
     return spans
