@@ -80,3 +80,25 @@ def test_parsed_tilde_code_block_keeps_tag_like_text():
     code = [b for s in doc.sections for b in s.blocks if b.block_type == "code_fence"]
     assert len(code) == 1
     assert "if a<b and c>d" in code[0].content
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A ~~~ line inside an open backtick block does not start a tilde block that
+        # runs past the backtick closer.
+        "```\n<i>keep</i>\n~~~\n```\n\nexample\n\n~~~\n<b>keep</b>\n~~~\n",
+        # A shorter ~~~ line does not close a ~~~~ block, even with backticks inside.
+        "~~~~md\n```\n~~~\n<i>keep</i>\n```\n",
+    ],
+)
+def test_fence_of_one_character_inside_the_other_keeps_tags(text):
+    out = stash_for_html(text)
+    assert out == text
+
+
+def test_unclosed_fence_is_protected_to_the_end():
+    text = "<p>intro</p>\n\n~~~sh\nif a<b and c>d\n"
+    out = stash_for_html(text)
+    assert "if a<b and c>d" in out
+    assert "<p>" not in out
