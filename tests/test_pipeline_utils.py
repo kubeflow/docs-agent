@@ -746,3 +746,91 @@ class TestContextualRetrievalChunks:
             "```yaml\napiVersion: apps/v1\nkind: Deployment\nspec:\n  replicas: 3\n```"
             in (compressed[0]["entity"]["content_text"])
         )
+
+    def test_plain_readme_uses_resolved_h1_title_for_breadcrumb_and_skips_redundant_section(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        from canonical_rag_ingest import build_milvus_records
+        from citations import extract_clean_content
+
+        readme_md = (
+            "# Kubeflow Community Distribution\n\n"
+            "Introductory overview of the distribution.\n\n"
+            "## Installation\n\n"
+            "All components deploy via kustomize.\n"
+        )
+        records = build_milvus_records(
+            {"path": "charts/katib/README.md", "content": readme_md},
+            repo_name="community-distribution",
+            base_url="https://github.com/kubeflow/community-distribution/blob/master",
+            doc_type="distribution",
+        )
+
+        assert len(records) == 2
+        assert records[0]["content_text"].startswith(
+            "Document: Kubeflow Documentation > Kubeflow Community Distribution\n<!--kubeflow:context:end-->\n"
+        )
+        assert "Section:" not in records[0]["content_text"]
+        assert extract_clean_content(records[0]["content_text"]) == "Introductory overview of the distribution."
+        assert records[1]["content_text"].startswith(
+            "Document: Kubeflow Documentation > Kubeflow Community Distribution\n"
+            "Section: Installation\n"
+            "<!--kubeflow:context:end-->\n"
+        )
+        assert extract_clean_content(records[1]["content_text"]) == "All components deploy via kustomize."
+
+    def test_commonmark_info_string_fences_preserved_in_compressor(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        import compressor
+        from canonical_rag_ingest import build_milvus_records
+        from citations import extract_clean_content
+
+        md = (
+            "---\n"
+            "title: Fence Info Guide\n"
+            "---\n\n"
+            "## Deploy\n\n"
+            "Inline ```code``` spans are not fences.\n\n"
+            "```yaml {linenos=table}\n"
+            "apiVersion: apps/v1\n"
+            "kind: Deployment\n"
+            "spec:\n"
+            "  replicas: 3\n"
+            "```\n\n"
+            "Trailing filler text repeated to force compression beyond the tight budget limit.\n"
+        )
+        records = build_milvus_records(
+            {
+                "path": "content/en/docs/components/katib/fence-info.md",
+                "file_name": "fence-info.md",
+                "content": md,
+            },
+            repo_name="website",
+            base_url="https://www.kubeflow.org/docs",
+        )
+        assert len(records) == 3
+        assert compressor.CODE_BLOCK_RE.search("Inline ```code``` spans are not fences.") is None
+
+        code_record = next(r for r in records if r["chunk_type"] == "code")
+        combined_hit = {
+            "entity": {
+                "content_text": (
+                    "Document: Kubeflow Documentation > Fence Info Guide\n"
+                    "Section: Deploy\n"
+                    "<!--kubeflow:context:end-->\n"
+                    "Inline ```code``` spans are not fences.\n\n"
+                    f"{extract_clean_content(code_record['content_text'])}\n\n"
+                    "Trailing unrelated filler paragraph that should be dropped under tight budget."
+                )
+            }
+        }
+        compressed = compressor.compress_hits("Deployment replicas yaml", [combined_hit], max_chars=140)
+        assert len(compressed) == 1
+        assert (
+            "```yaml {linenos=table}\napiVersion: apps/v1\nkind: Deployment\nspec:\n  replicas: 3\n```"
+            in compressed[0]["entity"]["content_text"]
+        )
+        assert "Trailing unrelated filler" not in compressed[0]["entity"]["content_text"]

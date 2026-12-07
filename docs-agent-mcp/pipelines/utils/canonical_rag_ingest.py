@@ -1001,13 +1001,15 @@ def build_milvus_records(
     doc_status = infer_doc_status(file_path)
     records: list[dict[str, Any]] = []
 
-    doc_breadcrumb = build_document_breadcrumb(file_path, parsed.title)
+    doc_breadcrumb = build_document_breadcrumb(file_path, title)
 
     for chunk_idx, chunk in enumerate(chunks):
         clean_text = chunk["content_text"].strip()
         raw_section = (chunk.get("section_path") or chunk.get("heading") or "").strip()
         prefix = f"{title}{SECTION_PATH_SEP}"
-        if raw_section.startswith(prefix):
+        if raw_section == title:
+            section_heading = ""
+        elif raw_section.startswith(prefix):
             section_heading = raw_section[len(prefix) :].strip()
         else:
             section_heading = raw_section
