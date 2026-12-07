@@ -106,7 +106,16 @@ def run_mcp_search(row: dict[str, Any], namespace: str, deployment: str, top_k: 
     # Gate 1 evaluates the focused query the agent should send to the tool, not
     # necessarily the conversational wording the user sent to the agent.
     retrieval_query = row.get("retrieval_query", row["query"])
-    snippet = f"import server; print(server.{tool}({retrieval_query!r}, top_k={top_k}))"
+    snippet = (
+        f"import json, server; "
+        f"result = server.{tool}({retrieval_query!r}, top_k={top_k}); "
+        "print(json.dumps({"
+        "'markdown_summary': '\\n'.join("
+        "block.text for block in result.content if hasattr(block, 'text')"
+        "), "
+        "**(result.structured_content or {})"
+        "}))"
+    )
     command = [
         "kubectl",
         "exec",
