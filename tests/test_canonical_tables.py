@@ -1,0 +1,114 @@
+"""Tests for GFM tables whose cells contain fenced code blocks (#333)."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1] / "docs-agent-mcp"
+for path in (ROOT / "pipelines", ROOT / "pipelines" / "utils"):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+import canonical_rag_ingest  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+# Same shape as the v1 -> v2 migration guide: an HTML table whose cells hold
+# multi-line fenced code. process_html_table turns it into a GFM table where one
+# row spans many lines ("| ```python", the code, "``` | ```python", ..., "``` |").
+HTML_CODE_TABLE = """<table>
+<tr>
+<th>Previous usage</th>
+<th>New usage</th>
+</tr>
+<tr>
+<td>
+
+```python
+from kfp import dsl
+
+@dsl.pipeline(name="old")
+def pipeline():
+    op = dsl.ContainerOp(name="a")
+```
+
+</td>
+<td>
+
+```python
+from kfp import dsl
+
+@dsl.pipeline
+def pipeline():
+    task = comp()
+```
+
+</td>
+</tr>
+</table>"""
+
+
+def blocks(text):
+    """Parse text and return (block_type, content) pairs in document order."""
+    doc = canonical_rag_ingest.parse_canonical_document(text)
+    return [(b.block_type, b.content) for s in doc.sections for b in s.blocks]
+
+
+def test_row_with_fenced_code_cells_stays_in_one_table_block():
+    parsed = blocks(f"Intro.\n\n{HTML_CODE_TABLE}\n\nAfter the table.\n")
+
+    assert [block_type for block_type, _ in parsed] == ["prose", "table", "prose"]
+    table = parsed[1][1]
+    assert table.startswith("| Previous usage | New usage |")
+    assert table.endswith("``` |")
+    # Indentation and blank lines inside the code survive.
+    assert '    op = dsl.ContainerOp(name="a")' in table
+    assert "    task = comp()" in table
+    assert "from kfp import dsl\n\n@dsl.pipeline" in table
+    assert "ContainerOp" not in parsed[2][1]
+
+
+def test_table_with_code_cells_is_not_split_into_empty_chunks():
+    content = f"## Compare\n\n{HTML_CODE_TABLE}\n\nSome prose after the table.\n"
+    result = canonical_rag_ingest.parse_and_chunk_file(
+        {"content": content, "path": "content/en/docs/migration.md"},
+        repo_name="kubeflow/website",
+        base_url="https://www.kubeflow.org/docs/",
+    )
+
+    tables = [c for c in result["chunks"] if c["chunk_type"] == "table"]
+    texts = [c["content_text"] for c in result["chunks"] if c["chunk_type"] == "text"]
+    assert len(tables) == 1
+    assert "    task = comp()" in tables[0]["content_text"]
+    assert not any("ContainerOp" in text or "task = comp()" in text for text in texts)
+
+
+def test_rows_with_code_cells_are_kept_whole_when_a_table_is_split():
+    rows = []
+    for n in range(6):
+        rows.append(f"| ```python\nx_{n} = 1\n``` | ```python\ny_{n} = {'z' * 200!r}\n``` |")
+    table = "| Old | New |\n| --- | --- |\n" + "\n".join(rows)
+
+    pieces = canonical_rag_ingest._split_table_by_tokens(table, target_tokens=120)
+
+    assert len(pieces) > 1
+    for piece in pieces:
+        assert piece.startswith("| Old | New |\n| --- | --- |\n")
+        # Every fence opened in a piece is closed in the same piece.
+        assert piece.count("```") % 2 == 0
+
+
+def test_plain_tables_are_unchanged():
+    table = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |"
+
+    assert blocks(f"{table}\n\nText.\n") == [("table", table), ("prose", "Text.")]
+
+
+def test_unclosed_fence_in_a_cell_does_not_swallow_the_document():
+    text = "| a | b |\n| --- | --- |\n| ```python | 2 |\n\n## Next\n\nMore text.\n"
+    doc = canonical_rag_ingest.parse_canonical_document(text)
+
+    assert [s.heading for s in doc.sections] == ["", "Next"]
+    assert doc.sections[0].blocks[0].content == "| a | b |\n| --- | --- |\n| ```python | 2 |"
+    assert [b.content for b in doc.sections[1].blocks] == ["More text."]
