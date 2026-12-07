@@ -149,3 +149,12 @@ def test_delimiter_shaped_lines_inside_a_closed_cell_stay_in_the_row():
     parsed = blocks(text)
 
     assert parsed == [("table", f"| Example |\n| --- |\n{row}"), ("prose", "After.")]
+
+
+@pytest.mark.parametrize("inner_opener", ["| ~~~python", "| ```python"])
+def test_row_shaped_fence_lines_inside_a_longer_closed_cell_stay_in_the_row(inner_opener):
+    outer = "~" * 4
+    row = f"| {outer}text\nExample table:\n{inner_opener}\nprint(1)\n{outer} |"
+    text = f"| Example |\n| --- |\n{row}\n\nAfter.\n"
+
+    assert blocks(text) == [("table", f"| Example |\n| --- |\n{row}"), ("prose", "After.")]

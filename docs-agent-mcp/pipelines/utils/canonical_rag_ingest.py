@@ -280,10 +280,12 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     A row whose last cell opens a fenced code block continues, with blank lines
     and indentation kept, until a matching closer followed by ``|``. If no valid
     closer is found, the row is kept to its first line so a stray fence marker
-    cannot swallow the rest of the document. The search also stops at the next
-    table row that opens its own fenced cell, so an unclosed cell cannot borrow a
-    later table's closer; other lines (including delimiter-shaped code such as
-    ``---|---``) stay part of the cell.
+    cannot swallow the rest of the document. The search also stops at a later
+    table row that opens a fenced cell with the same fence character and at least
+    as many characters, because only such a row could supply a competing closer;
+    an unclosed cell therefore cannot borrow a later table's closer. Shorter or
+    other-character fences, delimiter-shaped lines such as ``---|---`` and other
+    row-shaped text stay part of the cell, as CommonMark nesting allows.
     """
     first = lines[idx].rstrip()
     marker = _cell_fence_opener(first)
@@ -293,8 +295,10 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     end = idx + 1
     while end < len(lines):
         line = lines[end].rstrip()
-        if GFM_TABLE_ROW_RE.match(line) and _cell_fence_opener(line) is not None:
-            break
+        if GFM_TABLE_ROW_RE.match(line):
+            inner = _cell_fence_opener(line)
+            if inner is not None and inner[0] == marker[0] and len(inner) >= len(marker):
+                break
         row_lines.append(line)
         end += 1
         rest = _cell_fence_close_rest(line, marker)
