@@ -90,3 +90,17 @@ kubectl apply -k "github.com/kubeflow/pipelines?ref=$PIPELINE_VERSION"
     assert len(code) == 1
     assert "export PIPELINE_VERSION={{% pipelines/latest-version %}}" in code[0]
     assert all("{{" not in text for text in prose)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "code",
+    [
+        "~~~shell\n{{< x >}}\necho '&amp;'\n~~~",
+        "~~~shell\nkubectl get pod <name> -o '&amp;'\n~~~",
+    ],
+)
+def test_tilde_fence_is_not_parsed_as_html(code):
+    doc = f"---\ntitle: T\n---\nSee <b>this</b>:\n\n{code}\n"
+    blocks = [block for section in parse_canonical_document(doc).sections for block in section.blocks]
+    assert [block.content for block in blocks if block.block_type == "code_fence"] == [code]

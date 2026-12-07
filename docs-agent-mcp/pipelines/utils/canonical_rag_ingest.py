@@ -235,14 +235,15 @@ def _stash_for_html(text: str) -> str:
     """Protect code and tables before HTML parsing (see hugo_ingest ordering)."""
     stashes: dict[str, str] = {}
 
-    def stash(prefix: str, match: re.Match[str]) -> str:
+    def stash(prefix: str, value: str) -> str:
         key = f"%%{prefix}{len(stashes)}%%"
-        stashes[key] = match.group(0)
+        stashes[key] = value
         return key
 
-    text = re.sub(r"```.*?```", lambda m: stash("FENCE", m), text, flags=re.DOTALL)
-    text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m), text)
-    text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m), text)
+    # Same fence boundaries as the parser, so ~~~ and indented fences are kept too.
+    text = "\n".join(stash("FENCE", segment) if is_code else segment for is_code, segment in _split_code_fences(text))
+    text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m.group(0)), text)
+    text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m.group(0)), text)
 
     if "<table" in text:
         text = process_html_table(text)
