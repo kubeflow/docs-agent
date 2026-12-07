@@ -22,6 +22,9 @@ from intent_router import pick_search_plan
         "Kubeflow Pipelines current version",
         "supported Kubernetes versions for Kubeflow",
         "Which release is current?",
+        # a dotted version counts as one word, in either order
+        "Is ParallelFor supported in KFP 2.0 release?",
+        "Is release 1.10.2 of Kubeflow supported?",
     ],
 )
 def test_release_questions_search_release_notes(query):

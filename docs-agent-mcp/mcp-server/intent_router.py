@@ -34,11 +34,12 @@ ERROR_WORDS = re.compile(
 )
 # "current" and "supported" also show up in everyday how-to questions ("the current run ID",
 # "is ParallelFor supported in v2?"). On their own they only ask about the latest release
-# when they sit within a few words of "version" or "release".
+# when they sit within a few words of "version" or "release". A dotted version such as 2.0
+# or 1.10.2 counts as one word.
 AMBIGUOUS_LATEST_WORDS = {"current", "supported"}
 CURRENT_OR_SUPPORTED_NEAR_RELEASE = re.compile(
-    r"\b(?:current|supported)\W+(?:\w+\W+){0,3}?(?:versions?|releases?)\b"
-    r"|\b(?:versions?|releases?)\W+(?:\w+\W+){0,3}?(?:current|supported)\b",
+    r"\b(?:current|supported)\W+(?:\w+(?:\.\w+)*\W+){0,3}?(?:versions?|releases?)\b"
+    r"|\b(?:versions?|releases?)\W+(?:\w+(?:\.\w+)*\W+){0,3}?(?:current|supported)\b",
     re.I,
 )
 
