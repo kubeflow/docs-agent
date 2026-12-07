@@ -112,3 +112,21 @@ def test_unclosed_fence_in_a_cell_does_not_swallow_the_document():
     assert [s.heading for s in doc.sections] == ["", "Next"]
     assert doc.sections[0].blocks[0].content == "| a | b |\n| --- | --- |\n| ```python | 2 |"
     assert [b.content for b in doc.sections[1].blocks] == ["More text."]
+
+
+def test_literal_fence_inside_cell_text_does_not_open_a_code_cell():
+    text = "| a | b |\n| --- | --- |\n| type ``` to start a block | x |\n\n## Next\n\n```bash\nls\n```\n"
+    doc = canonical_rag_ingest.parse_canonical_document(text)
+
+    assert [s.heading for s in doc.sections] == ["", "Next"]
+    assert doc.sections[0].blocks[0].content.endswith("| type ``` to start a block | x |")
+    assert [(b.block_type, b.content) for b in doc.sections[1].blocks] == [("code_fence", "```bash\nls\n```")]
+
+
+def test_unrelated_fence_later_in_the_document_does_not_close_a_cell():
+    text = "| a |\n| --- |\n| ```python\nx = 1\n\n## Next\n\n```\nplain\n```\n"
+    doc = canonical_rag_ingest.parse_canonical_document(text)
+
+    assert [s.heading for s in doc.sections] == ["", "Next"]
+    assert doc.sections[0].blocks[0].content == "| a |\n| --- |\n| ```python"
+    assert [b.block_type for b in doc.sections[1].blocks] == ["code_fence"]
