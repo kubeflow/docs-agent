@@ -130,3 +130,13 @@ def test_unrelated_fence_later_in_the_document_does_not_close_a_cell():
     assert [s.heading for s in doc.sections] == ["", "Next"]
     assert doc.sections[0].blocks[0].content == "| a |\n| --- |\n| ```python"
     assert [b.block_type for b in doc.sections[1].blocks] == ["code_fence"]
+
+
+def test_unclosed_cell_does_not_borrow_a_later_tables_closer():
+    text = "| a |\n| --- |\n| ~~~python\nx = 1\n\n## Next\n\n| b |\n| --- |\n| ~~~python\ny = 2\n~~~ |\n"
+    doc = canonical_rag_ingest.parse_canonical_document(text)
+
+    assert [s.heading for s in doc.sections] == ["", "Next"]
+    assert doc.sections[0].blocks[0].content == "| a |\n| --- |\n| ~~~python"
+    next_blocks = [(b.block_type, b.content) for b in doc.sections[1].blocks]
+    assert next_blocks == [("table", "| b |\n| --- |\n| ~~~python\ny = 2\n~~~ |")]

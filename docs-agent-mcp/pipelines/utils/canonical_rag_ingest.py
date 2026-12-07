@@ -41,6 +41,9 @@ GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
 # with a fence marker and the line ends after its info string; it closes only on
 # a line that starts with a matching marker followed by a cell separator.
 CELL_FENCE_OPEN_RE = re.compile(r"\|[ \t]*(`{3,}|~{3,})[^`~|]*$")
+# A GFM delimiter row ("| --- | :---: |") starts a new table, so an unclosed
+# cell must not search past it for a closer.
+GFM_DELIMITER_ROW_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-*:?\s*$")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",
     re.DOTALL | re.IGNORECASE,
@@ -280,7 +283,8 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     A row whose last cell opens a fenced code block continues, with blank lines
     and indentation kept, until a matching closer followed by ``|``. If no valid
     closer is found, the row is kept to its first line so a stray fence marker
-    cannot swallow the rest of the document.
+    cannot swallow the rest of the document. The search also stops at the next
+    table's delimiter row, so an unclosed cell cannot borrow a later table's closer.
     """
     first = lines[idx].rstrip()
     marker = _cell_fence_opener(first)
@@ -290,6 +294,8 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     end = idx + 1
     while end < len(lines):
         line = lines[end].rstrip()
+        if GFM_DELIMITER_ROW_RE.match(line):
+            break
         row_lines.append(line)
         end += 1
         rest = _cell_fence_close_rest(line, marker)
