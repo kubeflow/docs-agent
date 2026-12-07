@@ -94,5 +94,23 @@ def test_lead_in_detection_ignores_markdown_wrapping():
     assert leadin.is_lead_in("Run the following command:")
     assert leadin.is_lead_in("**Example Configuration:**")
     assert leadin.is_lead_in("Install the stable release: `v0.19.0`")
+    assert leadin.is_lead_in("**Install the release: `v0.19.0`**")
     assert not leadin.is_lead_in("This is a normal sentence.")
     assert not leadin.is_lead_in("Use the `kfp` package.")
+
+
+def test_server_keeps_hits_and_reports_attach_failure(monkeypatch):
+    from unittest.mock import MagicMock
+
+    sys.modules.setdefault("pymilvus", MagicMock())
+    import milvus_search
+    import server
+
+    def boom(collection, keys):
+        raise RuntimeError("milvus down")
+
+    monkeypatch.setattr(milvus_search, "fetch_chunks", boom)
+    hits = [hit("a.md", 0, "Run:")]
+    out, error = server._attach_lead_in_code(hits)
+    assert out == hits
+    assert error == "failed: RuntimeError"

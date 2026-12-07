@@ -27,7 +27,8 @@ def is_lead_in(text: str) -> bool:
     """
     if not text:
         return False
-    end = TRAILING_INLINE_CODE.sub("", text.rstrip()).rstrip()
+    end = text.rstrip().rstrip("*_ ")  # **...** around the whole line
+    end = TRAILING_INLINE_CODE.sub("", end).rstrip()  # a final `inline code` span
     return end.rstrip("*_ ").endswith(":")
 
 

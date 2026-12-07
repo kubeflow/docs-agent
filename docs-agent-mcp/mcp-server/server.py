@@ -61,17 +61,20 @@ def _search_args(query: str, top_k: int) -> tuple[str, int]:
     return query, min(MAX_TOP_K, max(1, top_k))
 
 
-def _attach_lead_in_code(hits: list[dict]) -> list[dict]:
-    """Append the code a "run the following:" hit introduces. Never fails the search."""
+def _attach_lead_in_code(hits: list[dict]) -> tuple[list[dict], str | None]:
+    """Append the code a "run the following:" hit introduces.
+
+    Best effort, like the reranker: if the lookup fails the search still returns its
+    hits, and the failure is reported in the retrieval metadata instead of dropped.
+    """
     import leadin
 
     try:
-        return leadin.attach_lead_in_code(
-            hits, lambda keys: milvus_search.fetch_chunks(milvus_search.COLLECTION_NAME, keys)
-        )
+        fetch = lambda keys: milvus_search.fetch_chunks(milvus_search.COLLECTION_NAME, keys)  # noqa: E731
+        return leadin.attach_lead_in_code(hits, fetch), None
     except Exception as exc:
-        print(f"Lead-in code attach skipped: {exc}")
-        return hits
+        print(f"Lead-in code attach failed: {exc}")
+        return hits, f"failed: {type(exc).__name__}"
 
 
 @mcp.tool()
@@ -101,7 +104,9 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
         return text_tool_result("No results found for your query.")
 
     if ATTACH_LEADIN_CODE:
-        hits = _attach_lead_in_code(hits)
+        hits, attach_error = _attach_lead_in_code(hits)
+        if attach_error:
+            retrieval_meta = {**retrieval_meta, "leadin_code_attach": attach_error}
 
     import compressor
 
