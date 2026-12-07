@@ -224,9 +224,14 @@ def _stash_fenced_blocks(text: str, stash: Callable[[str, str], str]) -> str:
 def _stash_for_html(text: str) -> str:
     """Protect code and tables before HTML parsing (see hugo_ingest ordering)."""
     stashes: dict[str, str] = {}
+    # Keys must not occur in the input, or restoring could replace literal text
+    # that looks like a key (e.g. `%%FENCE0%%` written in the docs).
+    marker = "%%"
+    while marker in text:
+        marker += "%"
 
     def stash(prefix: str, value: str) -> str:
-        key = f"%%{prefix}{len(stashes)}%%"
+        key = f"{marker}{prefix}{len(stashes)}{marker}"
         stashes[key] = value
         return key
 

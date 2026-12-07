@@ -102,3 +102,15 @@ def test_unclosed_fence_is_protected_to_the_end():
     out = stash_for_html(text)
     assert "if a<b and c>d" in out
     assert "<p>" not in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`%%FENCE0%%`\n\n~~~sh\necho ok\n",
+        "`%%FENCE0%%`\n\n```sh\necho ok\n```\n",
+        "see %%CODE0%% and `x`\n",
+    ],
+)
+def test_text_that_looks_like_a_placeholder_is_kept(text):
+    assert stash_for_html(text) == text
