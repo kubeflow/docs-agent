@@ -140,3 +140,12 @@ def test_unclosed_cell_does_not_borrow_a_later_tables_closer():
     assert doc.sections[0].blocks[0].content == "| a |\n| --- |\n| ~~~python"
     next_blocks = [(b.block_type, b.content) for b in doc.sections[1].blocks]
     assert next_blocks == [("table", "| b |\n| --- |\n| ~~~python\ny = 2\n~~~ |")]
+
+
+def test_delimiter_shaped_lines_inside_a_closed_cell_stay_in_the_row():
+    fence = "~" * 3
+    row = f"| {fence}text\na | b\n---|---\n| --- |\n1 | 2\n{fence} |"
+    text = f"| Example |\n| --- |\n{row}\n\nAfter.\n"
+    parsed = blocks(text)
+
+    assert parsed == [("table", f"| Example |\n| --- |\n{row}"), ("prose", "After.")]
