@@ -215,24 +215,7 @@ def fetch_issue_comments(
     request_fn,
     per_page: int = 100,
 ) -> list[dict[str, Any]]:
-    """Fetch all comments for one issue, keeping each comment's URL.
-
-    Args:
-        owner: GitHub repo owner, e.g. "kubeflow".
-        repo: GitHub repo name, e.g. "docs-agent".
-        issue_number: Issue number to fetch comments for.
-        request_fn: Callable ``request_fn(url, params) -> list | None``.
-            In the pipeline, pass the nested ``api_request`` as
-            ``request_fn``. Tests pass a mock. Returning ``None``
-            means the API call failed (after retries / non-200).
-        per_page: Comments per API page (GitHub max 100).
-
-    Returns:
-        List of comment dicts with ``author``, ``created_at`` (date
-        only), ``body`` and ``url`` (the comment's ``html_url``).
-        On a failed page it prints a WARNING and returns the
-        comments fetched so far, instead of silently returning [].
-    """
+    """Fetch all comments for one issue, keeping each comment's URL."""
     comments: list[dict[str, Any]] = []
     page = 1
     url = f"https://api.github.com/repos/{owner}/{repo}/issues/{issue_number}/comments"

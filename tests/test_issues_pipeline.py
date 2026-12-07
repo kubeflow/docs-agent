@@ -446,8 +446,6 @@ class TestFetchIssueComments:
         assert "https://github.com/kubeflow/docs-agent/issues/9#issuecomment-1001" in md
 
     def test_malformed_comment_non_dict_user(self):
-        # CodeRabbit on PR #310: a truthy non-dict user (e.g. "invalid")
-        # used to crash on user.get() and lose all collected comments.
         def request_fn(url, params):
             return [
                 {
