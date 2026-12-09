@@ -92,10 +92,17 @@ STOP_WORDS = {
     "they",
 }
 
-# Regex to detect fenced code blocks (CommonMark info strings, closing fence >= opener length)
+# Regex to detect fenced code blocks (CommonMark info strings, closing fence >= opener length;
+# unclosed fences run to EOF).
 CODE_BLOCK_RE = re.compile(
-    r"(^[ \t]*(?:(?P<bt>`{3,})[^`\n]*(?:\n[\s\S]*?)?\n[ \t]*(?P=bt)`*[ \t]*$"
-    r"|(?P<tilde>~{3,})[^\n]*(?:\n[\s\S]*?)?\n[ \t]*(?P=tilde)~*[ \t]*$))",
+    r"(^[ \t]*(?:"
+    r"(?P<bt>`{3,})(?!`)(?![ \t]*\|)[^`\n]*(?:"
+    r"\n(?:[^\n]*\n)*?[ \t]*(?P=bt)`*[ \t]*$"
+    r"|(?:\n(?![ \t]*(?P=bt)`*[ \t]*$)[^\n]*)*\Z)"
+    r"|(?P<tilde>~{3,})(?!~)(?![ \t]*\|)[^\n]*(?:"
+    r"\n(?:[^\n]*\n)*?[ \t]*(?P=tilde)~*[ \t]*$"
+    r"|(?:\n(?![ \t]*(?P=tilde)~*[ \t]*$)[^\n]*)*\Z)"
+    r"))",
     re.MULTILINE,
 )
 

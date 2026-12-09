@@ -537,6 +537,84 @@ def _split_text_to_max_chars(
     return pieces or [text[:max_chars]]
 
 
+def _split_table_row_cells(row: str) -> list[str]:
+    """Split a GFM table row into stripped cell strings, respecting \\| and code spans."""
+    text = row.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|"):
+        bs_count = 0
+        pos = len(text) - 2
+        while pos >= 0 and text[pos] == "\\":
+            bs_count += 1
+            pos -= 1
+        if bs_count % 2 == 0:
+            text = text[:-1]
+
+    cells: list[str] = []
+    buf: list[str] = []
+    code_fence_len = 0
+    idx = 0
+    n = len(text)
+    while idx < n:
+        ch = text[idx]
+        if ch == "\\" and code_fence_len == 0 and idx + 1 < n:
+            buf.append(text[idx : idx + 2])
+            idx += 2
+            continue
+        if ch == "`":
+            run_end = idx
+            while run_end < n and text[run_end] == "`":
+                run_end += 1
+            run_len = run_end - idx
+            if code_fence_len == 0:
+                if re.search(rf"(?<!`){'`' * run_len}(?!`)", text[run_end:]):
+                    code_fence_len = run_len
+            elif run_len == code_fence_len:
+                code_fence_len = 0
+            buf.append(text[idx:run_end])
+            idx = run_end
+            continue
+        if ch == "|" and code_fence_len == 0:
+            cells.append("".join(buf).strip())
+            buf.clear()
+        else:
+            buf.append(ch)
+        idx += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
+def _split_table_row_to_max_chars(row: str, max_chars: int) -> list[str]:
+    """Split an oversized GFM table row while preserving identifying cells and row pipes."""
+    if len(row) <= max_chars:
+        return [row]
+
+    cells = _split_table_row_cells(row)
+    if not cells:
+        return _split_text_to_max_chars(row, max_chars)
+
+    # Split the longest cell (preferring later columns on ties) so earlier identifying
+    # columns (e.g. parameter/field names) stay intact in every continuation.
+    target_idx = max(range(len(cells)), key=lambda i: (len(cells[i]), i))
+    before = cells[:target_idx]
+    after = cells[target_idx + 1 :]
+    row_prefix = "| " + (" | ".join(before) + " | " if before else "")
+    row_suffix = (" | " + " | ".join(after) if after else "") + " |"
+
+    cell_budget = max_chars - len(row_prefix) - len(row_suffix)
+    if cell_budget >= 1:
+        return [
+            f"{row_prefix}{sub_cell}{row_suffix}"
+            for sub_cell in _split_text_to_max_chars(cells[target_idx], cell_budget)
+        ]
+
+    if max_chars <= 4:
+        return _split_text_to_max_chars(row, max_chars)
+    stripped_row = row.strip().strip("|").strip()
+    return [f"| {sub_row} |" for sub_row in _split_text_to_max_chars(stripped_row, max_chars - 4)]
+
+
 def _split_table_to_max_chars(table_piece: str, max_chars: int) -> list[str]:
     """Split an oversized table piece while repeating its header and separator."""
     if len(table_piece) <= max_chars:
@@ -562,7 +640,7 @@ def _split_table_to_max_chars(table_piece: str, max_chars: int) -> list[str]:
     for row in body_rows:
         if len(row) > body_budget:
             flush()
-            for sub_row in _split_text_to_max_chars(row, body_budget):
+            for sub_row in _split_table_row_to_max_chars(row, body_budget):
                 chunks.append(f"{prefix}{sub_row}")
             continue
 
@@ -575,6 +653,38 @@ def _split_table_to_max_chars(table_piece: str, max_chars: int) -> list[str]:
 
     flush()
     return chunks or _split_text_to_max_chars(table_piece, max_chars)
+
+
+def _max_char_run(text: str, ch: str) -> int:
+    """Return the length of the longest contiguous run of `ch` anywhere in `text`."""
+    return max((len(m.group(0)) for m in re.finditer(rf"{re.escape(ch)}+", text)), default=0)
+
+
+def _select_fence_wrapper(
+    inner: str,
+    fence_char: str,
+    fence_len: int,
+    lang: str,
+    max_chars: int,
+) -> tuple[str, str, int] | None:
+    """Choose a wrapper fence longer than any marker run in `inner` and reserve its overhead."""
+    candidates: list[tuple[str, int]] = [(fence_char, fence_len)]
+    alt_char = "~" if fence_char == "`" else "`"
+    if not (alt_char == "`" and "`" in lang):
+        candidates.append((alt_char, 3))
+
+    for ch, min_len in candidates:
+        # Scanning all runs in `inner` (not only standalone lines) guarantees a mid-line
+        # run moved to line start by `_split_text_to_max_chars` cannot close the wrapper.
+        safe_len = max(min_len, _max_char_run(inner, ch) + 1)
+        safe_fence = ch * safe_len
+        open_fence = f"{safe_fence}{lang}"
+        close_fence = safe_fence
+        wrapper_overhead = len(open_fence) + len(close_fence) + 2
+        inner_max = max_chars - wrapper_overhead
+        if inner_max >= 1:
+            return open_fence, close_fence, inner_max
+    return None
 
 
 def _split_code_fence(content: str, max_chars: int, language: str = "") -> list[str]:
@@ -596,24 +706,15 @@ def _split_code_fence(content: str, max_chars: int, language: str = "") -> list[
     if inner_lines and re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", inner_lines[-1].strip()):
         inner_lines = inner_lines[:-1]
 
-    # Pick a wrapper with the opener's character that is strictly longer than any
-    # standalone closing-fence-like line inside `inner` so inner lines cannot close it.
-    max_inner_run = 0
-    closing_like_re = re.compile(rf"^{re.escape(fence_char)}{{3,}}\s*$")
-    for line in inner_lines:
-        stripped = line.strip()
-        if closing_like_re.match(stripped):
-            max_inner_run = max(max_inner_run, len(stripped))
-    safe_fence = fence_char * max(fence_len, max_inner_run + 1)
-    open_fence = f"{safe_fence}{lang}"
-    close_fence = safe_fence
-
     inner = "\n".join(inner_lines)
-    wrapper_overhead = len(open_fence) + len(close_fence) + 2
-    inner_max = max_chars - wrapper_overhead
-    if inner_max < 1 or not inner.strip():
+    if not inner.strip():
         return _split_text_to_max_chars(content, max_chars, preserve_indentation=True)
 
+    wrapper = _select_fence_wrapper(inner, fence_char, fence_len, lang, max_chars)
+    if wrapper is None:
+        return _split_text_to_max_chars(content, max_chars, preserve_indentation=True)
+
+    open_fence, close_fence, inner_max = wrapper
     pieces = _split_text_to_max_chars(inner, inner_max, preserve_indentation=True)
     return [f"{open_fence}\n{piece}\n{close_fence}" for piece in pieces]
 

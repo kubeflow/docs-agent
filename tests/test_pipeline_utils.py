@@ -657,10 +657,32 @@ class TestContextualRetrievalChunks:
         chunks = _chunk_block(block, section, target_tokens=350, overlap_tokens=50)
 
         assert len(chunks) > 1
+        desc_parts = []
         for chunk_type, body, _ in chunks:
             assert chunk_type == "table_row"
             assert len(body) <= MAX_CHUNK_BODY_CHARS
             assert body.startswith(f"{header}\n{separator}\n")
+            row_line = body.splitlines()[-1]
+            assert row_line.startswith("| maxTrials | ")
+            assert row_line.endswith(" |")
+            desc_parts.append(row_line[len("| maxTrials | ") : -len(" |")])
+        assert " ".join(desc_parts) == long_desc
+
+        # Also verify multi-column rows preserve all identifying cells in continuations.
+        tri_header = "| Field | Type | Description |"
+        tri_sep = "| --- | --- | --- |"
+        tri_table = f"{tri_header}\n{tri_sep}\n| maxTrials | integer | {long_desc} |"
+        tri_chunks = _chunk_block(
+            CanonicalBlock(block_type="table", content=tri_table),
+            section,
+            target_tokens=350,
+            overlap_tokens=50,
+        )
+        assert len(tri_chunks) > 1
+        assert all(
+            body.startswith(f"{tri_header}\n{tri_sep}\n| maxTrials | integer | ") and body.endswith(" |")
+            for _, body, _ in tri_chunks
+        )
 
         # Also verify multi-row grouping when target_tokens permits multiple rows > max_body_chars.
         row = "| flag | " + ("x" * 600) + " |"
@@ -834,3 +856,31 @@ class TestContextualRetrievalChunks:
             in compressed[0]["entity"]["content_text"]
         )
         assert "Trailing unrelated filler" not in compressed[0]["entity"]["content_text"]
+
+    def test_split_code_fence_accounts_for_split_created_fence_lines(self):
+        mcp_dir = Path(__file__).parent.parent / "docs-agent-mcp" / "mcp-server"
+        if str(mcp_dir) not in sys.path:
+            sys.path.insert(0, str(mcp_dir))
+        import compressor
+        from canonical_rag_ingest import MAX_CHUNK_BODY_CHARS, _split_code_fence
+
+        # 1688 'A' chars followed by three backticks, newline, and 'more': a 3-backtick
+        # wrapper would let the split continuation start with a standalone ``` line.
+        inner = ("A" * 1688) + "```\nmore"
+        fence = f"```yaml\n{inner}\n```"
+        pieces = _split_code_fence(fence, MAX_CHUNK_BODY_CHARS)
+        assert len(pieces) == 2
+        for piece in pieces:
+            assert len(piece) <= MAX_CHUNK_BODY_CHARS
+            assert piece.startswith("````yaml\n")
+            assert piece.endswith("\n````")
+            assert compressor.CODE_BLOCK_RE.fullmatch(piece) is not None
+            assert compressor._split_into_blocks(piece) == [piece]
+
+        # Also test exact boundary where a space causes the continuation to start directly at ```.
+        spaced_inner = ("A" * 1685) + " ```\nmore"
+        spaced_pieces = _split_code_fence(f"```yaml\n{spaced_inner}\n```", MAX_CHUNK_BODY_CHARS)
+        assert len(spaced_pieces) == 2
+        assert spaced_pieces[1] == "````yaml\n```\nmore\n````"
+        assert compressor._split_into_blocks(spaced_pieces[1]) == [spaced_pieces[1]]
+        assert all(len(p) <= MAX_CHUNK_BODY_CHARS for p in spaced_pieces)
