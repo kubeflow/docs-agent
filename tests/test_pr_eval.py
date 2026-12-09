@@ -9,13 +9,16 @@ sys.path.insert(0, str(EVAL_DIR))
 import pr_eval  # noqa: E402
 
 
-def row(cid, routing=True, grounded="yes", error=None, tools=("search_kubeflow_docs",), reason="", fidelity=None):
+def row(
+    cid, routing=True, grounded="yes", error=None, tools=("search_kubeflow_docs",), reason="", fidelity=None, hit=None
+):
     return {
         "case": {"id": cid},
         "routing": routing,
         "fidelity": fidelity,
         "judge": {"grounded": grounded, "answers": "yes", "reason": reason} if grounded else None,
         "out": {"error": error, "calls": [{"name": t, "args": {}} for t in tools]},
+        "retrieval": None if hit is None else {"hit": hit, "recall": float(hit), "precision": None, "mrr": 0.0},
     }
 
 
@@ -163,3 +166,40 @@ def test_report_lists_only_changed_cases_with_both_traces(monkeypatch):
     # Unchanged cases are not listed.
     assert "`b`" not in text and "b-pr" not in text
     assert "weak evidence" in text
+
+
+def test_losing_the_gold_page_counts_as_worse_even_when_grounded():
+    diff = pr_eval.compare([row("a", hit=True), row("b")], [row("a", hit=False), row("b", hit=None)])
+    assert diff["worse"] == ["a"] and diff["better"] == []
+    assert "gold page not retrieved" in pr_eval.describe(diff["pr"]["a"])
+    assert "gold page" not in pr_eval.describe(diff["pr"]["b"])
+
+
+def test_report_lists_the_not_gated_metrics_with_their_case_counts():
+    quality = {"retrieval_cases": 20, "reference_cases": 19, "faithfulness_cases": 40}
+    base = {
+        "summary": summary(**quality, retrieval_hit=0.8, retrieval_recall=0.5, faithfulness=0.9, rouge_l=0.3),
+        "rows": [row("a")],
+        "recorded": {},
+    }
+    cand = {
+        "summary": summary(**quality, retrieval_hit=0.85, retrieval_recall=0.75, faithfulness=0.9, rouge_l=0.31),
+        "rows": [row("a")],
+        "recorded": {},
+    }
+    text = pr_eval.render("7", "abcdef12", "1234567", base, cand, "")
+    assert "**Not gated**: gold pages on 20 cases, reference answers on 19, claims judged on 40 answers." in text
+    assert "| Retrieval recall | 0.50 | 0.75 | +0.25 |" in text
+    assert "| Faithfulness (claims supported) | 0.90 | 0.90 | 0 |" in text
+    assert "| ROUGE-L vs reference | 0.30 | 0.31 | +0.01 |" in text
+    # Metrics neither run produced are left out rather than shown as dashes.
+    assert "| BLEU vs reference" not in text and "| Retrieval MRR" not in text
+    # The gated table is unchanged.
+    assert "| Tool routing | 1.00 | 1.00 | 0 |" in text
+
+
+def test_report_has_no_not_gated_block_without_those_metrics():
+    text = pr_eval.render(
+        "7", "abcdef12", "1234567", {"summary": summary(), "rows": []}, {"summary": summary(), "rows": []}, ""
+    )
+    assert "Not gated" not in text
