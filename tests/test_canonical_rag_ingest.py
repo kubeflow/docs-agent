@@ -538,10 +538,11 @@ class TestCanonicalMetadata:
         assert result == expected
 
     def test_does_not_extract_release_date_for_non_release(self):
+        date_key = ingest.FRONTMATTER_RELEASE_DATE_KEYS[0]
         result = ingest.extract_release_date(
             doc_type="documentation",
             source_text="Release date: 2024-03-15",
-            frontmatter={},
+            frontmatter={date_key: "2024-03-15"},
         )
         assert result is None
 
