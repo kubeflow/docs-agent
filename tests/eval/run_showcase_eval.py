@@ -106,7 +106,16 @@ def run_mcp_search(row: dict[str, Any], namespace: str, deployment: str, top_k: 
     # Gate 1 evaluates the focused query the agent should send to the tool, not
     # necessarily the conversational wording the user sent to the agent.
     retrieval_query = row.get("retrieval_query", row["query"])
-    snippet = f"import server; print(server.{tool}({retrieval_query!r}, top_k={top_k}))"
+    snippet = (
+        f"import json, server; "
+        f"result = server.{tool}({retrieval_query!r}, top_k={top_k}); "
+        "print(json.dumps({"
+        "'markdown_summary': '\\n'.join("
+        "block.text for block in result.content if hasattr(block, 'text')"
+        "), "
+        "**(result.structured_content or {})"
+        "}))"
+    )
     command = [
         "kubectl",
         "exec",
@@ -123,22 +132,41 @@ def run_mcp_search(row: dict[str, Any], namespace: str, deployment: str, top_k: 
 
 
 def score_retrieval(row: dict[str, Any], output: str) -> RetrievalResult:
-    # MCP tools now return a JSON envelope so the widget can render its
-    # structured citations. The Source lines remain inside markdown_summary
-    # and are still the authoritative retrieval gate.
+    payload = None
+
     try:
         payload = json.loads(output)
     except (json.JSONDecodeError, TypeError):
         summary = output
     else:
-        summary = payload.get("markdown_summary", "") if isinstance(payload, dict) else output
+        summary = (
+            payload.get("markdown_summary", "")
+            if isinstance(payload, dict)
+            else output
+        )
+
+    # Accept legacy Source lines and current structured MCP citations.
     sources = set(SOURCE_RE.findall(summary))
-    missing_sources = [url for url in row["expected_source_urls"] if url not in sources]
-    # Evidence coverage is diagnostic rather than a hard Gate 1 condition. It
-    # distinguishes "right document, incomplete/stale chunks" from a response
-    # generation failure when the answer later misses a required fact.
-    missing_evidence = [value for value in row["must_appear_in_answer"] if value not in summary]
-    return RetrievalResult(row, summary, sources, missing_sources, missing_evidence)
+
+    if isinstance(payload, dict):
+        sources.update(structured_citation_urls(payload))
+
+    missing_sources = [
+        url for url in row["expected_source_urls"] if url not in sources
+    ]
+
+    # Evidence coverage is diagnostic rather than a hard Gate 1 condition.
+    missing_evidence = [
+        value for value in row["must_appear_in_answer"] if value not in summary
+    ]
+
+    return RetrievalResult(
+        row,
+        summary,
+        sources,
+        missing_sources,
+        missing_evidence,
+    )
 
 
 def request_json(
@@ -234,22 +262,31 @@ def strings_in_event(event: Any):
 
 
 def source_urls_in_event(event: Any) -> set[str]:
-    """Find Source lines, including those inside JSON-encoded MCP payloads."""
+    """Find source URLs in legacy Source lines and structured MCP citations."""
     urls: set[str] = set()
+
+    # This function receives actual tool-result payloads, not answer text.
+    urls.update(structured_citation_urls(event))
+
     if isinstance(event, str):
         urls.update(SOURCE_RE.findall(event))
+
         try:
             decoded = json.loads(event)
         except (json.JSONDecodeError, TypeError):
             return urls
+
         if decoded != event:
             urls.update(source_urls_in_event(decoded))
+
     elif isinstance(event, dict):
         for value in event.values():
             urls.update(source_urls_in_event(value))
+
     elif isinstance(event, list):
         for item in event:
             urls.update(source_urls_in_event(item))
+
     return urls
 
 
