@@ -93,16 +93,41 @@ STOP_WORDS = {
 # CommonMark fenced code block opener (``` or ~~~, optionally indented).
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})")
 
+# List item marker, used to find the content column of the container holding a fence.
+_LIST_ITEM_RE = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
+
+
+def _container_column(lines: list[str], index: int, open_indent: int) -> int:
+    """Return the content column of the list container holding an opener.
+
+    Scans back to the first non-blank line indented less than the opener. When
+    that line is a list item whose content column the opener reaches, the fence
+    belongs to that item and the item's content column is the container. Anything
+    else leaves the fence at document level, where the container column is 0.
+    """
+    for line in reversed(lines[:index]):
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent >= open_indent:
+            continue
+        match = _LIST_ITEM_RE.match(line)
+        if match and match.end() <= open_indent:
+            return match.end()
+        return 0
+    return 0
+
 
 def _fence_spans(text: str) -> list[tuple[int, int]]:
     """Return (start, end) spans of fenced code blocks, including their info strings."""
     spans: list[tuple[int, int]] = []
+    lines = text.splitlines(keepends=True)
     open_char = ""
     open_len = 0
-    open_indent = 0
+    container = 0
     start = 0
     pos = 0
-    for line in text.splitlines(keepends=True):
+    for index, line in enumerate(lines):
         line_start = pos
         pos += len(line)
         stripped = line.strip()
@@ -116,14 +141,15 @@ def _fence_spans(text: str) -> list[tuple[int, int]]:
             # inline ```code``` line is not an opener (CommonMark 4.5).
             if fence[0] == "`" and "`" in line[match.end() :]:
                 continue
-            open_char, open_len, open_indent, start = fence[0], len(fence), indent, line_start
+            open_char, open_len, start = fence[0], len(fence), line_start
+            container = _container_column(lines, index, indent)
             continue
         # A closing fence uses the opening character, at least as many times,
-        # and is not indented more than three spaces beyond the opener. The
-        # opener indentation serves as the list container's content column, so
-        # an opener indented under a list item closes at up to three spaces past
-        # its own indent while a deeper marker inside the block does not.
-        if stripped and len(stripped) >= open_len and set(stripped) == {open_char} and indent <= open_indent + 3:
+        # and is not indented more than three spaces beyond the container's
+        # content column. A fence opened at document level only closes within
+        # three spaces, however far the opener itself is indented, while a fence
+        # inside a list item closes up to three spaces past the item's column.
+        if stripped and len(stripped) >= open_len and set(stripped) == {open_char} and indent <= container + 3:
             spans.append((start, pos))
             open_char = ""
     return spans

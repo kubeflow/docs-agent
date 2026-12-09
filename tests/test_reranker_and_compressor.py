@@ -190,6 +190,14 @@ def test_fence_scanner_accepts_closer_past_list_container():
     assert code == ["  ```yaml\n  a: b\n     ```\n"]
 
 
+def test_fence_scanner_keeps_indented_marker_inside_indented_block():
+    # Top-level opener at 2 spaces: its closer may sit at most 3 spaces in, so
+    # the 4-space marker is content even though it is within 3 past the opener.
+    text = "  ```yaml\n  script: |\n    ```\n    echo hello\n  ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == [text]
+
+
 def test_split_into_blocks_aligns_list_indented_fence():
     text = "- step\n    ~~~yaml\n    a: b\n    ~~~\n"
     blocks = compressor._split_into_blocks(text)
