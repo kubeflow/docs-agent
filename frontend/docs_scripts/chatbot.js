@@ -428,6 +428,7 @@ function formatChatMarkdown(text, isStreaming = false) {
     let formatted = text;
     const codeBlockPlaceholders = [];
     const inlineCodePlaceholders = [];
+    const linkPlaceholders = [];
 
     function preserveCodeBlock(language, code, trimCode) {
         const placeholder = `__CODE_BLOCK_${codeBlockPlaceholders.length}__`;
