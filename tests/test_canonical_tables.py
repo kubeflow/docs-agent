@@ -158,3 +158,64 @@ def test_row_shaped_fence_lines_inside_a_longer_closed_cell_stay_in_the_row(inne
     text = f"| Example |\n| --- |\n{row}\n\nAfter.\n"
 
     assert blocks(text) == [("table", f"| Example |\n| --- |\n{row}"), ("prose", "After.")]
+
+
+def _oversized_code_row(lines_per_cell=150):
+    left = "\n".join(f"left_value_{n} = {n}" for n in range(lines_per_cell))
+    right = "\n".join(f"    right_value_{n} = {n}" for n in range(lines_per_cell))
+    return f"| ```python\n{left}\n``` | ```python\n{right}\n``` |"
+
+
+def test_oversized_row_is_split_without_losing_content():
+    header = "| Previous usage | New usage |\n| --- | --- |"
+    row = _oversized_code_row()
+    assert len(row) > canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS
+
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
+
+    assert len(pieces) > 1
+    for piece in pieces:
+        assert len(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS
+        assert piece.startswith(header + "\n")
+        assert piece.count("```") % 2 == 0  # every piece closes the fences it opens
+    joined = "\n".join(piece[len(header) + 1 :] for piece in pieces)
+    positions = [joined.index(line) for line in row.splitlines() if "_value_" in line]
+    assert positions == sorted(positions)  # every code line is kept, in order, with indentation
+
+
+def test_continuation_piece_reopens_the_fence_with_its_language():
+    header = "| Code |\n| --- |"
+    row = "| ```python\n" + "\n".join(f"x_{n} = {n}" for n in range(400)) + "\n``` |"
+
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
+
+    assert len(pieces) > 1
+    for piece in pieces[1:]:
+        assert piece.split("\n")[2] == "| ```python"
+
+
+def test_single_line_longer_than_the_limit_is_split_by_characters():
+    header = "| Value |\n| --- |"
+    value = "a" * 5000
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n| {value} |", target_tokens=350)
+
+    assert all(len(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for piece in pieces)
+    assert "".join(piece[len(header) + 1 :].replace("\n", "") for piece in pieces).count("a") == 5000
+
+
+def test_oversized_html_table_row_is_fully_indexed():
+    code = "\n".join(f"step_{n} = run_step({n})" for n in range(200))
+    content = (
+        "## Compare\n\n<table>\n<tr>\n<th>Code</th>\n</tr>\n<tr>\n<td>\n\n"
+        f"```python\n{code}\n```\n\n</td>\n</tr>\n</table>\n"
+    )
+    result = canonical_rag_ingest.parse_and_chunk_file(
+        {"content": content, "path": "content/en/docs/big.md"},
+        repo_name="kubeflow/website",
+        base_url="https://www.kubeflow.org/docs/",
+    )
+
+    texts = [chunk["content_text"] for chunk in result["chunks"]]
+    assert all(len(text) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for text in texts)
+    indexed = "\n".join(texts)
+    assert all(f"step_{n} = run_step({n})" in indexed for n in range(200))

@@ -547,6 +547,62 @@ def _tail_tokens(text: str, overlap_tokens: int) -> str:
     return text[-max_chars:].lstrip()
 
 
+def _cell_fence_reopen(line: str) -> str | None:
+    """Return a line that reopens the cell fence opened at the end of ``line``."""
+    match = CELL_FENCE_OPEN_RE.search(line.rstrip())
+    if match is None:
+        return None
+    return f"| {match.group(1)}{line.rstrip()[match.end(1) :].strip()}"
+
+
+def _split_oversized_row(prefix: str, row: str, budget: int) -> list[str]:
+    """Split one table row into pieces of at most ``budget`` characters.
+
+    Each piece starts with ``prefix`` (the table header and separator) so it keeps
+    its table context. Lines stay in order with their indentation; a piece that
+    ends inside a fenced cell closes the fence and the next piece reopens it with
+    the same info string. A single line longer than the room left is split by
+    characters as a last resort, so no content is dropped.
+    """
+    reserve = 16  # room for a closing fence marker at the end of a piece
+    room = budget - len(prefix) - 1 - reserve
+    if room < budget // 4:
+        prefix, room = "", budget - reserve
+    pieces: list[str] = []
+    body: list[str] = []
+    marker: str | None = None
+    reopen: str | None = None
+
+    def body_len() -> int:
+        return sum(len(part) for part in body) + max(len(body) - 1, 0)
+
+    def flush() -> None:
+        nonlocal body
+        lines = [*body, marker] if marker is not None else body
+        pieces.append("\n".join([prefix, *lines]) if prefix else "\n".join(lines))
+        body = [reopen] if marker is not None and reopen is not None else []
+
+    for line in row.split("\n"):
+        step = max(room - (len(reopen) + 1 if reopen else 0), 1)
+        segments = [line[i : i + step] for i in range(0, len(line), step)] or [""]
+        for segment in segments:
+            if body and body_len() + 1 + len(segment) > room:
+                flush()
+            body.append(segment)
+        if marker is None:
+            marker = _cell_fence_opener(line)
+            reopen = _cell_fence_reopen(line) if marker is not None else None
+        else:
+            rest = _cell_fence_close_rest(line, marker)
+            if rest is not None:
+                marker = _cell_fence_opener("|" + rest)
+                reopen = _cell_fence_reopen("|" + rest) if marker is not None else None
+    if body:
+        marker = None
+        flush()
+    return pieces
+
+
 def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
     header, separator, body_rows = _table_header_and_rows(table_text)
     if not body_rows:
@@ -554,8 +610,17 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
 
     chunks: list[str] = []
     current_rows: list[str] = []
+    prefix = "\n".join([header, separator])
 
     for row in body_rows:
+        if len(prefix) + 1 + len(row) > MAX_CONTENT_TEXT_CHARS:
+            # A row too large for one chunk is split into continuation pieces
+            # instead of being clipped (and losing code) at the size limit.
+            if current_rows:
+                chunks.append("\n".join([header, separator, *current_rows]))
+                current_rows = []
+            chunks.extend(_split_oversized_row(prefix, row, MAX_CONTENT_TEXT_CHARS))
+            continue
         candidate_rows = current_rows + [row]
         candidate = "\n".join([header, separator, *candidate_rows])
         if current_rows and estimate_tokens(candidate) > target_tokens:
