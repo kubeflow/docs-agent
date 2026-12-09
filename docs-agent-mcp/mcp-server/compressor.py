@@ -120,9 +120,10 @@ def _fence_spans(text: str) -> list[tuple[int, int]]:
             continue
         # A closing fence uses the opening character, at least as many times,
         # and is not indented more than three spaces beyond the opener. The
-        # opener indentation keeps list-indented blocks closing at their own
-        # indentation while a deeper marker inside the block does not close it.
-        if stripped and len(stripped) >= open_len and set(stripped) == {open_char} and indent <= max(3, open_indent):
+        # opener indentation serves as the list container's content column, so
+        # an opener indented under a list item closes at up to three spaces past
+        # its own indent while a deeper marker inside the block does not.
+        if stripped and len(stripped) >= open_len and set(stripped) == {open_char} and indent <= open_indent + 3:
             spans.append((start, pos))
             open_char = ""
     return spans
@@ -155,6 +156,29 @@ def _logical_lines(para: str) -> list[str]:
     return out
 
 
+def _strip_block_indent(segment: str) -> str:
+    """Drop the opener's indentation from every line so opener and closer match.
+
+    Fenced blocks indented under a list item keep that indentation on every line.
+    Removing it from all lines keeps the closer aligned with the opener and keeps
+    the code lines' indentation relative to the fence.
+    """
+    lines = segment.splitlines(keepends=True)
+    if not lines:
+        return segment
+    first = lines[0]
+    indent = len(first) - len(first.lstrip())
+    if indent == 0:
+        return segment
+    out: list[str] = []
+    for line in lines:
+        removed = 0
+        while removed < indent and removed < len(line) and line[removed] in " \t":
+            removed += 1
+        out.append(line[removed:])
+    return "".join(out)
+
+
 def _split_into_blocks(text: str) -> list[str]:
     """Split text into atomic blocks (fenced code blocks, tables, list items, sentences)."""
     if not text:
@@ -174,7 +198,7 @@ def _split_into_blocks(text: str) -> list[str]:
     blocks: list[str] = []
     for is_code, segment in segments:
         if is_code:
-            stripped = segment.strip()
+            stripped = _strip_block_indent(segment).strip()
             if stripped:
                 blocks.append(stripped)
             continue

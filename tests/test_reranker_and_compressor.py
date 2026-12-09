@@ -180,3 +180,17 @@ def test_fence_scanner_accepts_list_indented_block():
     text = "- step\n    ```yaml\n    a: b\n    ```\n"
     code = [text[start:end] for start, end in compressor._fence_spans(text)]
     assert code == ["    ```yaml\n    a: b\n    ```\n"]
+
+
+def test_fence_scanner_accepts_closer_past_list_container():
+    # CommonMark: the closer may sit up to three spaces past the container's
+    # content column, so 5 spaces closes a fence opened at 2 under "- step".
+    text = "- step\n  ```yaml\n  a: b\n     ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["  ```yaml\n  a: b\n     ```\n"]
+
+
+def test_split_into_blocks_aligns_list_indented_fence():
+    text = "- step\n    ~~~yaml\n    a: b\n    ~~~\n"
+    blocks = compressor._split_into_blocks(text)
+    assert blocks[-1] == "~~~yaml\na: b\n~~~"
