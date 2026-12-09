@@ -100,21 +100,22 @@ _LIST_ITEM_RE = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
 def _container_column(lines: list[str], index: int, open_indent: int) -> int:
     """Return the content column of the list container holding an opener.
 
-    Scans back to the first non-blank line indented less than the opener. When
-    that line is a list item whose content column the opener reaches, the fence
-    belongs to that item and the item's content column is the container. Anything
-    else leaves the fence at document level, where the container column is 0.
+    Scans back over the block holding the opener, including continuation lines
+    and blank lines, to the nearest list item the whole block reaches. A less
+    indented line above means the block left the list there, so the fence is a
+    document-level block with a container column of 0.
     """
+    min_indent = open_indent
     for line in reversed(lines[:index]):
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip())
-        if indent >= open_indent:
+        if indent >= min_indent:
             continue
         match = _LIST_ITEM_RE.match(line)
-        if match and match.end() <= open_indent:
+        if match and match.end() <= min_indent:
             return match.end()
-        return 0
+        min_indent = indent
     return 0
 
 

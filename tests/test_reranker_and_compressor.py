@@ -198,6 +198,14 @@ def test_fence_scanner_keeps_indented_marker_inside_indented_block():
     assert code == [text]
 
 
+def test_fence_scanner_follows_list_item_continuation():
+    # The continuation line and the blank line keep the fence inside "- step",
+    # so the closer at 4 closes within the container's 2 + 3 allowance.
+    text = "- step\n  continuation\n\n    ```yaml\n    a: b\n    ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["    ```yaml\n    a: b\n    ```\n"]
+
+
 def test_split_into_blocks_aligns_list_indented_fence():
     text = "- step\n    ~~~yaml\n    a: b\n    ~~~\n"
     blocks = compressor._split_into_blocks(text)
