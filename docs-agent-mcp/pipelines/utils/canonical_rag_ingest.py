@@ -555,48 +555,108 @@ def _cell_fence_reopen(line: str) -> str | None:
     return f"| {match.group(1)}{line.rstrip()[match.end(1) :].strip()}"
 
 
-def _split_oversized_row(prefix: str, row: str, budget: int) -> list[str]:
-    """Split one table row into pieces of at most ``budget`` characters.
+def _utf8_len(text: str) -> int:
+    return len(text.encode("utf-8"))
 
-    Each piece starts with ``prefix`` (the table header and separator) so it keeps
-    its table context. Lines stay in order with their indentation; a piece that
-    ends inside a fenced cell closes the fence and the next piece reopens it with
-    the same info string. A single line longer than the room left is split by
-    characters as a last resort, so no content is dropped.
+
+def _utf8_fit(text: str, limit: int) -> int:
+    """Return how many leading characters of ``text`` fit in ``limit`` UTF-8 bytes (at least one)."""
+    size = 0
+    for count, char in enumerate(text):
+        size += _utf8_len(char)
+        if size > limit:
+            return max(count, 1)
+    return len(text)
+
+
+def _line_segments(line: str, step: int, keep: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Cut ``line`` into ``(start, end)`` spans of at most ``step`` UTF-8 bytes.
+
+    A cut never falls inside a span listed in ``keep`` (a fence opener or closer)
+    when that span fits in one segment, so fence syntax is not broken apart.
     """
-    reserve = 16  # room for a closing fence marker at the end of a piece
-    room = budget - len(prefix) - 1 - reserve
+    segments: list[tuple[int, int]] = []
+    start = 0
+    while start < len(line):
+        end = start + _utf8_fit(line[start:], step)
+        for low, high in keep:
+            if low < end < high:
+                if low > start:
+                    end = low
+                elif _utf8_len(line[start:high]) <= step:
+                    end = high
+        segments.append((start, end))
+        start = end
+    return segments or [(0, 0)]
+
+
+def _split_oversized_row(prefix: str, row: str, budget: int) -> list[str]:
+    """Split one table row into pieces of at most ``budget`` UTF-8 bytes.
+
+    ``budget`` is measured in bytes because Milvus stores at most that many bytes
+    of ``content_text``. Each piece starts with ``prefix`` (the table header and
+    separator) so it keeps its table context; a header so long that it would leave
+    less than a quarter of the budget is left out of the pieces instead. Lines stay
+    in order with their indentation; a piece that ends inside a fenced cell closes
+    the fence with the full opening marker and the next piece reopens it with the
+    same info string. A single line longer than the room left is split by
+    characters as a last resort, without cutting through a fence opener or closer,
+    so no content is dropped.
+    """
+    room = budget - _utf8_len(prefix) - 1
     if room < budget // 4:
-        prefix, room = "", budget - reserve
+        prefix, room = "", budget
     pieces: list[str] = []
     body: list[str] = []
+    used = 0  # UTF-8 size of "\n".join(body)
     marker: str | None = None
     reopen: str | None = None
 
-    def body_len() -> int:
-        return sum(len(part) for part in body) + max(len(body) - 1, 0)
-
     def flush() -> None:
-        nonlocal body
+        nonlocal body, used
         lines = [*body, marker] if marker is not None else body
         pieces.append("\n".join([prefix, *lines]) if prefix else "\n".join(lines))
         body = [reopen] if marker is not None and reopen is not None else []
+        used = _utf8_len(reopen) if body and reopen is not None else 0
+
+    def add(segment: str, open_after: str | None) -> None:
+        # Leave room for the closing marker the piece needs if it ends here.
+        nonlocal used
+        tail = _utf8_len(open_after) + 1 if open_after else 0
+        if body and used + 1 + _utf8_len(segment) + tail > room:
+            flush()
+        used += _utf8_len(segment) + (1 if body else 0)
+        body.append(segment)
 
     for line in row.split("\n"):
-        step = max(room - (len(reopen) + 1 if reopen else 0), 1)
-        segments = [line[i : i + step] for i in range(0, len(line), step)] or [""]
-        for segment in segments:
-            if body and body_len() + 1 + len(segment) > room:
-                flush()
-            body.append(segment)
-        if marker is None:
-            marker = _cell_fence_opener(line)
-            reopen = _cell_fence_reopen(line) if marker is not None else None
-        else:
+        close_at: int | None = None  # index just after the closer's "|"
+        if marker is not None:
             rest = _cell_fence_close_rest(line, marker)
             if rest is not None:
-                marker = _cell_fence_opener("|" + rest)
-                reopen = _cell_fence_reopen("|" + rest) if marker is not None else None
+                close_at = len(line) - len(rest)
+        opener_text = line if marker is None else (line[close_at - 1 :] if close_at else None)
+        match = CELL_FENCE_OPEN_RE.search(opener_text) if opener_text is not None else None
+        new_marker = match.group(1) if match else None
+        new_reopen = _cell_fence_reopen(opener_text) if match and opener_text is not None else None
+        open_at = len(line) - len(opener_text) + match.start() if match and opener_text is not None else None
+
+        keep = [(0, close_at)] if close_at else []
+        if open_at is not None:
+            keep.append((open_at, len(line)))
+        widest = max((_utf8_len(m) for m in (marker, new_marker) if m), default=0)
+        reopen_size = max((_utf8_len(r) for r in (reopen, new_reopen) if r), default=0)
+        step = max(room - reopen_size - 1 - (widest + 1 if widest else 0), 1)
+
+        for low, high in _line_segments(line, step, keep):
+            after, after_reopen = marker, reopen
+            if close_at is not None and high >= close_at:
+                after, after_reopen = None, None
+            if new_marker is not None and high == len(line):
+                after, after_reopen = new_marker, new_reopen
+            # A flush inside add() closes the piece with the state before this
+            # segment; the state after it decides how much room to keep for a closer.
+            add(line[low:high], after)
+            marker, reopen = after, after_reopen
     if body:
         marker = None
         flush()
@@ -613,7 +673,7 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
     prefix = "\n".join([header, separator])
 
     for row in body_rows:
-        if len(prefix) + 1 + len(row) > MAX_CONTENT_TEXT_CHARS:
+        if _utf8_len(prefix) + 1 + _utf8_len(row) > MAX_CONTENT_TEXT_CHARS:
             # A row too large for one chunk is split into continuation pieces
             # instead of being clipped (and losing code) at the size limit.
             if current_rows:
@@ -623,7 +683,8 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
             continue
         candidate_rows = current_rows + [row]
         candidate = "\n".join([header, separator, *candidate_rows])
-        if current_rows and estimate_tokens(candidate) > target_tokens:
+        too_big = estimate_tokens(candidate) > target_tokens or _utf8_len(candidate) > MAX_CONTENT_TEXT_CHARS
+        if current_rows and too_big:
             chunks.append("\n".join([header, separator, *current_rows]))
             current_rows = [row]
         else:

@@ -219,3 +219,74 @@ def test_oversized_html_table_row_is_fully_indexed():
     assert all(len(text) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for text in texts)
     indexed = "\n".join(texts)
     assert all(f"step_{n} = run_step({n})" in indexed for n in range(200))
+
+
+def _utf8(text):
+    return len(text.encode("utf-8"))
+
+
+def test_oversized_row_is_split_against_the_utf8_byte_limit():
+    header = "| 名前 |\n| --- |"
+    value = "数" * 3000
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n| {value} |", target_tokens=350)
+
+    assert all(_utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for piece in pieces)
+    assert "".join(piece[len(header) + 1 :].replace("\n", "") for piece in pieces).count("数") == 3000
+
+
+def test_rows_under_the_char_limit_but_over_the_byte_limit_are_not_merged():
+    header = "| 値 |\n| --- |"
+    rows = [f"| {'表' * 300} |" for _ in range(4)]  # each row is about 900 bytes
+    pieces = canonical_rag_ingest._split_table_by_tokens("\n".join([header, *rows]), target_tokens=350)
+
+    assert all(_utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for piece in pieces)
+    assert sum(piece.count("表") for piece in pieces) == 1200
+
+
+def test_long_fence_marker_is_closed_in_full_within_the_limit():
+    fence = "`" * 32
+    header = "| Code |\n| --- |"
+    row = f"| {fence}python\n" + "\n".join(f"x_{n} = {n}" for n in range(400)) + f"\n{fence} |"
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
+
+    assert len(pieces) > 1
+    for piece in pieces:
+        assert _utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS
+        assert piece.endswith(fence) or piece.endswith(f"{fence} |")
+
+
+def test_long_closer_line_is_not_followed_by_a_stray_fence():
+    header = "| Before | After |\n| --- | --- |"
+    row = "| ```python\nx = 1\n``` | " + "b" * 3000 + " |"
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
+
+    assert len(pieces) > 1
+    assert any("``` | b" in piece for piece in pieces)
+    for piece in pieces:
+        assert _utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS
+        assert piece.count("```") % 2 == 0
+    assert "".join(pieces).count("b") == 3000
+
+
+def test_long_line_is_not_cut_through_a_fence_opener():
+    header = "| Before | After |\n| --- | --- |"
+    lead = "| " + "a" * 1960 + " "
+    row = lead + "| ```python\nx = 1\n``` |"
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
+
+    assert any("| ```python\nx = 1\n``` |" in piece for piece in pieces)
+    for piece in pieces:
+        assert _utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS
+        assert piece.count("```") % 2 == 0
+
+
+def test_header_too_long_to_repeat_is_left_out_of_the_pieces():
+    header = "| " + "h" * 1600 + " |\n| --- |"
+    row = "| " + "v" * 3000 + " |"
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
+
+    assert len(pieces) > 1
+    for piece in pieces:
+        assert _utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS
+        assert "h" not in piece
+    assert "".join(pieces).count("v") == 3000
