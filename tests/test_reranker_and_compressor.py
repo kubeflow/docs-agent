@@ -156,3 +156,57 @@ def test_wrapped_sentence_is_not_cut():
         "Katib searches the latest reported `accuracy` metrics for each Trial.",
         "Check the metrics strategies example.",
     ]
+
+
+def test_fence_scanner_accepts_space_separated_info_string():
+    text = "Intro.\n\n``` yaml\nkey: value\nother: 1\n```\n\nAfter.\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["``` yaml\nkey: value\nother: 1\n```\n"]
+
+
+def test_fence_scanner_rejects_backtick_in_backtick_info_string():
+    # CommonMark 4.5: a backtick fence info string may not contain backticks.
+    text = "```use `literal`\nnot a fence\n```\n"
+    assert compressor._fence_spans(text) == []
+
+
+def test_fence_scanner_keeps_indented_marker_inside_unindented_block():
+    text = "```yaml\nscript: |\n    ```\n    a: b\n```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == [text]
+
+
+def test_fence_scanner_accepts_list_indented_block():
+    text = "- step\n    ```yaml\n    a: b\n    ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["    ```yaml\n    a: b\n    ```\n"]
+
+
+def test_fence_scanner_accepts_closer_past_list_container():
+    # CommonMark: the closer may sit up to three spaces past the container's
+    # content column, so 5 spaces closes a fence opened at 2 under "- step".
+    text = "- step\n  ```yaml\n  a: b\n     ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["  ```yaml\n  a: b\n     ```\n"]
+
+
+def test_fence_scanner_keeps_indented_marker_inside_indented_block():
+    # Top-level opener at 2 spaces: its closer may sit at most 3 spaces in, so
+    # the 4-space marker is content even though it is within 3 past the opener.
+    text = "  ```yaml\n  script: |\n    ```\n    echo hello\n  ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == [text]
+
+
+def test_fence_scanner_follows_list_item_continuation():
+    # The continuation line and the blank line keep the fence inside "- step",
+    # so the closer at 4 closes within the container's 2 + 3 allowance.
+    text = "- step\n  continuation\n\n    ```yaml\n    a: b\n    ```\n"
+    code = [text[start:end] for start, end in compressor._fence_spans(text)]
+    assert code == ["    ```yaml\n    a: b\n    ```\n"]
+
+
+def test_split_into_blocks_aligns_list_indented_fence():
+    text = "- step\n    ~~~yaml\n    a: b\n    ~~~\n"
+    blocks = compressor._split_into_blocks(text)
+    assert blocks[-1] == "~~~yaml\na: b\n~~~"
