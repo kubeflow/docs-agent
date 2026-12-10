@@ -280,13 +280,60 @@ def test_long_line_is_not_cut_through_a_fence_opener():
         assert piece.count("```") % 2 == 0
 
 
-def test_header_too_long_to_repeat_is_left_out_of_the_pieces():
-    header = "| " + "h" * 1600 + " |\n| --- |"
+def test_header_too_long_to_repeat_is_indexed_once_and_body_pieces_keep_column_context():
+    header = "| Name | " + "h" * 1600 + " |\n| --- | --- |"
     row = "| " + "v" * 3000 + " |"
     pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
 
-    assert len(pieces) > 1
-    for piece in pieces:
-        assert _utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS
-        assert "h" not in piece
-    assert "".join(pieces).count("v") == 3000
+    assert len(pieces) > 2
+    assert all(_utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for piece in pieces)
+    assert pieces[0] == header  # the full header is kept once
+    body = pieces[1:]
+    assert all(piece.startswith("| Name |") for piece in body)  # shortened header: whole leading cells
+    assert all(_utf8(piece.split("\n")[0]) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS // 8 for piece in body)
+    assert "".join(body).count("v") == 3000
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_row_at_the_limit_is_kept_whole_and_one_byte_over_is_split(extra):
+    header = "| Value |\n| --- |"
+    value_len = canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS - len(header) - 1 - len("|  |") + extra
+    row = "| " + "z" * value_len + " |"
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=10_000)
+
+    assert all(_utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for piece in pieces)
+    if extra == 0:
+        assert pieces == [f"{header}\n{row}"]
+    else:
+        assert len(pieces) == 2
+        assert all(piece.startswith(header + "\n") for piece in pieces)
+    assert sum(piece.count("z") for piece in pieces) == value_len
+
+
+def test_fence_too_long_to_reopen_is_split_as_plain_lines_within_the_limit():
+    fence = "~" * 1000
+    header = "| Code |\n| --- |"
+    code = [f"line_{n}" for n in range(50)]
+    row = f"| {fence}text\n" + "\n".join(code) + f"\n{fence} |"
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=350)
+
+    assert 1 < len(pieces) <= 3  # not hundreds of fence-only pieces
+    assert all(_utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for piece in pieces)
+    body = "\n".join(piece[len(header) + 1 :] for piece in pieces)
+    assert body == row  # every line kept once, in order, fence syntax untouched
+
+
+def test_short_continuation_of_a_split_row_reaches_storage():
+    value = "a" * 1990  # the row splits into a full piece and a seven-character tail
+    content = f"## Values\n\n| X |\n| --- |\n| {value} |\n"
+    records = canonical_rag_ingest.build_milvus_records(
+        {"content": content, "path": "content/en/docs/values.md"},
+        repo_name="website",
+        base_url="https://www.kubeflow.org/docs/",
+    )
+
+    table_rows = [r for r in records if r["chunk_type"] == "table_row"]
+    assert len(table_rows) == 2
+    assert canonical_rag_ingest.is_badge_only_chunk(table_rows[-1]["content_text"])  # would have been dropped
+    assert sum(r["content_text"].count("a") for r in table_rows) == 1990
+    assert all("split_row" not in r for r in records)  # internal marker is not stored
