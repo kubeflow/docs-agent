@@ -35,6 +35,12 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 # match as a shorter `~~~` fence with language `~`.
 FENCE_START_RE = re.compile(r"^(?!`+[^`]+`)(`{3,}(?!`)|~{3,}(?!~))(?![ \t]*\|)[ \t]*([^\s{]*).*$")
 GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
+# Converted HTML tables (process_html_table) can put a multi-line fenced code
+# block in a cell, so one table row spans many lines: "| ```python", the code,
+# then "``` | ```python" ... "``` |". A cell fence opens only when a cell starts
+# with a fence marker and the line ends after its info string; it closes only on
+# a line that starts with a matching marker followed by a cell separator.
+CELL_FENCE_OPEN_RE = re.compile(r"\|[ \t]*(`{3,}|~{3,})[^`~|]*$")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",
     re.DOTALL | re.IGNORECASE,
@@ -250,17 +256,86 @@ def _flush_prose(
     buffer.clear()
 
 
+def _cell_fence_opener(line: str) -> str | None:
+    """Return the fence marker opened by the last cell of ``line``, if any."""
+    match = CELL_FENCE_OPEN_RE.search(line.rstrip())
+    return match.group(1) if match else None
+
+
+def _cell_fence_close_rest(line: str, marker: str) -> str | None:
+    """If ``line`` closes a cell fence opened by ``marker``, return the text after its ``|``.
+
+    The closer must use the same fence character, at least as many times as the
+    opener, followed by a cell separator, so an unrelated fence elsewhere in the
+    document is never taken as the end of the row.
+    """
+    char = re.escape(marker[0])
+    match = re.match(rf"^\s*{char}{{{len(marker)},}}(?!{char})[ \t]*\|(.*)$", line)
+    return match.group(1) if match else None
+
+
+def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
+    """Return one table row starting at ``idx`` and the index after it.
+
+    A row whose last cell opens a fenced code block continues, with blank lines
+    and indentation kept, until a matching closer followed by ``|``. If no valid
+    closer is found, the row is kept to its first line so a stray fence marker
+    cannot swallow the rest of the document. The search also stops at a later
+    table row that opens a fenced cell with the same fence character and at least
+    as many characters, because only such a row could supply a competing closer;
+    an unclosed cell therefore cannot borrow a later table's closer. Shorter or
+    other-character fences, delimiter-shaped lines such as ``---|---`` and other
+    row-shaped text stay part of the cell, as CommonMark nesting allows.
+    """
+    first = lines[idx].rstrip()
+    marker = _cell_fence_opener(first)
+    if marker is None:
+        return first, idx + 1
+    row_lines = [first]
+    end = idx + 1
+    while end < len(lines):
+        line = lines[end].rstrip()
+        if GFM_TABLE_ROW_RE.match(line):
+            inner = _cell_fence_opener(line)
+            if inner is not None and inner[0] == marker[0] and len(inner) >= len(marker):
+                break
+        row_lines.append(line)
+        end += 1
+        rest = _cell_fence_close_rest(line, marker)
+        if rest is None:
+            continue
+        marker = _cell_fence_opener("|" + rest)
+        if marker is None:
+            return "\n".join(row_lines), end
+    return first, idx + 1
+
+
 def _parse_gfm_table(lines: Sequence[str], start: int) -> tuple[list[str], int]:
-    table_lines: list[str] = []
+    """Collect table rows starting at ``start``; a row may span several lines."""
+    table_rows: list[str] = []
     idx = start
     while idx < len(lines) and GFM_TABLE_ROW_RE.match(lines[idx]):
-        table_lines.append(lines[idx].rstrip())
-        idx += 1
-    return table_lines, idx
+        row, idx = _collect_table_row(lines, idx)
+        table_rows.append(row)
+    return table_rows, idx
+
+
+def _logical_table_rows(table_text: str) -> list[str]:
+    """Split table text into rows, keeping multi-line rows with fenced code whole."""
+    lines = table_text.splitlines()
+    rows: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        if not lines[idx].strip():
+            idx += 1
+            continue
+        row, idx = _collect_table_row(lines, idx)
+        rows.append(row)
+    return rows
 
 
 def _table_header_and_rows(table_text: str) -> tuple[str, str, list[str]]:
-    rows = [line for line in table_text.splitlines() if line.strip()]
+    rows = _logical_table_rows(table_text)
     if not rows:
         return "", "", []
     header = rows[0]
@@ -472,27 +547,198 @@ def _tail_tokens(text: str, overlap_tokens: int) -> str:
     return text[-max_chars:].lstrip()
 
 
-def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
+def _cell_fence_reopen(line: str) -> str | None:
+    """Return a line that reopens the cell fence opened at the end of ``line``."""
+    match = CELL_FENCE_OPEN_RE.search(line.rstrip())
+    if match is None:
+        return None
+    return f"| {match.group(1)}{line.rstrip()[match.end(1) :].strip()}"
+
+
+def _utf8_len(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _utf8_fit(text: str, limit: int) -> int:
+    """Return how many leading characters of ``text`` fit in ``limit`` UTF-8 bytes (at least one)."""
+    size = 0
+    for count, char in enumerate(text):
+        size += _utf8_len(char)
+        if size > limit:
+            return max(count, 1)
+    return len(text)
+
+
+def _line_segments(line: str, step: int, keep: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Cut ``line`` into ``(start, end)`` spans of at most ``step`` UTF-8 bytes.
+
+    A cut never falls inside a span listed in ``keep`` (a fence opener or closer)
+    when that span fits in one segment, so fence syntax is not broken apart.
+    """
+    segments: list[tuple[int, int]] = []
+    start = 0
+    while start < len(line):
+        end = start + _utf8_fit(line[start:], step)
+        for low, high in keep:
+            if low < end < high:
+                if low > start:
+                    end = low
+                elif _utf8_len(line[start:high]) <= step:
+                    end = high
+        segments.append((start, end))
+        start = end
+    return segments or [(0, 0)]
+
+
+def _fence_overhead(row: str) -> int:
+    """Return the most UTF-8 bytes a piece of ``row`` spends reopening and closing a cell fence."""
+    overhead = 0
+    for line in row.split("\n"):
+        match = CELL_FENCE_OPEN_RE.search(line.rstrip())
+        reopen = _cell_fence_reopen(line)
+        if match and reopen is not None:
+            overhead = max(overhead, _utf8_len(reopen) + _utf8_len(match.group(1)) + 2)
+    return overhead
+
+
+def _split_oversized_row(prefix: str, row: str, budget: int, *, fences: bool = True) -> list[str]:
+    """Split one table row into pieces of at most ``budget`` UTF-8 bytes.
+
+    ``budget`` is measured in bytes because Milvus stores at most that many bytes
+    of ``content_text``. Each piece starts with ``prefix`` (the table header and
+    separator, or a shortened header for a very wide table) so it keeps its table
+    context. Lines stay in order with their indentation; a piece that ends inside a
+    fenced cell closes the fence with the full opening marker and the next piece
+    reopens it with the same info string. A single line longer than the room left
+    is split by characters as a last resort, without cutting through a fence opener
+    or closer, so no content is dropped.
+
+    When a fence marker or info string is so long that closing and reopening it
+    would leave less than a quarter of the room for content, the row is split as
+    plain lines instead (``fences=False``): the fence syntax stays in source order
+    and no piece can exceed the budget.
+    """
+    room = budget - _utf8_len(prefix) - 1 if prefix else budget
+    if room < budget // 4:
+        prefix, room = "", budget
+    if fences and room - _fence_overhead(row) < room // 4:
+        fences = False
+    pieces: list[str] = []
+    body: list[str] = []
+    used = 0  # UTF-8 size of "\n".join(body)
+    marker: str | None = None
+    reopen: str | None = None
+
+    def flush() -> None:
+        nonlocal body, used
+        lines = [*body, marker] if marker is not None else body
+        pieces.append("\n".join([prefix, *lines]) if prefix else "\n".join(lines))
+        body = [reopen] if marker is not None and reopen is not None else []
+        used = _utf8_len(reopen) if body and reopen is not None else 0
+
+    def add(segment: str, open_after: str | None) -> None:
+        # Leave room for the closing marker the piece needs if it ends here.
+        nonlocal used
+        tail = _utf8_len(open_after) + 1 if open_after else 0
+        if body and used + 1 + _utf8_len(segment) + tail > room:
+            flush()
+        used += _utf8_len(segment) + (1 if body else 0)
+        body.append(segment)
+
+    for line in row.split("\n"):
+        close_at: int | None = None  # index just after the closer's "|"
+        if marker is not None:
+            rest = _cell_fence_close_rest(line, marker)
+            if rest is not None:
+                close_at = len(line) - len(rest)
+        opener_text = line if marker is None else (line[close_at - 1 :] if close_at else None)
+        match = CELL_FENCE_OPEN_RE.search(opener_text) if fences and opener_text is not None else None
+        new_marker = match.group(1) if match else None
+        new_reopen = _cell_fence_reopen(opener_text) if match and opener_text is not None else None
+        open_at = len(line) - len(opener_text) + match.start() if match and opener_text is not None else None
+
+        keep = [(0, close_at)] if close_at else []
+        if open_at is not None:
+            keep.append((open_at, len(line)))
+        widest = max((_utf8_len(m) for m in (marker, new_marker) if m), default=0)
+        reopen_size = max((_utf8_len(r) for r in (reopen, new_reopen) if r), default=0)
+        step = max(room - reopen_size - 1 - (widest + 1 if widest else 0), 1)
+
+        for low, high in _line_segments(line, step, keep):
+            after, after_reopen = marker, reopen
+            if close_at is not None and high >= close_at:
+                after, after_reopen = None, None
+            if new_marker is not None and high == len(line):
+                after, after_reopen = new_marker, new_reopen
+            # A flush inside add() closes the piece with the state before this
+            # segment; the state after it decides how much room to keep for a closer.
+            add(line[low:high], after)
+            marker, reopen = after, after_reopen
+    if body:
+        marker = None
+        flush()
+    return pieces
+
+
+def _header_context(header: str, limit: int) -> str:
+    """Return the leading cells of ``header`` that fit in ``limit`` UTF-8 bytes.
+
+    The cut falls after a ``|`` when possible, so the kept cells are whole.
+    """
+    if _utf8_len(header) <= limit:
+        return header
+    cut = header[: _utf8_fit(header, limit)]
+    bar = cut.rfind("|")
+    return cut[: bar + 1] if bar > 0 else cut
+
+
+def _split_table_pieces(table_text: str, target_tokens: int) -> list[tuple[str, bool]]:
+    """Split a table into ``(piece, split)`` pairs within the size limit.
+
+    ``split`` marks pieces cut out of a single oversized row or header. They can be
+    short (a few trailing characters of a row), so callers must not drop them as
+    near-empty chunks: that would lose source text.
+    """
     header, separator, body_rows = _table_header_and_rows(table_text)
     if not body_rows:
-        return [table_text]
+        return [(table_text, False)]
 
-    chunks: list[str] = []
+    budget = MAX_CONTENT_TEXT_CHARS
+    chunks: list[tuple[str, bool]] = []
     current_rows: list[str] = []
+    prefix = "\n".join([header, separator])
+    if budget - _utf8_len(prefix) - 1 < budget // 4:
+        # A header too wide to repeat is indexed once, in pieces, and every body
+        # piece keeps a shortened header so it still has column context.
+        chunks.extend((piece, True) for piece in _split_oversized_row("", prefix, budget, fences=False))
+        prefix = _header_context(header, budget // 8)
 
     for row in body_rows:
+        if _utf8_len(prefix) + 1 + _utf8_len(row) > budget:
+            # A row too large for one chunk is split into continuation pieces
+            # instead of being clipped (and losing code) at the size limit.
+            if current_rows:
+                chunks.append(("\n".join([prefix, *current_rows]), False))
+                current_rows = []
+            chunks.extend((piece, True) for piece in _split_oversized_row(prefix, row, budget))
+            continue
         candidate_rows = current_rows + [row]
-        candidate = "\n".join([header, separator, *candidate_rows])
-        if current_rows and estimate_tokens(candidate) > target_tokens:
-            chunks.append("\n".join([header, separator, *current_rows]))
+        candidate = "\n".join([prefix, *candidate_rows])
+        too_big = estimate_tokens(candidate) > target_tokens or _utf8_len(candidate) > budget
+        if current_rows and too_big:
+            chunks.append(("\n".join([prefix, *current_rows]), False))
             current_rows = [row]
         else:
             current_rows = candidate_rows
 
     if current_rows:
-        chunks.append("\n".join([header, separator, *current_rows]))
+        chunks.append(("\n".join([prefix, *current_rows]), False))
 
-    return chunks or [table_text]
+    return chunks or [(table_text, False)]
+
+
+def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
+    return [piece for piece, _ in _split_table_pieces(table_text, target_tokens)]
 
 
 def _chunk_block(
@@ -501,8 +747,11 @@ def _chunk_block(
     *,
     target_tokens: int,
     overlap_tokens: int,
-) -> list[tuple[str, str, list[LinkRef]]]:
-    """Return (chunk_type, content_text, links) tuples for one canonical block."""
+) -> list[tuple[str, str, list[LinkRef], bool]]:
+    """Return (chunk_type, content_text, links, split_row) tuples for one canonical block.
+
+    ``split_row`` is true for pieces cut out of one oversized table row or header.
+    """
     heading_prefix = ""
     if section.heading:
         heading_prefix = f"{section.section_path}\n\n"
@@ -511,22 +760,22 @@ def _chunk_block(
         content = block.content.strip()
         if len(content) > MAX_CONTENT_TEXT_CHARS:
             content = content[:MAX_CONTENT_TEXT_CHARS]
-        return [("code", content, block.links)]
+        return [("code", content, block.links, False)]
 
     if block.block_type == "table":
-        pieces = _split_table_by_tokens(block.content, target_tokens)
-        if len(pieces) == 1 and estimate_tokens(pieces[0]) <= target_tokens:
-            content = pieces[0]
+        pieces = _split_table_pieces(block.content, target_tokens)
+        if len(pieces) == 1 and estimate_tokens(pieces[0][0]) <= target_tokens:
+            content = pieces[0][0]
             if len(content) > MAX_CONTENT_TEXT_CHARS:
                 content = content[: MAX_CONTENT_TEXT_CHARS]
-            return [("table", content, block.links)]
+            return [("table", content, block.links, False)]
 
-        rows: list[tuple[str, str, list[LinkRef]]] = []
-        for piece in pieces:
+        rows: list[tuple[str, str, list[LinkRef], bool]] = []
+        for piece, split_row in pieces:
             content = piece
             if len(content) > MAX_CONTENT_TEXT_CHARS:
                 content = content[: MAX_CONTENT_TEXT_CHARS]
-            rows.append(("table_row", content, block.links))
+            rows.append(("table_row", content, block.links, split_row))
         return rows
 
     if block.block_type == "prose":
@@ -535,20 +784,20 @@ def _chunk_block(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
-        output: list[tuple[str, str, list[LinkRef]]] = []
+        output: list[tuple[str, str, list[LinkRef], bool]] = []
         for piece in prose_chunks:
             content = heading_prefix + piece if heading_prefix else piece
             if len(content) > MAX_CONTENT_TEXT_CHARS:
                 content = content[: MAX_CONTENT_TEXT_CHARS]
             chunk_type = "admonition" if content.lstrip().startswith(("NOTE:", "WARNING:")) else "text"
-            output.append((chunk_type, content, block.links))
+            output.append((chunk_type, content, block.links, False))
         return output
 
     content = block.content.strip()
     if len(content) > MAX_CONTENT_TEXT_CHARS:
         content = content[: MAX_CONTENT_TEXT_CHARS]
     chunk_type = "admonition" if block.block_type == "admonition" else "text"
-    return [(chunk_type, content, block.links)]
+    return [(chunk_type, content, block.links, False)]
 
 
 def chunk_canonical_document(
@@ -582,25 +831,26 @@ def chunk_canonical_document(
             ],
         )
         for block in section.blocks:
-            for chunk_type, content_text, links in _chunk_block(
+            for chunk_type, content_text, links, split_row in _chunk_block(
                 block,
                 section,
                 target_tokens=target_tokens,
                 overlap_tokens=overlap_tokens,
             ):
-                chunks.append(
-                    {
-                        "chunk_type": chunk_type,
-                        "content_text": content_text,
-                        "section_path": section.section_path[:512],
-                        "heading": section.heading[:256],
-                        "heading_level": section.heading_level,
-                        "links": [link.to_dict() for link in links],
-                        "parser_version": PARSER_VERSION,
-                        "chunker_version": CHUNKER_VERSION,
-                        "estimated_tokens": estimate_tokens(content_text),
-                    }
-                )
+                chunk: dict[str, Any] = {
+                    "chunk_type": chunk_type,
+                    "content_text": content_text,
+                    "section_path": section.section_path[:512],
+                    "heading": section.heading[:256],
+                    "heading_level": section.heading_level,
+                    "links": [link.to_dict() for link in links],
+                    "parser_version": PARSER_VERSION,
+                    "chunker_version": CHUNKER_VERSION,
+                    "estimated_tokens": estimate_tokens(content_text),
+                }
+                if split_row:
+                    chunk["split_row"] = True
+                chunks.append(chunk)
     return chunks
 
 
@@ -760,7 +1010,11 @@ def build_milvus_records(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
-        chunks = [chunk for chunk in chunks if not is_badge_only_chunk(chunk["content_text"])]
+        # A piece of a split table row can be a few characters long; it is source
+        # text, not a badge, so only whole chunks go through the badge filter.
+        chunks = [
+            chunk for chunk in chunks if chunk.get("split_row") or not is_badge_only_chunk(chunk["content_text"])
+        ]
 
     citation_url = build_citation_url(file_path, base_url)
     if doc_type == "redirect" and frontmatter.get("manualLink"):
