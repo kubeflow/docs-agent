@@ -6,6 +6,8 @@ import os
 
 import requests
 
+import flo_tracing
+
 DEFAULT_TIMEOUT_SEC = int(os.getenv("RERANKER_TIMEOUT_SEC", "30"))
 
 
@@ -14,6 +16,7 @@ def enabled() -> bool:
     return bool((os.getenv("RERANKER_URL") or "").strip())
 
 
+@flo_tracing.traced("span", inputs=("query",), output=flo_tracing.rerank_output)
 def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC) -> list[dict]:
     """Score Milvus hits using the cross-encoder and reorder them."""
     if not hits:
