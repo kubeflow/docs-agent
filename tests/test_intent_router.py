@@ -112,6 +112,30 @@ def test_exact_version_config_key_or_error_uses_bm25(query):
     assert plan.candidate_depth == KEYWORD_FETCH_LIMIT
 
 
+# "e.g." / "i.e." match the dotted-config-key regex, but they are sentence
+# abbreviations and must not reroute conceptual questions to exact/BM25.
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How do I pass secrets to a pipeline step, e.g. an API token?",
+        "Explain how caching works, i.e. when steps are skipped",
+        "E.g. how do I cache pipeline steps?",
+    ],
+)
+def test_sentence_abbreviations_do_not_trigger_exact_routing(query):
+    plan = pick_search_plan(query)
+
+    assert plan.intent == "conceptual"
+    assert plan.retrieval_mode == "hybrid"
+
+
+def test_real_config_key_beside_abbreviation_stays_exact():
+    plan = pick_search_plan("How do I set spec.replicas, e.g. to 3?")
+
+    assert plan.intent == "exact"
+    assert plan.retrieval_mode == "bm25"
+
+
 @pytest.mark.parametrize("query", ["how does Katib tune hyperparameters", "explain the KServe architecture"])
 def test_conceptual_queries_use_hybrid_without_candidate_depth(query):
     plan = pick_search_plan(query)
