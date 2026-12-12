@@ -22,10 +22,10 @@ def format_release_date(value: object) -> str:
         return str(value)
 
 
-def format_docs_hits(hits: list[dict]) -> tuple[str, list[dict]]:
+def format_docs_hits(hits: list[dict], start: int = 1) -> tuple[str, list[dict]]:
     results: list[str] = []
     citations: list[dict] = []
-    for i, hit in enumerate(hits, 1):
+    for i, hit in enumerate(hits, start):
         cid = f"c{i}"
         entity = hit["entity"]
         entry = f"### Result {i} [{cid}] (score: {hit['distance']:.4f})"
@@ -63,10 +63,10 @@ def format_docs_hits(hits: list[dict]) -> tuple[str, list[dict]]:
     return "\n---\n".join(results), citations
 
 
-def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
+def format_issues_hits(hits: list[dict], start: int = 1) -> tuple[str, list[dict]]:
     results: list[str] = []
     citations: list[dict] = []
-    for i, hit in enumerate(hits, 1):
+    for i, hit in enumerate(hits, start):
         cid = f"c{i}"
         entity = hit["entity"]
         entry = f"### Result {i} [{cid}] (score: {hit['distance']:.4f})"
@@ -105,10 +105,10 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
     return "\n---\n".join(results), citations
 
 
-def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
+def format_code_hits(hits: list[dict], start: int = 1) -> tuple[str, list[dict]]:
     results: list[str] = []
     citations: list[dict] = []
-    for i, hit in enumerate(hits, 1):
+    for i, hit in enumerate(hits, start):
         cid = f"c{i}"
         entity = hit["entity"]
         entry = f"### Result {i} [{cid}] (score: {hit['distance']:.4f})"
@@ -147,6 +147,20 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
             citation["file_type"] = ftype
         citations.append(citation)
 
+    return "\n---\n".join(results), citations
+
+
+def format_all_hits(hits: list[dict]) -> tuple[str, list[dict]]:
+    formatters = {"docs": format_docs_hits, "issues": format_issues_hits, "code": format_code_hits}
+    results: list[str] = []
+    citations: list[dict] = []
+    for i, hit in enumerate(hits, 1):
+        source = hit["source"]
+        body, hit_citations = formatters[source]([hit], start=i)
+        heading, _, rest = body.partition("\n")
+        results.append(f"{heading}\n**Source:** {source}\n{rest}" if rest else f"{heading}\n**Source:** {source}")
+        hit_citations[0]["source"] = source
+        citations.extend(hit_citations)
     return "\n---\n".join(results), citations
 
 

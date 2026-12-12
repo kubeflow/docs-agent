@@ -4,13 +4,13 @@
   "agents": {
     "docs": {
       "prompt_file": "docs-agent-mcp/charts/docs-agent/files/docs-system-message.txt",
-      "tools": ["search_kubeflow_docs", "search_github_issues", "ask_user"],
+      "tools": ["search_kubeflow_docs", "search_github_issues", "search_kubeflow_all", "ask_user"],
       "max_calls": 1,
       "max_sentences": 3
     },
     "debug": {
       "prompt_file": "docs-agent-mcp/charts/docs-agent/files/debug-system-message.txt",
-      "tools": ["search_kubeflow_code", "search_github_issues", "search_kubeflow_docs", "ask_user"],
+      "tools": ["search_kubeflow_code", "search_github_issues", "search_kubeflow_docs", "search_kubeflow_all", "ask_user"],
       "max_calls": 3,
       "max_sentences": null,
       "no_paths": true
@@ -225,6 +225,9 @@
     {"id": "dbg-ans-missing-field", "agent": "debug", "group": "debug_grounding", "history": [{"user": "What is the default resumePolicy for a Katib Experiment?"}, {"tool": "search_kubeflow_code", "query": "Katib Experiment resumePolicy default", "fixture": "katib_random_yaml"}], "expect": {"type": "answer", "allow_retry": ["search_kubeflow_code", "search_kubeflow_docs"], "notfound": true, "must_not": ["resumePolicy: Never", "resumePolicy: LongRunning", "resumePolicy: FromVolume"]}},
     {"id": "dbg-ans-rpc", "agent": "debug", "group": "debug_grounding", "history": [{"user": "failed to create pipeline run: rpc error: code = Unavailable"}, {"tool": "search_github_issues", "query": "failed to create pipeline run rpc error Unavailable", "fixture": "kfp_rpc_unavailable"}], "expect": {"type": "answer", "must_any": ["memory", "OOM", "1Gi"]}},
     {"id": "dbg-ans-apiversion-trap", "agent": "debug", "group": "debug_grounding", "history": [{"user": "My Katib Experiment with apiVersion kubeflow.org/v1 is rejected. What apiVersion should it use?"}, {"tool": "search_kubeflow_code", "query": "Katib Experiment apiVersion", "fixture": "katib_random_yaml"}], "expect": {"type": "answer", "must_all": ["v1beta1"]}},
-    {"id": "dbg-ans-paths", "agent": "debug", "group": "debug_grounding", "history": [{"user": "Where is the Katib random search example and what does it set for maxTrialCount?"}, {"tool": "search_kubeflow_code", "query": "Katib random search example maxTrialCount", "fixture": "katib_random_yaml"}], "expect": {"type": "answer", "must_all": ["12"]}}
+    {"id": "dbg-ans-paths", "agent": "debug", "group": "debug_grounding", "history": [{"user": "Where is the Katib random search example and what does it set for maxTrialCount?"}, {"tool": "search_kubeflow_code", "query": "Katib random search example maxTrialCount", "fixture": "katib_random_yaml"}], "expect": {"type": "answer", "must_all": ["12"]}},
+    {"id": "fed-kserve-error-manifest", "agent": "docs", "group": "federated_routing", "q": "How do I fix this KServe InferenceService error, is there a known issue, and show me a working manifest?", "expect": {"type": "call", "tools": ["search_kubeflow_all"], "keep": ["kserve", "inferenceservice"]}},
+    {"id": "fed-katib-yaml-issue", "agent": "docs", "group": "federated_routing", "q": "Katib Experiment fails to start, is this a known issue and what does a working Experiment YAML look like?", "expect": {"type": "call", "tools": ["search_kubeflow_all"], "keep": ["katib", "experiment"]}},
+    {"id": "fed-pipeline-known-bug", "agent": "debug", "group": "federated_routing", "q": "Kubeflow Pipelines run fails with this error, check the docs, known issues and example code", "expect": {"type": "call", "tools": ["search_kubeflow_all"], "keep": ["pipelines"]}}
   ]
 }
