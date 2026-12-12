@@ -73,6 +73,55 @@ def test_retriever_output_summary():
     assert out == {"hit_count": 3, "top_scores": [0.8, 0.4], "mode": "hybrid", "intent": "howto"}
 
 
+def test_rerank_span_records_counts_not_bodies(recorder, monkeypatch):
+    import reranker_client
+
+    monkeypatch.setenv("RERANKER_URL", "http://reranker.test/rerank")
+    response = MagicMock()
+    response.json.return_value = [{"index": 1, "score": 0.9}, {"index": 0, "score": 0.2}]
+    monkeypatch.setattr(reranker_client.requests, "post", lambda *a, **k: response)
+    hits = [
+        {"distance": 3.0, "entity": {"content_text": "a" * 400}},
+        {"distance": 1.0, "entity": {"content_text": "b"}},
+    ]
+
+    reranker_client.rerank_hits("katib", hits)
+
+    (call,) = recorder
+    assert (call["type"], call["name"]) == ("span", "rerank_hits")
+    assert call["input"] == {"query": "katib"}
+    assert call["output"] == {"hit_count": 2, "reranked_count": 2, "fell_back": False}
+
+
+def test_rerank_span_flags_fallback(recorder, monkeypatch):
+    import reranker_client
+
+    monkeypatch.setenv("RERANKER_URL", "http://reranker.test/rerank")
+
+    def down(*a, **k):
+        raise reranker_client.requests.ConnectionError("down")
+
+    monkeypatch.setattr(reranker_client.requests, "post", down)
+    reranker_client.rerank_hits("katib", [{"distance": 1.0, "entity": {"content_text": "x"}}])
+
+    assert recorder[0]["output"] == {"hit_count": 1, "reranked_count": 0, "fell_back": True}
+
+
+def test_compress_span_records_chars_out(recorder):
+    import compressor
+
+    hits = [{"entity": {"content_text": f"Sentence {i} about Kubeflow Pipelines. " * 20}} for i in range(3)]
+    out = compressor.compress_hits("pipelines", hits, 500)
+
+    (call,) = recorder
+    assert (call["type"], call["name"]) == ("span", "compress_hits")
+    assert call["input"] == {"query": "pipelines", "max_chars": 500}
+    assert call["output"] == {
+        "hit_count": len(out),
+        "chars_out": sum(len(h["entity"]["content_text"]) for h in out),
+    }
+
+
 def test_mcp_tool_schemas_keep_their_parameters():
     import server
 
