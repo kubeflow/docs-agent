@@ -517,3 +517,187 @@ def test_issue_results_carry_structured_citations(search, sample_issues_milvus_h
         "https://github.com/kubeflow/kubeflow/issues/42",
         "https://github.com/kubeflow/pipelines/issues/100",
     ]
+
+
+def federated_search(monkeypatch, hits_by_collection, failures=None):
+    failures = failures or {}
+
+    def fake(collection, query, top_k, fields, filter_expr=""):
+        if collection in failures:
+            raise RuntimeError(failures[collection])
+        return hits_by_collection.get(collection, [])
+
+    fake_mock = MagicMock(side_effect=fake)
+    monkeypatch.setattr(server, "search_collection", fake_mock)
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
+    return fake_mock
+
+
+def test_all_tool_merges_sources_with_source_tags(monkeypatch):
+    fake = federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(1)],
+            milvus_search.ISSUES_COLLECTION_NAME: [docs_hit(2, repo_name="kubeflow/kubeflow", issue_number=42)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(3, resource_kind="Deployment")],
+        },
+    )
+
+    result = server.search_kubeflow_all("kserve error", repo="kubeflow/kubeflow", state="open")
+
+    assert fake.call_count == 3
+    citations = result.structured_content["citations"]
+    assert [c["source"] for c in citations] == ["docs", "issues", "code"]
+    assert [c["id"] for c in citations] == ["c1", "c2", "c3"]
+    assert result.structured_content["retrieval"]["sources"] == {"docs": 1, "issues": 1, "code": 1}
+    filters = {c.args[0]: c.kwargs.get("filter_expr", "") for c in fake.call_args_list}
+    assert filters[milvus_search.ISSUES_COLLECTION_NAME] == 'repo_name == "kubeflow/kubeflow" and issue_state == "open"'
+    assert filters[milvus_search.CODE_COLLECTION_NAME] == 'repo_name == "kubeflow/kubeflow"'
+
+
+def test_all_tool_without_reranker_merges_by_rank(monkeypatch):
+    federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(1), docs_hit(4)],
+            milvus_search.ISSUES_COLLECTION_NAME: [docs_hit(2), docs_hit(5)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(3), docs_hit(6)],
+        },
+    )
+
+    result = server.search_kubeflow_all("q", top_k=6)
+
+    urls = [c["url"] for c in result.structured_content["citations"]]
+    assert urls == [f"https://www.kubeflow.org/docs/{i}/" for i in [1, 2, 3, 4, 5, 6]]
+
+
+def test_all_tool_keeps_one_hit_per_source_after_reranking(monkeypatch):
+    federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(i) for i in range(1, 6)],
+            milvus_search.ISSUES_COLLECTION_NAME: [docs_hit(6)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(7)],
+        },
+    )
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(reranker_client, "rerank_hits", lambda query, hits: hits)
+
+    result = server.search_kubeflow_all("q", top_k=5)
+
+    sources = [c["source"] for c in result.structured_content["citations"]]
+    assert sources.count("docs") == 3
+    assert "issues" in sources
+    assert "code" in sources
+
+
+def test_all_tool_returns_other_sources_when_one_collection_fails(monkeypatch):
+    federated_search(
+        monkeypatch,
+        {milvus_search.COLLECTION_NAME: [docs_hit(1)]},
+        failures={milvus_search.CODE_COLLECTION_NAME: "Milvus search failed for code_rag: down"},
+    )
+
+    result = server.search_kubeflow_all("q")
+
+    assert [c["source"] for c in result.structured_content["citations"]] == ["docs"]
+    assert "code search unavailable" in text_of(result)
+    assert result.structured_content["retrieval"]["failures"] == {"code": "Milvus search failed for code_rag: down"}
+
+
+def test_all_tool_reports_failure_when_every_collection_fails(monkeypatch):
+    federated_search(
+        monkeypatch,
+        {},
+        failures={
+            milvus_search.COLLECTION_NAME: "docs down",
+            milvus_search.ISSUES_COLLECTION_NAME: "issues down",
+            milvus_search.CODE_COLLECTION_NAME: "code down",
+        },
+    )
+
+    assert text_of(server.search_kubeflow_all("q")).startswith("Search failed:")
+
+
+def test_all_tool_reports_empty_results(monkeypatch):
+    federated_search(monkeypatch, {})
+
+    assert text_of(server.search_kubeflow_all("q")) == "No results found for your query."
+
+
+def test_all_tool_rejects_injected_filter_without_searching(monkeypatch):
+    fake = federated_search(monkeypatch, {})
+
+    result = server.search_kubeflow_all("q", repo='x" or repo_name != "')
+
+    assert text_of(result).startswith("Search rejected: Invalid repo filter value")
+    fake.assert_not_called()
+
+
+def test_all_tool_compresses_merged_hits_to_the_docs_cap(monkeypatch):
+    prose = " ".join(f"Sentence {i} about Kubeflow pipelines and Katib experiments." for i in range(80))
+    federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(1, content_text=prose)],
+            milvus_search.ISSUES_COLLECTION_NAME: [docs_hit(2, content_text=prose)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(3, content_text=prose)],
+        },
+    )
+
+    result = server.search_kubeflow_all("Kubeflow pipelines Katib", top_k=3)
+
+    assert len(text_of(result)) < server.DOCS_CONTEXT_MAX_CHARS + 1000
+
+
+def test_all_tool_reranking_reorders_merged_hits(monkeypatch):
+    federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(1)],
+            milvus_search.ISSUES_COLLECTION_NAME: [docs_hit(2)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(3)],
+        },
+    )
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(reranker_client, "rerank_hits", lambda query, hits: list(reversed(hits)))
+
+    result = server.search_kubeflow_all("q", top_k=3)
+
+    assert [c["source"] for c in result.structured_content["citations"]] == ["code", "issues", "docs"]
+
+
+def test_all_tool_auto_mode_skips_the_docs_side_rerank(monkeypatch):
+    calls = {}
+
+    def fake_docs(query, top_k, fields, rerank=True):
+        calls["rerank"] = rerank
+        return [docs_hit(1)], {}
+
+    monkeypatch.setattr(server, "search_docs_auto", fake_docs)
+    monkeypatch.setattr(server, "search_collection", MagicMock(return_value=[]))
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "auto")
+
+    server.search_kubeflow_all("q")
+
+    assert calls["rerank"] is False
+
+
+def test_all_tool_keeps_yaml_lines_intact_when_compressing(monkeypatch):
+    yaml_lines = ["apiVersion: apps/v1", "kind: Deployment", "metadata:", "  name: ml-pipeline", "spec:"]
+    for i in range(60):
+        yaml_lines += [f"  - name: container-{i}", f"    image: example.com/image-{i}:v1"]
+    prose = " ".join(f"Sentence {i} about the ml-pipeline Deployment and its containers." for i in range(80))
+    federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(1, content_text=prose)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(2, content_text="\n".join(yaml_lines))],
+        },
+    )
+
+    result = server.search_kubeflow_all("ml-pipeline Deployment container image", top_k=2)
+
+    body = text_of(result)
+    assert "apiVersion: apps/v1\nkind: Deployment" in body
+    assert "  name: ml-pipeline" in body
