@@ -30,7 +30,9 @@ VERSION_NUMBER = re.compile(
 DOTTED_CONFIG_KEY = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,}\b", re.I)
 # "e.g." / "i.e." match DOTTED_CONFIG_KEY ("e.g"), but they are sentence
 # abbreviations, not config keys, and are common in conceptual questions.
-DOTTED_ABBREVIATION = re.compile(r"\b(?:e\.g\.?|i\.e\.?)", re.I)
+# Match only standalone abbreviations: not preceded by a word character or a
+# dot, so an i.e/e.g segment inside a real key (foo.i.e.enabled) is kept.
+DOTTED_ABBREVIATION = re.compile(r"(?<![\w.])(?:e\.g|i\.e)(?:\.|(?![.\w]))", re.I)
 ERROR_WORDS = re.compile(
     r"\b(?:error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
     re.I,

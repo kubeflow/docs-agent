@@ -136,6 +136,23 @@ def test_real_config_key_beside_abbreviation_stays_exact():
     assert plan.retrieval_mode == "bm25"
 
 
+# The abbreviation stripper must not remove i.e/e.g segments inside a real
+# dotted key: "foo.i.enabled" is a key, not "foo" plus the abbreviation "i.e".
+@pytest.mark.parametrize(
+    "query",
+    [
+        "How do I set foo.i.enabled?",
+        "How do I set foo.i.e.enabled?",
+        "How do I set foo.e.g.enabled?",
+    ],
+)
+def test_config_key_segments_that_look_like_abbreviations_stay_exact(query):
+    plan = pick_search_plan(query)
+
+    assert plan.intent == "exact"
+    assert plan.retrieval_mode == "bm25"
+
+
 @pytest.mark.parametrize("query", ["how does Katib tune hyperparameters", "explain the KServe architecture"])
 def test_conceptual_queries_use_hybrid_without_candidate_depth(query):
     plan = pick_search_plan(query)
