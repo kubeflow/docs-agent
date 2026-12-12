@@ -31,8 +31,11 @@ DOTTED_CONFIG_KEY = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,}\b", 
 # "e.g." / "i.e." match DOTTED_CONFIG_KEY ("e.g"), but they are sentence
 # abbreviations, not config keys, and are common in conceptual questions.
 # Match only standalone abbreviations: not preceded by a word character or a
-# dot, so an i.e/e.g segment inside a real key (foo.i.e.enabled) is kept.
-DOTTED_ABBREVIATION = re.compile(r"(?<![\w.])(?:e\.g|i\.e)(?:\.|(?![.\w]))", re.I)
+# dot (an ellipsis immediately before one still counts), so an i.e/e.g segment
+# inside a real key (foo.i.e.enabled) is kept. The final dot is consumed only
+# when not followed by a word character, so a key the abbreviation prefixes
+# (e.g.enabled) is also kept intact for the dotted-key check.
+DOTTED_ABBREVIATION = re.compile(r"(?:(?<![\w.])|(?<=\.\.\.))(?:e\.g|i\.e)(?:\.(?!\w)|(?![.\w]))", re.I)
 ERROR_WORDS = re.compile(
     r"\b(?:error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
     re.I,

@@ -120,6 +120,8 @@ def test_exact_version_config_key_or_error_uses_bm25(query):
         "How do I pass secrets to a pipeline step, e.g. an API token?",
         "Explain how caching works, i.e. when steps are skipped",
         "E.g. how do I cache pipeline steps?",
+        "How do I cache steps...e.g. with Redis?",
+        "Explain caching...i.e. when steps are skipped",
     ],
 )
 def test_sentence_abbreviations_do_not_trigger_exact_routing(query):
@@ -144,6 +146,9 @@ def test_real_config_key_beside_abbreviation_stays_exact():
         "How do I set foo.i.enabled?",
         "How do I set foo.i.e.enabled?",
         "How do I set foo.e.g.enabled?",
+        "How do I set e.g.enabled?",
+        "How do I set i.e.enabled?",
+        "How do I set ...e.g.enabled?",
     ],
 )
 def test_config_key_segments_that_look_like_abbreviations_stay_exact(query):
