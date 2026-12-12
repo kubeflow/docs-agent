@@ -414,8 +414,8 @@ def chunk_and_embed_code(
 
 
 @dsl.component(
-    base_image="docker.io/python:3.9",
-    packages_to_install=["pymilvus", "numpy"]
+    base_image="python:3.11-slim",
+    packages_to_install=["pymilvus==2.6.14", "numpy==2.2.6"]
 )
 def store_code_milvus(
     embedded_data: dsl.Input[dsl.Dataset],
