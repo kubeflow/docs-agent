@@ -55,6 +55,18 @@ def top_scores(hits: list[dict], limit: int = 5) -> list[float]:
     return scores
 
 
+def rerank_output(hits: list[dict]) -> dict[str, Any]:
+    reranked = sum(1 for hit in hits if hit.get("reranked"))
+    # fell_back: no hit carries a cross-encoder score, so the reranker failed
+    # (or is off) and the retrieval order was kept.
+    return {"hit_count": len(hits), "reranked_count": reranked, "fell_back": bool(hits) and reranked == 0}
+
+
+def compress_output(hits: list[dict]) -> dict[str, Any]:
+    chars = sum(len(str((hit.get("entity") or {}).get("content_text") or "")) for hit in hits)
+    return {"hit_count": len(hits), "chars_out": chars}
+
+
 def retriever_output(
     hits: list[dict],
     *,
