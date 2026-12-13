@@ -701,3 +701,34 @@ def test_all_tool_keeps_yaml_lines_intact_when_compressing(monkeypatch):
     body = text_of(result)
     assert "apiVersion: apps/v1\nkind: Deployment" in body
     assert "  name: ml-pipeline" in body
+
+
+def test_all_tool_isolates_non_runtime_errors_from_one_collection(monkeypatch):
+    def fake(collection, query, top_k, fields, filter_expr=""):
+        if collection == milvus_search.CODE_COLLECTION_NAME:
+            raise ValueError("describe collection failed")
+        return [docs_hit(1)] if collection == milvus_search.COLLECTION_NAME else []
+
+    monkeypatch.setattr(server, "search_collection", MagicMock(side_effect=fake))
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
+
+    result = server.search_kubeflow_all("q")
+
+    assert [c["source"] for c in result.structured_content["citations"]] == ["docs"]
+    assert result.structured_content["retrieval"]["failures"] == {"code": "describe collection failed"}
+
+
+def test_all_tool_drops_code_hit_whose_first_line_does_not_fit(monkeypatch):
+    prose = " ".join(f"Sentence {i} about Kubeflow pipelines and Katib experiments." for i in range(80))
+    federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(1, content_text=prose)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(2, content_text="x" * 5000)],
+        },
+    )
+
+    result = server.search_kubeflow_all("Kubeflow pipelines Katib", top_k=2)
+
+    assert [c["source"] for c in result.structured_content["citations"]] == ["docs"]
+    assert "xxxx" not in text_of(result)

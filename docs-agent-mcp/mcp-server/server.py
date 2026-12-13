@@ -221,7 +221,7 @@ def _compress_federated_hits(query: str, hits: list[dict], max_chars: int) -> li
     for hit in code_hits:
         text = hit["entity"].get("content_text", "")
         if len(text) > remaining:
-            text = text[:remaining].rsplit("\n", 1)[0]
+            text = text[:remaining].rsplit("\n", 1)[0] if "\n" in text[:remaining] else ""
         remaining -= len(text)
         compressed[id(hit)] = {**hit, "entity": {**hit["entity"], "content_text": text}}
     prose_budget = max_chars - (code_budget - remaining)
@@ -235,7 +235,8 @@ def _compress_federated_hits(query: str, hits: list[dict], max_chars: int) -> li
     result = []
     for hit in hits:
         if hit["source"] == "code":
-            result.append(compressed[id(hit)])
+            if compressed[id(hit)]["entity"].get("content_text") or not hit["entity"].get("content_text"):
+                result.append(compressed[id(hit)])
         elif not hit["entity"].get("content_text"):
             result.append(hit)
         elif prose_queue:
@@ -296,7 +297,7 @@ def search_kubeflow_all(
         for source, future in futures.items():
             try:
                 hits_by_source[source] = [{**hit, "source": source} for hit in future.result()]
-            except RuntimeError as exc:
+            except Exception as exc:
                 hits_by_source[source] = []
                 failures[source] = str(exc)
 

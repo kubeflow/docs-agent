@@ -156,3 +156,15 @@ def test_wrapped_sentence_is_not_cut():
         "Katib searches the latest reported `accuracy` metrics for each Trial.",
         "Check the metrics strategies example.",
     ]
+
+
+def test_reranker_client_returns_hits_on_invalid_json():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post") as mock_post:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.side_effect = ValueError("invalid json")
+        mock_post.return_value = mock_response
+
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            assert reranker_client.rerank_hits("query", hits) == hits
