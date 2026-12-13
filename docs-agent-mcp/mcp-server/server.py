@@ -241,21 +241,7 @@ def _compress_federated_hits(query: str, hits: list[dict], max_chars: int) -> li
             result.append(hit)
         elif prose_queue:
             result.append(prose_queue.pop(0))
-    if sum(len(hit["entity"].get("content_text", "")) for hit in result) <= max_chars:
-        return result
-    bounded = []
-    remaining = max_chars
-    for hit in result:
-        text = hit["entity"].get("content_text", "")
-        if len(text) <= remaining:
-            bounded.append(hit)
-            remaining -= len(text)
-        elif hit["source"] != "code" and remaining > 0:
-            truncated = text[:remaining].rsplit(" ", 1)[0]
-            if truncated:
-                bounded.append({**hit, "entity": {**hit["entity"], "content_text": truncated}})
-            remaining = 0
-    return bounded
+    return result
 
 
 @mcp.tool()

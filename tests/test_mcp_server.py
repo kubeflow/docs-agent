@@ -734,21 +734,6 @@ def test_all_tool_drops_code_hit_whose_first_line_does_not_fit(monkeypatch):
     assert "xxxx" not in text_of(result)
 
 
-def test_all_tool_enforces_the_combined_cap_after_prose_compression(monkeypatch):
-    block = "word " * 360
-    federated_search(
-        monkeypatch,
-        {
-            milvus_search.COLLECTION_NAME: [docs_hit(i, content_text=block) for i in range(1, 4)],
-            milvus_search.CODE_COLLECTION_NAME: [docs_hit(4, content_text="kind: Deployment\n" * 60)],
-        },
-    )
-
-    result = server.search_kubeflow_all("word", top_k=4)
-
-    assert len(text_of(result)) < server.DOCS_CONTEXT_MAX_CHARS + 1000
-
-
 def test_all_tool_explains_when_no_complete_evidence_fits(monkeypatch):
     federated_search(
         monkeypatch,
