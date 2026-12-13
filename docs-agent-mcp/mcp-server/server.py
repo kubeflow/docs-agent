@@ -241,7 +241,21 @@ def _compress_federated_hits(query: str, hits: list[dict], max_chars: int) -> li
             result.append(hit)
         elif prose_queue:
             result.append(prose_queue.pop(0))
-    return result
+    if sum(len(hit["entity"].get("content_text", "")) for hit in result) <= max_chars:
+        return result
+    bounded = []
+    remaining = max_chars
+    for hit in result:
+        text = hit["entity"].get("content_text", "")
+        if len(text) <= remaining:
+            bounded.append(hit)
+            remaining -= len(text)
+        elif hit["source"] != "code" and remaining > 0:
+            truncated = text[:remaining].rsplit(" ", 1)[0]
+            if truncated:
+                bounded.append({**hit, "entity": {**hit["entity"], "content_text": truncated}})
+            remaining = 0
+    return bounded
 
 
 @mcp.tool()
@@ -310,6 +324,11 @@ def search_kubeflow_all(
     hits = _select_federated_hits(ranked, top_k)
 
     hits = _compress_federated_hits(query, hits, DOCS_CONTEXT_MAX_CHARS)
+    if not hits:
+        return text_tool_result(
+            "No complete evidence fits the context budget for your query. "
+            "Try a narrower query or a single-source search tool."
+        )
     body, citations = format_all_hits(hits)
     if failures:
         body = f"Note: {', '.join(sorted(failures))} search unavailable.\n\n{body}"
