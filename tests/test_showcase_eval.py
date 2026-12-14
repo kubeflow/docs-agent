@@ -248,7 +248,6 @@ def test_sse_parser_joins_multiline_data_and_skips_comments():
     assert list(EVAL.iter_sse_events(stream)) == [{"result": {"final": True}}]
 
 
-
 def test_retrieval_gate_accepts_structured_citation_without_source_line():
     url = golden_row()["expected_source_urls"][0]
     output = json.dumps(
@@ -265,8 +264,6 @@ def test_retrieval_gate_accepts_structured_citation_without_source_line():
     assert result.missing_evidence == []
 
 
-
-
 def test_tool_source_gate_accepts_structured_content_citations_without_source_line():
     url = golden_row()["expected_source_urls"][0]
     event = {
@@ -277,9 +274,7 @@ def test_tool_source_gate_accepts_structured_content_citations_without_source_li
                         "kind": "data",
                         "data": {
                             "name": "search_kubeflow_code",
-                            "structuredContent": {
-                                "citations": [{"url": url, "file_path": "random.yaml"}]
-                            },
+                            "structuredContent": {"citations": [{"url": url, "file_path": "random.yaml"}]},
                         },
                     }
                 ]
@@ -292,7 +287,6 @@ def test_tool_source_gate_accepts_structured_content_citations_without_source_li
     assert len(payloads) == 1
     assert EVAL.source_urls_in_event(payloads[0]) == {url}
     assert EVAL.structured_citation_urls(payloads[0]) == {url}
-
 
 
 def test_answer_url_does_not_count_as_tool_source_citation():

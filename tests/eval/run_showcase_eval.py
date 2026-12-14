@@ -139,11 +139,7 @@ def score_retrieval(row: dict[str, Any], output: str) -> RetrievalResult:
     except (json.JSONDecodeError, TypeError):
         summary = output
     else:
-        summary = (
-            payload.get("markdown_summary", "")
-            if isinstance(payload, dict)
-            else output
-        )
+        summary = payload.get("markdown_summary", "") if isinstance(payload, dict) else output
 
     # Accept legacy Source lines and current structured MCP citations.
     sources = set(SOURCE_RE.findall(summary))
@@ -151,14 +147,10 @@ def score_retrieval(row: dict[str, Any], output: str) -> RetrievalResult:
     if isinstance(payload, dict):
         sources.update(structured_citation_urls(payload))
 
-    missing_sources = [
-        url for url in row["expected_source_urls"] if url not in sources
-    ]
+    missing_sources = [url for url in row["expected_source_urls"] if url not in sources]
 
     # Evidence coverage is diagnostic rather than a hard Gate 1 condition.
-    missing_evidence = [
-        value for value in row["must_appear_in_answer"] if value not in summary
-    ]
+    missing_evidence = [value for value in row["must_appear_in_answer"] if value not in summary]
 
     return RetrievalResult(
         row,
