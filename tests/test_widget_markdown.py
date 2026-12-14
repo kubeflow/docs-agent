@@ -122,6 +122,34 @@ def test_keeps_markdown_inside_inline_code_and_strips_prose_links():
     assert "<a " not in rendered
 
 
+@pytest.mark.parametrize(
+    ("info_string", "newline", "expected_lang"),
+    [
+        (" yaml", "\n", "yaml"),
+        ("bash  ", "\n", "bash"),
+        ("shell-session", "\n", "shell-session"),
+        ('yaml title="pipeline.yaml"', "\n", "yaml"),
+        ("yaml", "\r\n", "yaml"),
+        ('yaml" onclick="alert(1)', "\n", "yaml"),
+    ],
+)
+@pytest.mark.parametrize("streaming", [False, True])
+def test_commonmark_fence_info_strings_preserve_code_and_urls(info_string, newline, expected_lang, streaming):
+    closing_fence = "" if streaming else "```"
+    markdown = (
+        f"```{info_string}{newline}"
+        f"kubectl apply -f https://example.test/kubeflow/manifests.yaml{newline}"
+        f"{closing_fence}"
+    )
+
+    rendered = run_formatter(markdown, streaming=streaming)
+
+    assert f'<pre><code class="language-{expected_lang}">' in rendered
+    assert "kubectl apply -f https://example.test/kubeflow/manifests.yaml" in rendered
+    assert "onclick" not in rendered
+    assert "```" not in rendered
+
+
 def test_sse_parser_preserves_fragmented_tool_and_citation_events():
     tool_event = {
         "result": {
