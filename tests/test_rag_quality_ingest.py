@@ -334,8 +334,132 @@ def test_register_creates_new_recurring_runs_before_removing_old_ones(tmp_path, 
     assert (created["pipeline_id"], created["version_id"]) == ("pipe", "ver")
 
 
-def test_set_overrides_parse_json_values():
+def test_set_overrides_keep_values_as_text():
     assert ingest_schedule.parse_overrides(["collection_name=kubeflow_docs_staging", "prune_removed=false"]) == {
         "collection_name": "kubeflow_docs_staging",
-        "prune_removed": False,
+        "prune_removed": "false",
     }
+    assert ingest_schedule.parse_overrides(["exclude_paths="]) == {"exclude_paths": ""}
+    with pytest.raises(SystemExit):
+        ingest_schedule.parse_overrides(["prune_removed"])
+
+
+PARAMETER_TYPES = {
+    "milvus_port": "STRING",
+    "clean_rebuild_confirmation": "STRING",
+    "doc_type": "STRING",
+    "prune_removed": "BOOLEAN",
+    "updated_within_hours": "NUMBER_INTEGER",
+    "score_floor": "NUMBER_DOUBLE",
+    "repos_list": "LIST",
+}
+
+
+def test_set_overrides_follow_the_pipeline_parameter_types():
+    overrides = ingest_schedule.parse_overrides(
+        [
+            "milvus_port=19531",
+            "clean_rebuild_confirmation=1.10",
+            "doc_type=null",
+            "prune_removed=False",
+            "updated_within_hours=0",
+            "score_floor=0.5",
+            'repos_list=["kubeflow/website"]',
+        ]
+    )
+    assert ingest_schedule.coerce_overrides(overrides, PARAMETER_TYPES) == {
+        "milvus_port": "19531",
+        "clean_rebuild_confirmation": "1.10",
+        "doc_type": "null",
+        "prune_removed": False,
+        "updated_within_hours": 0,
+        "score_floor": 0.5,
+        "repos_list": ["kubeflow/website"],
+    }
+
+
+@pytest.mark.parametrize(
+    "pair",
+    ["prune_removed=yes", "updated_within_hours=1.5", "score_floor=high", "repos_list=[", "colection_name=x"],
+)
+def test_set_overrides_reject_values_the_pipeline_cannot_take(pair):
+    with pytest.raises(SystemExit):
+        ingest_schedule.coerce_overrides(ingest_schedule.parse_overrides([pair]), PARAMETER_TYPES)
+
+
+COMPILED_PIPELINE = """\
+pipelineInfo:
+  name: github-rag
+root:
+  inputDefinitions:
+    parameters:
+      collection_name:
+        defaultValue: kubeflow_docs
+        isOptional: true
+        parameterType: STRING
+      milvus_port:
+        defaultValue: '19530'
+        isOptional: true
+        parameterType: STRING
+      prune_removed:
+        defaultValue: true
+        isOptional: true
+        parameterType: BOOLEAN
+      target_tokens:
+        defaultValue: 400.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+---
+platforms:
+  kubernetes:
+    deploymentSpec: {}
+"""
+
+
+def test_pipeline_parameter_types_read_the_spec_document(tmp_path):
+    path = tmp_path / "docs.yaml"
+    path.write_text(COMPILED_PIPELINE)
+    assert ingest_schedule.pipeline_parameter_types(str(path)) == {
+        "collection_name": "STRING",
+        "milvus_port": "STRING",
+        "prune_removed": "BOOLEAN",
+        "target_tokens": "NUMBER_INTEGER",
+    }
+
+
+def test_run_once_sends_typed_overrides_with_the_compiled_package(tmp_path, monkeypatch):
+    def compile_pipeline(key, out_dir):
+        path = Path(out_dir) / f"{key}.yaml"
+        path.write_text(COMPILED_PIPELINE)
+        return str(path)
+
+    monkeypatch.setattr(ingest_schedule, "compile_pipeline", compile_pipeline)
+    config = ingest_schedule.load_config(
+        write_config(
+            tmp_path,
+            [
+                {
+                    "name": "docs-distribution",
+                    "pipeline": "docs",
+                    "cron": "0 30 2 * * *",
+                    "arguments": {"collection_name": "kubeflow_docs", "prune_removed": True},
+                }
+            ],
+        )
+    )
+    client = MagicMock()
+    client.create_run_from_pipeline_package.return_value = SimpleNamespace(run_id="run-1")
+
+    overrides = ingest_schedule.parse_overrides(
+        ["collection_name=kubeflow_docs_staging", "milvus_port=19531", "target_tokens=300"]
+    )
+    assert ingest_schedule.run_once(client, config, "docs-distribution", overrides) == "run-1"
+
+    call = client.create_run_from_pipeline_package.call_args.kwargs
+    assert call["arguments"] == {
+        "collection_name": "kubeflow_docs_staging",
+        "prune_removed": True,
+        "milvus_port": "19531",
+        "target_tokens": 300,
+    }
+    assert call["pipeline_file"].endswith("docs.yaml")

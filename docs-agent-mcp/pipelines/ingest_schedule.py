@@ -134,15 +134,17 @@ def register(client, config: dict, version: str) -> None:
         print(f"removed previous recurring run {run.display_name}")
 
 
-def run_once(client, config: dict, name: str, overrides: dict) -> str:
+def run_once(client, config: dict, name: str, overrides: dict[str, str]) -> str:
     schedule = next((s for s in config["schedules"] if s["name"] == name), None)
     if schedule is None:
         raise SystemExit(f"no schedule named {name!r}; have {[s['name'] for s in config['schedules']]}")
-    arguments = {**schedule.get("arguments", {}), **overrides}
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory() as out_dir:
+        package_path = compile_pipeline(schedule["pipeline"], out_dir)
+        typed = coerce_overrides(overrides, pipeline_parameter_types(package_path))
+        arguments = {**schedule.get("arguments", {}), **typed}
         result = client.create_run_from_pipeline_package(
-            pipeline_file=compile_pipeline(schedule["pipeline"], out_dir),
+            pipeline_file=package_path,
             arguments=arguments,
             run_name=f"{name}-manual-{stamp}",
             experiment_name=config["experiment"],
@@ -152,18 +154,61 @@ def run_once(client, config: dict, name: str, overrides: dict) -> str:
     return result.run_id
 
 
-def parse_overrides(pairs: list[str]) -> dict:
-    """key=value pairs; values are parsed as JSON when possible (true, 300, "text")."""
+def parse_overrides(pairs: list[str]) -> dict[str, str]:
+    """key=value pairs, values kept as text; run_once converts them with coerce_overrides."""
     overrides = {}
     for pair in pairs:
         key, sep, value = pair.partition("=")
         if not sep or not key:
             raise SystemExit(f"--set expects key=value, got {pair!r}")
-        try:
-            overrides[key] = json.loads(value)
-        except json.JSONDecodeError:
-            overrides[key] = value
+        overrides[key] = value
     return overrides
+
+
+def pipeline_parameter_types(package_path: str) -> dict[str, str]:
+    """Parameter name -> KFP type (STRING, BOOLEAN, NUMBER_INTEGER, ...) of a compiled pipeline.
+
+    Pipelines that use kfp.kubernetes compile to two YAML documents (pipeline spec, then
+    platform spec); the parameters are in the one with `root`.
+    """
+    import yaml
+
+    with open(package_path, encoding="utf-8") as f:
+        for doc in yaml.safe_load_all(f):
+            if isinstance(doc, dict) and "root" in doc:
+                parameters = (doc["root"].get("inputDefinitions") or {}).get("parameters") or {}
+                return {name: spec.get("parameterType", "STRING") for name, spec in parameters.items()}
+    raise ValueError(f"{package_path}: no pipeline spec with a root DAG")
+
+
+def coerce_overrides(overrides: dict[str, str], types: dict[str, str]) -> dict:
+    """Convert --set text to the type the pipeline declares for that parameter.
+
+    A str parameter keeps the text as given: --set milvus_port=19531 stays "19531" and
+    --set clean_rebuild_confirmation=1.10 stays "1.10" instead of becoming 1.1.
+    """
+    unknown = sorted(set(overrides) - set(types))
+    if unknown:
+        raise SystemExit(f"--set: no pipeline parameter named {', '.join(unknown)}; have {sorted(types)}")
+    typed = {}
+    for key, value in overrides.items():
+        kind = types[key]
+        try:
+            if kind == "STRING":
+                typed[key] = value
+            elif kind == "BOOLEAN":
+                if value.lower() not in ("true", "false"):
+                    raise ValueError(value)
+                typed[key] = value.lower() == "true"
+            elif kind == "NUMBER_INTEGER":
+                typed[key] = int(value)
+            elif kind == "NUMBER_DOUBLE":
+                typed[key] = float(value)
+            else:  # LIST, STRUCT
+                typed[key] = json.loads(value)
+        except ValueError as exc:  # json.JSONDecodeError is a ValueError
+            raise SystemExit(f"--set {key}={value!r}: pipeline expects {kind}") from exc
+    return typed
 
 
 def main(argv: list[str] | None = None) -> None:
