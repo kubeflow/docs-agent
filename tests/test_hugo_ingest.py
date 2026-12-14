@@ -1,4 +1,3 @@
-
 """Tests for production Hugo ingestion helpers."""
 
 import sys
@@ -8,7 +7,7 @@ PIPELINES_DIR = Path(__file__).parent.parent / "docs-agent-mcp" / "pipelines"
 sys.path.insert(0, str(PIPELINES_DIR))
 sys.path.insert(0, str(PIPELINES_DIR / "utils"))
 
-from hugo_ingest import parse_frontmatter, process_html_table
+from hugo_ingest import parse_frontmatter, process_html_table  # noqa: E402
 
 
 class TestParseFrontmatter:
@@ -106,11 +105,7 @@ class TestProcessHtmlTable:
 """
         result = process_html_table(html)
 
-        rows = [
-            line.strip()
-            for line in result.splitlines()
-            if line.strip().startswith("|")
-        ]
+        rows = [line.strip() for line in result.splitlines() if line.strip().startswith("|")]
 
         assert "| Project | Feature | Version |" in rows
         assert "| Kubeflow | Training |  |" in rows

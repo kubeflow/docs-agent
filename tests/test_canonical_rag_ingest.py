@@ -1,14 +1,28 @@
-"""Tests for Hugo shortcode stripping in the canonical (v4) ingest path."""
+"""Tests for the canonical (v4) ingest path: Hugo shortcode stripping, parsing and chunking."""
 
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
 PIPELINES_DIR = Path(__file__).parent.parent / "docs-agent-mcp" / "pipelines"
+sys.path.insert(0, str(PIPELINES_DIR))
 sys.path.insert(0, str(PIPELINES_DIR / "utils"))
 
-from canonical_rag_ingest import _strip_hugo_artifacts, parse_canonical_document  # noqa: E402
+import canonical_rag_ingest as ingest  # noqa: E402
+from canonical_rag_ingest import (  # noqa: E402
+    CanonicalBlock,
+    CanonicalDocument,
+    CanonicalSection,
+    LinkRef,
+    _split_table_by_tokens,
+    _strip_hugo_artifacts,
+    chunk_canonical_document,
+    estimate_tokens,
+    parse_canonical_document,
+    split_prose_by_tokens,
+)
 
 
 @pytest.mark.unit
@@ -54,28 +68,7 @@ Run the installer for {{% kf-latest-version %}} now.
     assert "Install > Prerequisites" in paths
     assert "You need Kubernetes 1.29 and kubectl." in text
     assert "{{" not in text
-"""Tests for canonical RAG document parsing and chunking."""
 
-import json
-import sys
-from pathlib import Path
-
-PIPELINES_DIR = Path(__file__).parent.parent / "docs-agent-mcp" / "pipelines"
-sys.path.insert(0, str(PIPELINES_DIR))
-sys.path.insert(0, str(PIPELINES_DIR / "utils"))
-
-import canonical_rag_ingest as ingest
-from canonical_rag_ingest import (
-    CanonicalBlock,
-    CanonicalDocument,
-    CanonicalSection,
-    LinkRef,
-    _split_table_by_tokens,
-    chunk_canonical_document,
-    estimate_tokens,
-    parse_canonical_document,
-    split_prose_by_tokens,
-)
 
 class TestLinkRef:
     """Tests for the LinkRef data class."""
@@ -90,8 +83,6 @@ class TestLinkRef:
             "text": "Kubeflow documentation",
             "url": "https://www.kubeflow.org/docs/",
         }
-
-
 
 
 class TestCanonicalBlock:
@@ -135,8 +126,6 @@ class TestCanonicalBlock:
             "admonition_type": "warning",
             "table_format": "gfm",
         }
-
-
 
 
 class TestCanonicalSection:
@@ -190,8 +179,6 @@ class TestCanonicalSection:
                 },
             ],
         }
-
-
 
 
 class TestCanonicalDocument:
@@ -273,8 +260,6 @@ class TestCanonicalDocument:
         }
 
 
-
-
 class TestParseCanonicalDocument:
     """Tests for parsing Markdown into a canonical document."""
 
@@ -323,8 +308,6 @@ Install Kubeflow on Linux.
         assert document.sections[0].blocks == []
 
 
-
-
 class TestCanonicalParsingBatch:
     """Additional tests for Markdown parsing."""
 
@@ -332,30 +315,17 @@ class TestCanonicalParsingBatch:
         content = '# Python\n\n```python\nprint("hello")\n```'
         doc = parse_canonical_document(content)
 
-        blocks = [
-            block
-            for section in doc.sections
-            for block in section.blocks
-        ]
+        blocks = [block for section in doc.sections for block in section.blocks]
         assert len(blocks) == 1
         assert blocks[0].block_type == "code_fence"
         assert blocks[0].language == "python"
         assert 'print("hello")' in blocks[0].content
 
     def test_parses_gfm_table(self):
-        content = (
-            "# Versions\n\n"
-            "| Name | Version |\n"
-            "| --- | --- |\n"
-            "| Python | 3.11 |\n"
-        )
+        content = "# Versions\n\n| Name | Version |\n| --- | --- |\n| Python | 3.11 |\n"
         doc = parse_canonical_document(content)
 
-        blocks = [
-            block
-            for section in doc.sections
-            for block in section.blocks
-        ]
+        blocks = [block for section in doc.sections for block in section.blocks]
         assert len(blocks) == 1
         assert blocks[0].block_type == "table"
         assert blocks[0].table_format == "gfm"
@@ -409,13 +379,7 @@ class TestCanonicalChunkingBatch:
             assert previous_words[-1] == current_words[0]
 
     def test_splits_table_and_preserves_header(self):
-        table = (
-            "| Name | Version |\n"
-            "| --- | --- |\n"
-            "| Python | 3.11 |\n"
-            "| Java | 21 |\n"
-            "| Go | 1.22 |\n"
-        )
+        table = "| Name | Version |\n| --- | --- |\n| Python | 3.11 |\n| Java | 21 |\n| Go | 1.22 |\n"
         chunks = _split_table_by_tokens(table, target_tokens=5)
 
         assert len(chunks) > 1
@@ -444,9 +408,7 @@ class TestCanonicalChunkingBatch:
                     "blocks": [
                         {
                             "block_type": "prose",
-                            "content": " ".join(
-                                f"word{i}" for i in range(30)
-                            ),
+                            "content": " ".join(f"word{i}" for i in range(30)),
                         }
                     ],
                 }
@@ -461,26 +423,18 @@ class TestCanonicalChunkingBatch:
         )
 
         assert len(chunks) > 1
-        assert all(
-            chunk["section_path"] == "Test Docs > Introduction"
-            for chunk in chunks
-        )
+        assert all(chunk["section_path"] == "Test Docs > Introduction" for chunk in chunks)
         assert all(chunk["chunk_type"] == "text" for chunk in chunks)
 
         for chunk in chunks:
-            assert chunk["estimated_tokens"] == estimate_tokens(
-                chunk["content_text"]
-            )
+            assert chunk["estimated_tokens"] == estimate_tokens(chunk["content_text"])
 
-        actual_words = [
-            word
-            for chunk in chunks
-            for word in chunk["content_text"].split()
-            if word.startswith("word")
-        ]
+        actual_words = [word for chunk in chunks for word in chunk["content_text"].split() if word.startswith("word")]
 
         expected_words = [f"word{i}" for i in range(30)]
         assert actual_words == expected_words
+
+
 class TestCanonicalMetadata:
     def test_builds_citation_url_for_docs_index(self):
         result = ingest.build_citation_url(
@@ -497,18 +451,12 @@ class TestCanonicalMetadata:
         assert result == "https://example.com/README.md"
 
     def test_infers_document_status(self):
-        assert ingest.infer_doc_status(
-            "components/pipelines/legacy-v1/guide.md"
-        ) == "deprecated"
+        assert ingest.infer_doc_status("components/pipelines/legacy-v1/guide.md") == "deprecated"
         assert ingest.infer_doc_status("docs/guide.md") == "active"
 
     def test_infers_document_type(self):
-        assert ingest.infer_doc_type(
-            "docs/guide.md", {"manualLink": "https://example.com"}
-        ) == "redirect"
-        assert ingest.infer_doc_type(
-            "content/en/docs/releases/kubeflow-v1.md", {}
-        ) == "release"
+        assert ingest.infer_doc_type("docs/guide.md", {"manualLink": "https://example.com"}) == "redirect"
+        assert ingest.infer_doc_type("content/en/docs/releases/kubeflow-v1.md", {}) == "release"
         assert ingest.infer_doc_type("content/en/docs/_index.md", {}) == "nav"
         assert ingest.infer_doc_type("content/en/docs/guide.md", {}) == "documentation"
 
@@ -525,10 +473,8 @@ class TestCanonicalMetadata:
         from datetime import datetime, timezone
 
         date_key = ingest.FRONTMATTER_RELEASE_DATE_KEYS[0]
-        source = f"Release date: 2024-03-15"
-        expected = int(
-            datetime(2024, 3, 15, tzinfo=timezone.utc).timestamp()
-        )
+        source = "Release date: 2024-03-15"
+        expected = int(datetime(2024, 3, 15, tzinfo=timezone.utc).timestamp())
 
         result = ingest.extract_release_date(
             doc_type="release",
@@ -585,12 +531,7 @@ class TestCanonicalMilvusRecords:
     def test_builds_redirect_record(self):
         file_data = {
             "path": "content/en/docs/old-page.md",
-            "content": (
-                "---\n"
-                "title: Old Page\n"
-                "manualLink: https://example.com/new-page\n"
-                "---\n"
-            ),
+            "content": ("---\ntitle: Old Page\nmanualLink: https://example.com/new-page\n---\n"),
         }
 
         records = ingest.build_milvus_records(
@@ -603,19 +544,12 @@ class TestCanonicalMilvusRecords:
         assert records[0]["doc_type"] == "redirect"
         assert records[0]["chunk_type"] == "redirect"
         assert records[0]["citation_url"] == "https://example.com/new-page"
-        assert records[0]["links"] == [
-            {"text": "Old Page", "url": "https://example.com/new-page"}
-        ]
+        assert records[0]["links"] == [{"text": "Old Page", "url": "https://example.com/new-page"}]
 
     def test_builds_navigation_record_without_content_blocks(self):
         file_data = {
             "path": "content/en/docs/_index.md",
-            "content": (
-                "---\n"
-                "title: Documentation Home\n"
-                "description: Main documentation page\n"
-                "---\n"
-            ),
+            "content": ("---\ntitle: Documentation Home\ndescription: Main documentation page\n---\n"),
         }
 
         records = ingest.build_milvus_records(

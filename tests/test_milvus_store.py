@@ -9,7 +9,7 @@ PIPELINES_DIR = Path(__file__).parent.parent / "docs-agent-mcp" / "pipelines"
 sys.path.insert(0, str(PIPELINES_DIR))
 sys.path.insert(0, str(PIPELINES_DIR / "utils"))
 
-import milvus_store as store
+import milvus_store as store  # noqa: E402
 
 
 class TestTruncateUtf8:
@@ -29,14 +29,10 @@ class TestTruncateUtf8:
 
 class TestCollectionNameValidation:
     def test_accepts_approved_collection_name(self):
-        store.validate_production_collection_name(
-            store.APPROVED_DOCS_COLLECTION
-        )
+        store.validate_production_collection_name(store.APPROVED_DOCS_COLLECTION)
 
     def test_accepts_approved_name_with_surrounding_whitespace(self):
-        store.validate_production_collection_name(
-            f"  {store.APPROVED_DOCS_COLLECTION}  "
-        )
+        store.validate_production_collection_name(f"  {store.APPROVED_DOCS_COLLECTION}  ")
 
     def test_rejects_unexpected_collection_name(self):
 
@@ -105,9 +101,7 @@ class TestMilvusUri:
         assert store.milvus_uri("localhost", "19530") == "http://localhost:19530"
 
     def test_strips_whitespace(self):
-        assert store.milvus_uri(" localhost ", " 19530 ") == (
-            "http://localhost:19530"
-        )
+        assert store.milvus_uri(" localhost ", " 19530 ") == ("http://localhost:19530")
 
     def test_rejects_missing_host(self):
 
@@ -149,9 +143,7 @@ class TestMilvusHealth:
 
 class TestSchemaVersion:
     def test_matches_v4_schema(self):
-        assert store.schema_version_matches(
-            "RAG lean hybrid collection (v=4)"
-        )
+        assert store.schema_version_matches("RAG lean hybrid collection (v=4)")
 
     def test_rejects_different_schema_version(self):
         assert not store.schema_version_matches("RAG collection (v=3)")
@@ -359,9 +351,7 @@ class TestChunkGithubJsonl:
 
 
 class TestEmbedChunkRecords:
-    def test_returns_empty_records_without_calling_embedding_service(
-        self, monkeypatch
-    ):
+    def test_returns_empty_records_without_calling_embedding_service(self, monkeypatch):
         def unexpected_call(*args, **kwargs):
             raise AssertionError("Embedding service should not be called")
 
@@ -461,10 +451,19 @@ class TestV4Schema:
         assert schema.description == store.SCHEMA_DESCRIPTION
         assert schema.auto_id is True
         assert set(fields) == {
-            "id", "document_id", "content_text", "vector",
-            "sparse_vector", "chunk_index", "citation_url",
-            "file_path", "title", "section_path", "doc_type",
-            "version", "release_date",
+            "id",
+            "document_id",
+            "content_text",
+            "vector",
+            "sparse_vector",
+            "chunk_index",
+            "citation_url",
+            "file_path",
+            "title",
+            "section_path",
+            "doc_type",
+            "version",
+            "release_date",
         }
         assert fields["id"].dtype == DataType.INT64
         assert fields["id"].is_primary is True
@@ -507,10 +506,7 @@ class TestV4IndexParams:
     def test_builds_dense_and_sparse_indexes(self):
         params = store.build_v4_index_params()
 
-        indexes = {
-            item.field_name: item.to_dict()
-            for item in params
-        }
+        indexes = {item.field_name: item.to_dict() for item in params}
 
         assert set(indexes) == {"vector", "sparse_vector"}
         assert indexes["vector"]["index_type"] == "FLAT"
@@ -606,9 +602,7 @@ def _write_embedded_jsonl(tmp_path, records):
 class TestStoreEmbeddedRecords:
     def test_creates_collection_inserts_records_and_returns_metrics(self, tmp_path):
         client = FakeMilvusClient()
-        path = _write_embedded_jsonl(
-            tmp_path, [_valid_embedded_record()]
-        )
+        path = _write_embedded_jsonl(tmp_path, [_valid_embedded_record()])
 
         metrics = store.store_embedded_records(
             path,
@@ -630,7 +624,6 @@ class TestStoreEmbeddedRecords:
         assert metrics["inserted_count"] == 1
         assert metrics["dense_index_ready"] is True
         assert metrics["sparse_index_ready"] is True
-
 
     def test_updates_existing_collection_by_deleting_old_document_chunks(self, tmp_path):
         client = FakeMilvusClient(collection_exists=True)
@@ -661,13 +654,10 @@ class TestStoreEmbeddedRecords:
         assert not any(call[0] == "create_collection" for call in client.calls if isinstance(call, tuple))
         assert metrics["inserted_count"] == 2
 
-
     def test_rejects_unapproved_collection_before_client_calls(self, tmp_path):
 
         client = FakeMilvusClient()
-        path = _write_embedded_jsonl(
-            tmp_path, [_valid_embedded_record()]
-        )
+        path = _write_embedded_jsonl(tmp_path, [_valid_embedded_record()])
 
         with pytest.raises(ValueError):
             store.store_embedded_records(
@@ -725,16 +715,13 @@ class TestStoreEmbeddedRecords:
 
         assert not client.collection_exists
 
-
     def test_rejects_existing_collection_with_incompatible_schema(self, tmp_path):
 
         client = FakeMilvusClient(
             collection_exists=True,
             description="Old documentation collection (v=3)",
         )
-        path = _write_embedded_jsonl(
-            tmp_path, [_valid_embedded_record()]
-        )
+        path = _write_embedded_jsonl(tmp_path, [_valid_embedded_record()])
 
         with pytest.raises(RuntimeError, match="incompatible schema"):
             store.store_embedded_records(
@@ -749,10 +736,7 @@ class TestStoreEmbeddedRecords:
             )
 
         assert not client.inserted_rows
-        assert not any(
-            isinstance(call, tuple) and call[0] == "insert"
-            for call in client.calls
-        )
+        assert not any(isinstance(call, tuple) and call[0] == "insert" for call in client.calls)
 
     def test_rejects_empty_embedded_dataset(self, tmp_path):
 
@@ -774,12 +758,9 @@ class TestStoreEmbeddedRecords:
 
         assert not client.collection_exists
 
-
     def test_clean_rebuild_drops_and_recreates_collection(self, tmp_path, monkeypatch):
         client = FakeMilvusClient(collection_exists=True)
-        path = _write_embedded_jsonl(
-            tmp_path, [_valid_embedded_record()]
-        )
+        path = _write_embedded_jsonl(tmp_path, [_valid_embedded_record()])
         monkeypatch.setenv(store.MAINTENANCE_LOCK_ENV, "test-maintenance-token")
 
         metrics = store.store_embedded_records(
@@ -802,9 +783,7 @@ class TestStoreEmbeddedRecords:
     def test_clean_rebuild_rejects_missing_confirmation(self, tmp_path, monkeypatch):
 
         client = FakeMilvusClient(collection_exists=True)
-        path = _write_embedded_jsonl(
-            tmp_path, [_valid_embedded_record()]
-        )
+        path = _write_embedded_jsonl(tmp_path, [_valid_embedded_record()])
         monkeypatch.setenv(store.MAINTENANCE_LOCK_ENV, "test-maintenance-token")
 
         with pytest.raises(ValueError):
@@ -819,7 +798,4 @@ class TestStoreEmbeddedRecords:
                 client=client,
             )
 
-        assert not any(
-            isinstance(call, tuple) and call[0] == "drop_collection"
-            for call in client.calls
-        )
+        assert not any(isinstance(call, tuple) and call[0] == "drop_collection" for call in client.calls)
