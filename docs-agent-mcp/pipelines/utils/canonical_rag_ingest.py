@@ -41,6 +41,9 @@ GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
 # with a fence marker and the line ends after its info string; it closes only on
 # a line that starts with a matching marker followed by a cell separator.
 CELL_FENCE_OPEN_RE = re.compile(r"\|[ \t]*(`{3,}|~{3,})[^`~|]*$")
+# A GFM delimiter row such as "| --- | :-: |". A table row followed by one of
+# these starts a new table, which no open cell can continue into.
+GFM_DELIMITER_ROW_RE = re.compile(r"^\s*\|\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",
     re.DOTALL | re.IGNORECASE,
@@ -280,10 +283,12 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     A row whose last cell opens a fenced code block continues, with blank lines
     and indentation kept, until a matching closer followed by ``|``. If no valid
     closer is found, the row is kept to its first line so a stray fence marker
-    cannot swallow the rest of the document. The search also stops at a later
-    table row that opens a fenced cell with the same fence character and at least
-    as many characters, because only such a row could supply a competing closer;
-    an unclosed cell therefore cannot borrow a later table's closer. Shorter or
+    cannot swallow the rest of the document. The search also stops at the start
+    of a new table (a ``|`` row followed by a ``| --- |`` delimiter row),
+    whatever fence that table's cells use, and at a later table row that opens a
+    fenced cell with the same fence character and at least as many characters.
+    An unclosed cell therefore cannot borrow a later table's closer, even when a
+    shorter opener there is followed by a longer closer. Shorter or
     other-character fences, delimiter-shaped lines such as ``---|---`` and other
     row-shaped text stay part of the cell, as CommonMark nesting allows.
     """
@@ -296,6 +301,8 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     while end < len(lines):
         line = lines[end].rstrip()
         if GFM_TABLE_ROW_RE.match(line):
+            if end + 1 < len(lines) and GFM_DELIMITER_ROW_RE.match(lines[end + 1]):
+                break
             inner = _cell_fence_opener(line)
             if inner is not None and inner[0] == marker[0] and len(inner) >= len(marker):
                 break

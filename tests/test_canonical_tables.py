@@ -142,6 +142,18 @@ def test_unclosed_cell_does_not_borrow_a_later_tables_closer():
     assert next_blocks == [("table", "| b |\n| --- |\n| ~~~python\ny = 2\n~~~ |")]
 
 
+def test_unclosed_cell_does_not_borrow_a_longer_closer_after_a_shorter_opener():
+    # The later table opens a shorter fence but closes it with a longer one, so
+    # the fence-length rule alone would let that closer end the first cell.
+    text = "| A |\n| --- |\n| ~~~~python\nx = 1\n\n# Next\n\n| B |\n| --- |\n| ~~~python\ny = 2\n~~~~ |\n"
+    doc = canonical_rag_ingest.parse_canonical_document(text)
+
+    assert [s.heading for s in doc.sections] == ["", "Next"]
+    assert doc.sections[0].blocks[0].content == "| A |\n| --- |\n| ~~~~python"
+    next_blocks = [(b.block_type, b.content) for b in doc.sections[1].blocks]
+    assert next_blocks == [("table", "| B |\n| --- |\n| ~~~python\ny = 2\n~~~~ |")]
+
+
 def test_delimiter_shaped_lines_inside_a_closed_cell_stay_in_the_row():
     fence = "~" * 3
     row = f"| {fence}text\na | b\n---|---\n| --- |\n1 | 2\n{fence} |"
