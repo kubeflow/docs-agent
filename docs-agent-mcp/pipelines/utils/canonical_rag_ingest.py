@@ -569,13 +569,15 @@ def _utf8_fit(text: str, limit: int) -> int:
     return len(text)
 
 
-def _line_segments(line: str, step: int, keep: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
+def _line_segments(line: str, step: int, keep: Sequence[tuple[int, int]], span_limit: int | None = None) -> list[tuple[int, int]]:
     """Cut ``line`` into ``(start, end)`` spans of at most ``step`` UTF-8 bytes.
 
     A cut never falls inside a span listed in ``keep`` (a fence opener or closer)
     when that span fits in one segment, so fence syntax is not broken apart.
     """
     segments: list[tuple[int, int]] = []
+    if span_limit is None:
+        span_limit = step
     start = 0
     while start < len(line):
         end = start + _utf8_fit(line[start:], step)
@@ -583,7 +585,7 @@ def _line_segments(line: str, step: int, keep: Sequence[tuple[int, int]]) -> lis
             if low < end < high:
                 if low > start:
                     end = low
-                elif _utf8_len(line[start:high]) <= step:
+                elif _utf8_len(line[start:high]) <= span_limit:
                     end = high
         segments.append((start, end))
         start = end
@@ -664,7 +666,7 @@ def _split_oversized_row(prefix: str, row: str, budget: int, *, fences: bool = T
         reopen_size = max((_utf8_len(r) for r in (reopen, new_reopen) if r), default=0)
         step = max(room - reopen_size - 1 - (widest + 1 if widest else 0), 1)
 
-        for low, high in _line_segments(line, step, keep):
+        for low, high in _line_segments(line, step, keep, span_limit=max(room - max(reopen_size, widest) - 1, step)):
             after, after_reopen = marker, reopen
             if close_at is not None and high >= close_at:
                 after, after_reopen = None, None

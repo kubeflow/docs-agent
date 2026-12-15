@@ -353,3 +353,20 @@ def test_short_rows_after_a_split_wide_header_reach_storage():
     assert len(body) == 1
     assert canonical_rag_ingest.is_badge_only_chunk(body[0]["content_text"])  # would have been dropped
     assert all("split_row" not in r for r in records)  # internal marker is not stored
+
+
+
+def test_long_fence_marker_on_a_long_line_is_never_cut():
+    import re
+
+    fence = "~" * 700
+    header = "| Code |\n| --- |"
+    first = "| " + "a" * 3290 + " | " + fence + "text"  # a 4000-character line ending in an opener
+    row = first + "\nprint(1)\n" + fence + " |"
+    pieces = canonical_rag_ingest._split_table_by_tokens(f"{header}\n{row}", target_tokens=10_000)
+
+    assert len(pieces) > 1
+    assert all(_utf8(piece) <= canonical_rag_ingest.MAX_CONTENT_TEXT_CHARS for piece in pieces)
+    for piece in pieces:
+        assert all(len(run) == 700 for run in re.findall(r"~+", piece))  # no half markers
+    assert sum(piece.count("a") for piece in pieces) == 3290
