@@ -1,6 +1,6 @@
 # Pre-merge eval, part 1: deploys a pull request labelled `eval` (added by /eval, see
 # .github/workflows/pr-eval.yaml) into the shared preview namespace. One PR at a time:
-# the /eval workflow refuses while another PR holds the label. Removing the label
+# the /eval workflow queues other requests while a PR holds the label. Removing the label
 # deletes the Application but keeps what it deployed: every preview uses the same
 # names in the same namespace, and the next PR's Application takes those objects over.
 # Deleting them instead races with that takeover and can leave the Agents stuck

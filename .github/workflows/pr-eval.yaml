@@ -4,20 +4,29 @@
 # result here (deploy/argocd/apps/docs-agent-preview.yaml, docs-agent-pr-eval.yaml).
 #
 # Not a PR check: the eval needs the shared GPU model, so it runs only when asked.
-# Only OWNERS approvers (or repo admins/maintainers) can start it, and only one PR at a
-# time holds the preview. The commit evaluated is the PR head at the time of /eval,
-# pinned in the label `eval-sha:<sha>`; later pushes need a new /eval. Each /eval also
-# gets its own `eval-run:<run id>` label, so a second /eval on the same commit starts a
-# new Job instead of finding the old one.
+# Only OWNERS approvers and reviewers (or repo admins/maintainers) can start it.
+#
+# One PR at a time holds the preview; other requests wait in a queue and start by
+# themselves, oldest first (.github/scripts/pr_eval_queue.py). The commit evaluated is the
+# PR head at the time of /eval, pinned in the label `eval-next:<sha>` while it waits and
+# `eval-sha:<sha>` while it runs; later pushes need a new /eval. Each run also gets its own
+# `eval-run:<run id>` label, so a second /eval on the same commit starts a new Job instead
+# of finding the old one.
+#
+# Jobs: `request` stores a /eval, `release` ends an eval, `start` starts the oldest request
+# if the preview is free. `start` runs after either of the others, and every 30 minutes in
+# case an eval died without a report.
 #
 # The `release` job ends an eval: when the eval Job's report (or its "could not run"
 # notice) is posted, it removes the labels with this workflow's token. The Job's own
-# token only needs to comment, and the preview is free for the next /eval right away.
+# token only needs to comment, and the next request starts right away.
 name: PR eval
 
 on:
   issue_comment:
     types: [created]
+  schedule:
+    - cron: "*/30 * * * *"
 
 permissions: {}
 
@@ -29,20 +38,19 @@ env:
   STALE_HOURS: "3"
 
 jobs:
-  eval:
+  request:
     if: >-
       github.event.issue.pull_request &&
       (github.event.comment.body == '/eval' || startsWith(github.event.comment.body, '/eval '))
     runs-on: ubuntu-latest
-    # Job-level, so ordinary PR comments (skipped above) never queue behind or cancel it.
-    concurrency:
-      group: pr-eval
-      cancel-in-progress: false
+    # No concurrency group: GitHub keeps only one waiting run per group and cancels the
+    # others, which would lose requests.
     permissions:
       contents: read
-      packages: write
       issues: write
       pull-requests: write
+    outputs:
+      ok: ${{ steps.auth.outputs.ok }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PR: ${{ github.event.issue.number }}
@@ -58,12 +66,12 @@ jobs:
         id: auth
         run: |
           set -euo pipefail
-          approvers=$(python3 -c 'import yaml; print(" ".join(yaml.safe_load(open("OWNERS")).get("approvers", [])))')
+          owners=$(python3 -c 'import yaml; o = yaml.safe_load(open("OWNERS")); print(" ".join((o.get("approvers") or []) + (o.get("reviewers") or [])))')
           permission=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${ACTOR}/permission" --jq .permission 2>/dev/null || echo none)
-          if [[ " ${approvers,,} " == *" ${ACTOR,,} "* || "$permission" == admin || "$permission" == maintain ]]; then
+          if [[ " ${owners,,} " == *" ${ACTOR,,} "* || "$permission" == admin || "$permission" == maintain ]]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::${ACTOR} is not an OWNERS approver; ignoring /eval"
+            echo "::notice::${ACTOR} is not an OWNERS approver or reviewer; ignoring /eval"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -71,106 +79,9 @@ jobs:
         if: steps.auth.outputs.ok == 'true'
         run: gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${{ github.event.comment.id }}/reactions" -f content=eyes >/dev/null
 
-      - name: Check the preview is free
-        id: free
+      - name: Queue the eval
         if: steps.auth.outputs.ok == 'true'
-        run: |
-          set -euo pipefail
-          # Removes the eval labels from PR $1, which ends its eval in Argo CD.
-          release() {
-            local labels
-            labels=$(gh pr view "$1" --repo "$GITHUB_REPOSITORY" --json labels \
-              --jq '[.labels[].name | select(. == env.LABEL or startswith("eval-sha:") or startswith("eval-run:"))] | join(",")')
-            [[ -z "$labels" ]] || gh pr edit "$1" --repo "$GITHUB_REPOSITORY" --remove-label "$labels"
-          }
-          free=true
-          for n in $(gh pr list --repo "$GITHUB_REPOSITORY" --label "$LABEL" --state open --json number --jq '.[].number'); do
-            since=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${n}/events" --paginate \
-              --jq ".[] | select(.event == \"labeled\" and .label.name == \"${LABEL}\") | .created_at" | tail -1)
-            sha=$(gh pr view "$n" --repo "$GITHUB_REPOSITORY" --json labels \
-              --jq '.labels[].name | select(startswith("eval-sha:")) | ltrimstr("eval-sha:")' | head -1)
-            # A report for the pinned commit posted after the label means the eval is
-            # done and only the labels were left behind (the release job did not run).
-            reported=$(SINCE="${since:-}" SHA8="${sha:0:8}" gh api "repos/${GITHUB_REPOSITORY}/issues/${n}/comments" --paginate \
-              --jq '[.[] | select((.body | startswith(env.REPORT_MARKER)) and (env.SHA8 != "") and (.body | contains("`" + env.SHA8 + "`")) and .created_at >= env.SINCE)] | length' \
-              | awk '{s += $1} END {print s + 0}')
-            age=$(( $(date +%s) - $(date -d "${since:-now}" +%s) ))
-            if (( reported > 0 )); then
-              release "$n"
-            elif (( age > STALE_HOURS * 3600 )); then
-              release "$n"
-              gh pr comment "$n" --repo "$GITHUB_REPOSITORY" --body "The eval of this PR did not finish within ${STALE_HOURS} hours and was abandoned; a maintainer can run \`/eval\` again."
-            elif [[ "$n" == "$PR" ]]; then
-              gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "An eval of this PR is already running; its report will be posted here."
-              free=false
-            else
-              gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "The preview is busy with #${n}. Comment \`/eval\` again once that report is posted."
-              free=false
-            fi
-          done
-          echo "ok=${free}" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve the PR head
-        id: head
-        if: steps.free.outputs.ok == 'true'
-        run: |
-          set -euo pipefail
-          sha=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
-          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          # The ApplicationSets derive the same tag from the eval-sha label (first 8 characters).
-          echo "image=ghcr.io/${owner}/mcp-kubeflow-docs:pr-${PR}-${sha::8}" >> "$GITHUB_OUTPUT"
-
-      # The PR's code is only built here, never run with credentials: no token is
-      # persisted in the checkout, and the registry login happens after the build.
-      - name: Check out the PR
-        if: steps.free.outputs.ok == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.head.outputs.sha }}
-          path: pr
-          persist-credentials: false
-
-      - name: Build the MCP image
-        if: steps.free.outputs.ok == 'true'
-        run: docker build -t "${{ steps.head.outputs.image }}" -f pr/docs-agent-mcp/mcp-server/Dockerfile pr/docs-agent-mcp/mcp-server
-
-      - name: Push the MCP image
-        if: steps.free.outputs.ok == 'true'
-        run: |
-          set -euo pipefail
-          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "${{ steps.head.outputs.image }}"
-          docker logout ghcr.io
-
-      - name: Hand over to Argo CD
-        if: steps.free.outputs.ok == 'true'
-        run: |
-          set -euo pipefail
-          sha="${{ steps.head.outputs.sha }}"
-          # Only one eval runs at a time, so any older eval-sha/eval-run label is finished with.
-          for prefix in eval-sha: eval-run:; do
-            for old in $(gh label list --repo "$GITHUB_REPOSITORY" --search "$prefix" --limit 100 --json name --jq ".[].name | select(startswith(\"$prefix\"))"); do
-              gh label delete "$old" --repo "$GITHUB_REPOSITORY" --yes
-            done
-          done
-          gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color 5319e7 \
-            --description "Pre-merge eval running (/eval)" 2>/dev/null || true
-          gh label create "eval-sha:${sha}" --repo "$GITHUB_REPOSITORY" --color ededed \
-            --description "Commit under /eval for #${PR}"
-          # Names the eval Job, so a repeated /eval on the same commit is a new Job.
-          gh label create "eval-run:${GITHUB_RUN_ID}" --repo "$GITHUB_REPOSITORY" --color ededed \
-            --description "/eval run for #${PR}"
-          # The pins first: the ApplicationSets act once `eval` is present.
-          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "eval-sha:${sha},eval-run:${GITHUB_RUN_ID}"
-          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "Eval of \`${sha::8}\` requested by @${ACTOR}. Argo CD deploys it to the preview within a few minutes; the comparison with main is posted here when the run finishes (usually 10–20 minutes)."
-
-      - name: Report a failed start
-        if: failure() && steps.free.outputs.ok == 'true'
-        run: |
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
-            --body "Could not start the eval: see ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+        run: python3 .github/scripts/pr_eval_queue.py request
 
   # Ends an eval once the eval Job has reported on the PR. The Job comments with a
   # personal token (Secret pr-eval-github), so its comment triggers this workflow; a
@@ -223,3 +134,104 @@ jobs:
             --jq '[.labels[].name | select(. == env.LABEL or startswith("eval-sha:") or startswith("eval-run:"))] | join(",")')
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$labels"
           echo "Released the preview: removed ${labels} from #${PR}"
+
+  start:
+    needs: [request, release]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'schedule' || needs.request.outputs.ok == 'true' || needs.release.result == 'success')
+    runs-on: ubuntu-latest
+    # Job-level, so ordinary PR comments (skipped above) never wait behind it. A waiting
+    # run may be cancelled by a newer one; that one starts the same oldest request.
+    concurrency:
+      group: pr-eval
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      # The default branch, not the PR: the queue script is run from here.
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Pick the oldest request if the preview is free
+        id: next
+        run: python3 .github/scripts/pr_eval_queue.py next
+
+      - name: Name the image
+        id: image
+        if: steps.next.outputs.ok == 'true'
+        env:
+          PR: ${{ steps.next.outputs.pr }}
+          SHA: ${{ steps.next.outputs.sha }}
+        run: |
+          set -euo pipefail
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          # The ApplicationSets derive the same tag from the eval-sha label (first 8 characters).
+          echo "name=ghcr.io/${owner}/mcp-kubeflow-docs:pr-${PR}-${SHA::8}" >> "$GITHUB_OUTPUT"
+
+      # The PR's code is only built here, never run with credentials: no token is
+      # persisted in the checkout, and the registry login happens after the build.
+      - name: Check out the PR
+        if: steps.next.outputs.ok == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.next.outputs.sha }}
+          path: pr
+          persist-credentials: false
+
+      - name: Build the MCP image
+        if: steps.next.outputs.ok == 'true'
+        run: docker build -t "${{ steps.image.outputs.name }}" -f pr/docs-agent-mcp/mcp-server/Dockerfile pr/docs-agent-mcp/mcp-server
+
+      - name: Push the MCP image
+        if: steps.next.outputs.ok == 'true'
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "${{ steps.image.outputs.name }}"
+          docker logout ghcr.io
+
+      - name: Hand over to Argo CD
+        if: steps.next.outputs.ok == 'true'
+        env:
+          PR: ${{ steps.next.outputs.pr }}
+          SHA: ${{ steps.next.outputs.sha }}
+          ACTOR: ${{ steps.next.outputs.actor }}
+        run: |
+          set -euo pipefail
+          # Only one eval runs at a time, so any older eval-sha/eval-run label is finished with.
+          for prefix in eval-sha: eval-run:; do
+            for old in $(gh label list --repo "$GITHUB_REPOSITORY" --search "$prefix" --limit 100 --json name --jq ".[].name | select(startswith(\"$prefix\"))"); do
+              gh label delete "$old" --repo "$GITHUB_REPOSITORY" --yes
+            done
+          done
+          gh label create "$LABEL" --repo "$GITHUB_REPOSITORY" --color 5319e7 \
+            --description "Pre-merge eval running (/eval)" 2>/dev/null || true
+          gh label create "eval-sha:${SHA}" --repo "$GITHUB_REPOSITORY" --color ededed \
+            --description "Commit under /eval for #${PR}"
+          # Names the eval Job, so a repeated /eval on the same commit is a new Job.
+          gh label create "eval-run:${GITHUB_RUN_ID}" --repo "$GITHUB_REPOSITORY" --color ededed \
+            --description "/eval run for #${PR}"
+          # The pins first: the ApplicationSets act once `eval` is present.
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "eval-sha:${SHA},eval-run:${GITHUB_RUN_ID}"
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$LABEL"
+          python3 .github/scripts/pr_eval_queue.py done
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "Eval of \`${SHA::8}\` requested by @${ACTOR:-unknown}. Argo CD deploys it to the preview within a few minutes; the comparison with main is posted here when the run finishes (usually 10–20 minutes)."
+
+      - name: Report a failed start
+        if: failure() && steps.next.outputs.ok == 'true'
+        env:
+          PR: ${{ steps.next.outputs.pr }}
+          SHA: ${{ steps.next.outputs.sha }}
+        run: |
+          # Dropped, not retried: a PR that does not build must not block the queue.
+          python3 .github/scripts/pr_eval_queue.py done
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
+            --body "Could not start the eval: see ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
