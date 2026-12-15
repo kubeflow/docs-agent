@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import sys
+from contextlib import redirect_stdout
+from types import ModuleType, SimpleNamespace
 from pathlib import Path
 
 
@@ -12,6 +14,15 @@ SPEC = importlib.util.spec_from_file_location("run_showcase_eval", EVAL_PATH)
 EVAL = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = EVAL
 SPEC.loader.exec_module(EVAL)
+
+
+def run_snippet_in_process(command, **kwargs):
+    """Stand in for `kubectl exec ... python -c`: run the snippet here and return its stdout."""
+    snippet = command[command.index("-c") + 1]
+    output = io.StringIO()
+    with redirect_stdout(output):
+        exec(snippet, {})
+    return SimpleNamespace(stdout=output.getvalue())
 
 
 def golden_row():
@@ -244,3 +255,146 @@ def test_final_message_wins_over_partial_stream_fragments():
 def test_sse_parser_joins_multiline_data_and_skips_comments():
     stream = io.BytesIO(b': keepalive\n\ndata: {"result":\ndata: {"final": true}}\n\ndata: [DONE]\n\n')
     assert list(EVAL.iter_sse_events(stream)) == [{"result": {"final": True}}]
+
+
+def test_retrieval_gate_accepts_structured_citation_without_source_line():
+    url = golden_row()["expected_source_urls"][0]
+    output = json.dumps(
+        {
+            "markdown_summary": "apiVersion: kubeflow.org/v1beta1\nkind: Experiment",
+            "citations": [{"url": url, "file_path": "random.yaml"}],
+        }
+    )
+
+    result = EVAL.score_retrieval(golden_row(), output)
+
+    assert result.passed
+    assert result.missing_sources == []
+    assert result.missing_evidence == []
+
+
+def test_tool_source_gate_accepts_structured_content_citations_without_source_line():
+    url = golden_row()["expected_source_urls"][0]
+    event = {
+        "result": {
+            "message": {
+                "parts": [
+                    {
+                        "kind": "data",
+                        "data": {
+                            "name": "search_kubeflow_code",
+                            "structuredContent": {"citations": [{"url": url, "file_path": "random.yaml"}]},
+                        },
+                    }
+                ]
+            }
+        }
+    }
+
+    payloads = list(EVAL.widget_tool_result_payloads(event))
+
+    assert len(payloads) == 1
+    assert EVAL.source_urls_in_event(payloads[0]) == {url}
+    assert EVAL.structured_citation_urls(payloads[0]) == {url}
+
+
+def test_answer_url_does_not_count_as_tool_source_citation():
+    url = golden_row()["expected_source_urls"][0]
+
+    answer_text = f"I found the documentation here: {url}"
+
+    assert EVAL.source_urls_in_event(answer_text) == set()
+
+
+def test_run_mcp_search_serializes_structured_tool_result(monkeypatch):
+    source_url = "https://github.com/kubeflow/katib/blob/master/random.yaml"
+    answer = "apiVersion: kubeflow.org/v1beta1\nkind: Experiment"
+
+    fake_server = ModuleType("server")
+    fake_server.search_kubeflow_code = lambda query, top_k: SimpleNamespace(
+        content=[SimpleNamespace(text=answer)],
+        structured_content={"citations": [{"url": source_url}]},
+    )
+    monkeypatch.setitem(sys.modules, "server", fake_server)
+    monkeypatch.setattr(EVAL.subprocess, "run", run_snippet_in_process)
+
+    output = EVAL.run_mcp_search(
+        golden_row(),
+        namespace="kubeflow",
+        deployment="docs-agent",
+        top_k=5,
+    )
+
+    payload = json.loads(output)
+    assert payload["markdown_summary"] == answer
+    assert payload["citations"] == [{"url": source_url}]
+
+    result = EVAL.score_retrieval(golden_row(), output)
+    assert result.passed
+    assert result.missing_evidence == []
+
+
+def test_retrieval_gate_reads_json_printed_after_tool_log_lines(monkeypatch):
+    source_url = "https://github.com/kubeflow/katib/blob/master/random.yaml"
+    answer = "apiVersion: kubeflow.org/v1beta1\nkind: Experiment"
+
+    def search_kubeflow_code(query, top_k):
+        # rerank_hits prints this to stdout before the snippet prints its JSON.
+        print("Reranker: scored and reordered 5 hits via cross-encoder")
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=answer)],
+            structured_content={"citations": [{"url": source_url}]},
+        )
+
+    fake_server = ModuleType("server")
+    fake_server.search_kubeflow_code = search_kubeflow_code
+    monkeypatch.setitem(sys.modules, "server", fake_server)
+    monkeypatch.setattr(EVAL.subprocess, "run", run_snippet_in_process)
+
+    output = EVAL.run_mcp_search(
+        golden_row(),
+        namespace="kubeflow",
+        deployment="docs-agent",
+        top_k=5,
+    )
+    assert output.startswith("Reranker: scored and reordered")
+
+    result = EVAL.score_retrieval(golden_row(), output)
+
+    assert result.passed
+    assert result.source_urls == {source_url}
+    assert result.output == answer
+    assert result.missing_evidence == []
+
+
+def test_widget_tool_payloads_skip_citations_in_tool_call_arguments():
+    tool_url = golden_row()["expected_source_urls"][0]
+    model_url = "https://www.kubeflow.org/docs/written-by-the-model/"
+    call = {
+        "id": "call-1",
+        "name": "search_kubeflow_code",
+        "args": {"query": "katib random yaml", "citations": [{"url": model_url}]},
+    }
+    response = {
+        "id": "call-1",
+        "name": "search_kubeflow_code",
+        "response": {"structuredContent": {"citations": [{"url": tool_url}]}},
+    }
+    event = {
+        "result": {
+            "message": {
+                "parts": [
+                    {"kind": "data", "data": call, "metadata": {"kagent_type": "function_call"}},
+                    # The same call without Kagent's marker, encoded as the widget may receive it.
+                    {"kind": "data", "data": json.dumps(call)},
+                    {"kind": "data", "data": response, "metadata": {"kagent_type": "function_response"}},
+                ]
+            }
+        }
+    }
+
+    payloads = list(EVAL.widget_tool_result_payloads(event))
+
+    assert payloads == [response]
+    assert EVAL.structured_citation_urls(payloads) == {tool_url}
+    assert EVAL.source_urls_in_event(payloads) == {tool_url}
