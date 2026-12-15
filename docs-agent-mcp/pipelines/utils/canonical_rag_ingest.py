@@ -288,15 +288,14 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     and at least as many characters always ends the search, so an unclosed cell
     cannot borrow a later table's closer.
 
-    A ``|`` row followed by a ``| --- |`` delimiter row may be the start of a new
+       A ``|`` row followed by a ``| --- |`` delimiter row may be the start of a new
     table or table-shaped text inside this cell. The search continues past it,
-    but from then on it stops at a blank line (a real table ends there) and at
-    any row that opens a fenced cell with the same fence character, whatever
-    its length. A table-shaped example inside a closed cell therefore stays in
-    the row, while a shorter opener in a later table followed by a longer
-    closer is still not borrowed. Delimiter-shaped lines such as ``---|---``
-    and other row-shaped text stay part of the cell, as CommonMark nesting
-    allows.
+    but from then on it stops at any row that opens a fenced cell with the same
+    fence character, whatever its length. A table-shaped example inside a
+    closed cell, blank lines included, therefore stays in the row, while a
+    shorter opener in a later table followed by a longer closer is still not
+    borrowed. Delimiter-shaped lines such as ``---|---`` and other row-shaped
+    text stay part of the cell, as CommonMark nesting allows.
     """
     first = lines[idx].rstrip()
     marker = _cell_fence_opener(first)
@@ -316,8 +315,7 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
             if inner is not None and inner[0] == marker[0]:
                 if after_table_start or len(inner) >= len(marker):
                     break
-        elif after_table_start and not line.strip():
-            break
+        
         row_lines.append(line)
         end += 1
         rest = _cell_fence_close_rest(line, marker)
