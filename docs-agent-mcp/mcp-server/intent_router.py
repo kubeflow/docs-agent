@@ -187,10 +187,11 @@ def rerank_by_release_date(hits: list[dict], top_k: int) -> list[dict]:
     return (dated + undated)[:top_k]
 
 
-def _version_pattern(version: str) -> re.Pattern:
+def _version_pattern(version: str, stripped: bool = False) -> re.Pattern:
     """Match a version as a whole token: no digit or dot before it, no digit after it."""
     normalized = version.lower().lstrip("v")
-    return re.compile(r"(?<![0-9.])" + re.escape(normalized) + r"(?![0-9])")
+    tail = r"(?![0-9])(?!\.[0-9])" if stripped else r"(?![0-9])"
+    return re.compile(r"(?<![0-9.])" + re.escape(normalized) + tail)
 
 
 def entity_matches_version(entity: dict, versions: list[str]) -> bool:
@@ -201,8 +202,16 @@ def entity_matches_version(entity: dict, versions: list[str]) -> bool:
         str(entity.get("file_path", "")).lower(),
     ]
     for version in versions:
-        pattern = _version_pattern(version)
-        if any(pattern.search(field) for field in fields):
+        normalized = version.lower().lstrip("v")
+        variants = [(normalized, False)]
+        while normalized.count(".") >= 2 and normalized.endswith(".0"):
+            normalized = normalized[:-2]
+            variants.append((normalized, True))
+        if any(
+            _version_pattern(variant, stripped=stripped).search(field)
+            for variant, stripped in variants
+            for field in fields
+        ):
             return True
     return False
 

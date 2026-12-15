@@ -261,6 +261,8 @@ def test_rerank_for_version_match_returns_no_hits_when_none_match():
         ("21.1", "1.1", False),
         ("v1beta10", "v1beta1", False),
         ("1.1.0", "1.1", True),
+        ("1.9", "1.9.0", True),
+        ("1.9.1", "1.9.0", False),
         ("v1.9", "1.9", True),
     ],
 )
