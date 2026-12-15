@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+import flo_tracing
+
 # Common English stop words to ignore during lexical term matching
 STOP_WORDS = {
     "a",
@@ -240,6 +242,7 @@ def _allocate_budgets(hits: list[dict], max_chars: int) -> list[int]:
     return budgets
 
 
+@flo_tracing.traced("span", inputs=("query", "max_chars"), output=flo_tracing.compress_output)
 def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
     """Compress hits extractively to fit within max_chars.
 
