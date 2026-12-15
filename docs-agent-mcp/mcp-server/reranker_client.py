@@ -39,8 +39,12 @@ def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC
         print(f"Reranker failed: {exc}")
         return hits
 
-    payload = response.json()
-    if not isinstance(payload, list):
+    try:
+        payload = response.json()
+    except Exception as exc:
+        print(f"Reranker returned invalid JSON: {exc}")
+        return hits
+    if not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
         print(f"Reranker returned unexpected format: {type(payload)}")
         return hits
 

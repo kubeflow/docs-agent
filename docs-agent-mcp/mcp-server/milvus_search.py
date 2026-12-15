@@ -203,6 +203,8 @@ def search_docs_auto(
     query: str,
     top_k: int,
     output_fields: list[str],
+    *,
+    rerank: bool = True,
 ) -> tuple[list[dict], dict]:
     """Plan → search → rerank. Used when SEARCH_MODE=auto."""
     plan = pick_search_plan(query)
@@ -216,7 +218,7 @@ def search_docs_auto(
     import reranker_client
 
     fetch_limit = plan.candidate_depth or top_k
-    if reranker_client.enabled() and not plan.rerank_by_release_date:
+    if rerank and reranker_client.enabled() and not plan.rerank_by_release_date:
         fetch_limit = max(fetch_limit, RERANK_CANDIDATE_DEPTH)
     filter_expr = plan.filter_expr
     filter_fallback = False
@@ -248,11 +250,11 @@ def search_docs_auto(
 
     if plan.retrieval_mode == "bm25":
         hits = rerank_hits_after_search(plan, hits, query, fetch_limit)
-        if not plan.rerank_by_release_date:
+        if rerank and not plan.rerank_by_release_date:
             hits = reranker_client.rerank_hits(query, hits)
         general_added = 0
         if plan.add_general_hits and not filter_fallback:
-            general_depth = max(top_k, RERANK_CANDIDATE_DEPTH) if reranker_client.enabled() else top_k
+            general_depth = max(top_k, RERANK_CANDIDATE_DEPTH) if rerank and reranker_client.enabled() else top_k
             try:
                 general = hybrid_search(
                     COLLECTION_NAME,
@@ -265,7 +267,8 @@ def search_docs_auto(
                 # The release-note hits are still a valid answer to a "latest" question.
                 print(f"General search for a latest/current query failed: {exc}")
                 general = []
-            general = reranker_client.rerank_hits(query, general)
+            if rerank:
+                general = reranker_client.rerank_hits(query, general)
             merged = merge_release_and_general_hits(hits[:top_k], general, top_k)
             general_added = sum(1 for hit in merged if hit.get("entity", {}).get("doc_type") != "release")
             hits = merged
@@ -279,7 +282,7 @@ def search_docs_auto(
         )
         return hits, meta
     if plan.retrieval_mode == "hybrid":
-        hits = reranker_client.rerank_hits(query, hits)[:top_k]
+        hits = reranker_client.rerank_hits(query, hits)[:top_k] if rerank else hits[:top_k]
         meta = retrieval_metadata(
             plan,
             candidate_depth=fetch_limit,
@@ -287,7 +290,7 @@ def search_docs_auto(
         )
         return hits, meta
 
-    hits = reranker_client.rerank_hits(query, hits)[:top_k]
+    hits = reranker_client.rerank_hits(query, hits)[:top_k] if rerank else hits[:top_k]
     return hits, retrieval_metadata(plan)
 
 
