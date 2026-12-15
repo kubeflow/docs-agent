@@ -591,6 +591,24 @@ def test_all_tool_keeps_one_hit_per_source_after_reranking(monkeypatch):
     assert "code" in sources
 
 
+def test_all_tool_reranker_timeout_falls_back_to_interleaved_order(monkeypatch):
+    federated_search(
+        monkeypatch,
+        {
+            milvus_search.COLLECTION_NAME: [docs_hit(1), docs_hit(4)],
+            milvus_search.ISSUES_COLLECTION_NAME: [docs_hit(2), docs_hit(5)],
+            milvus_search.CODE_COLLECTION_NAME: [docs_hit(3), docs_hit(6)],
+        },
+    )
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(reranker_client, "rerank_hits", lambda query, hits: hits)
+
+    result = server.search_kubeflow_all("q", top_k=6)
+
+    urls = [c["url"] for c in result.structured_content["citations"]]
+    assert urls == [f"https://www.kubeflow.org/docs/{i}/" for i in [1, 2, 3, 4, 5, 6]]
+
+
 def test_all_tool_returns_other_sources_when_one_collection_fails(monkeypatch):
     federated_search(
         monkeypatch,

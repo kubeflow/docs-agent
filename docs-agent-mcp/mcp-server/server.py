@@ -176,15 +176,14 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
 
 
 def _rank_federated_hits(query: str, hits_by_source: dict[str, list[dict]]) -> list[dict]:
-    if reranker_client.enabled():
-        hits = [hit for source_hits in hits_by_source.values() for hit in source_hits]
-        return reranker_client.rerank_hits(query, hits)
     ranked = []
     depth = max((len(hits) for hits in hits_by_source.values()), default=0)
     for rank in range(depth):
         for hits in hits_by_source.values():
             if rank < len(hits):
                 ranked.append(hits[rank])
+    if reranker_client.enabled():
+        return reranker_client.rerank_hits(query, ranked)
     return ranked
 
 
