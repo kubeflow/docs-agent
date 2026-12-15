@@ -170,3 +170,11 @@ def test_row_shaped_fence_lines_inside_a_longer_closed_cell_stay_in_the_row(inne
     text = f"| Example |\n| --- |\n{row}\n\nAfter.\n"
 
     assert blocks(text) == [("table", f"| Example |\n| --- |\n{row}"), ("prose", "After.")]
+
+
+@pytest.mark.parametrize("outer", ["~" * 3, "~" * 4])
+def test_table_shaped_lines_inside_a_closed_cell_stay_in_the_row(outer):
+    row = f"| {outer}text\n| Header |\n| --- |\n| value |\n{outer} |"
+    text = f"| Example |\n| --- |\n{row}\n\nAfter.\n"
+
+    assert blocks(text) == [("table", f"| Example |\n| --- |\n{row}"), ("prose", "After.")]

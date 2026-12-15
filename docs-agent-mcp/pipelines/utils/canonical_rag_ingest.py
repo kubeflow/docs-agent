@@ -276,21 +276,27 @@ def _cell_fence_close_rest(line: str, marker: str) -> str | None:
     match = re.match(rf"^\s*{char}{{{len(marker)},}}(?!{char})[ \t]*\|(.*)$", line)
     return match.group(1) if match else None
 
-
 def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
     """Return one table row starting at ``idx`` and the index after it.
 
     A row whose last cell opens a fenced code block continues, with blank lines
     and indentation kept, until a matching closer followed by ``|``. If no valid
     closer is found, the row is kept to its first line so a stray fence marker
-    cannot swallow the rest of the document. The search also stops at the start
-    of a new table (a ``|`` row followed by a ``| --- |`` delimiter row),
-    whatever fence that table's cells use, and at a later table row that opens a
-    fenced cell with the same fence character and at least as many characters.
-    An unclosed cell therefore cannot borrow a later table's closer, even when a
-    shorter opener there is followed by a longer closer. Shorter or
-    other-character fences, delimiter-shaped lines such as ``---|---`` and other
-    row-shaped text stay part of the cell, as CommonMark nesting allows.
+    cannot swallow the rest of the document.
+
+    A later table row that opens a fenced cell with the same fence character
+    and at least as many characters always ends the search, so an unclosed cell
+    cannot borrow a later table's closer.
+
+    A ``|`` row followed by a ``| --- |`` delimiter row may be the start of a new
+    table or table-shaped text inside this cell. The search continues past it,
+    but from then on it stops at a blank line (a real table ends there) and at
+    any row that opens a fenced cell with the same fence character, whatever
+    its length. A table-shaped example inside a closed cell therefore stays in
+    the row, while a shorter opener in a later table followed by a longer
+    closer is still not borrowed. Delimiter-shaped lines such as ``---|---``
+    and other row-shaped text stay part of the cell, as CommonMark nesting
+    allows.
     """
     first = lines[idx].rstrip()
     marker = _cell_fence_opener(first)
@@ -298,14 +304,20 @@ def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
         return first, idx + 1
     row_lines = [first]
     end = idx + 1
+    after_table_start = False
     while end < len(lines):
         line = lines[end].rstrip()
         if GFM_TABLE_ROW_RE.match(line):
             if end + 1 < len(lines) and GFM_DELIMITER_ROW_RE.match(lines[end + 1]):
-                break
+                # Either a new table or table-shaped text inside this cell.
+                # Keep going, but apply the stricter checks from here on.
+                after_table_start = True
             inner = _cell_fence_opener(line)
-            if inner is not None and inner[0] == marker[0] and len(inner) >= len(marker):
-                break
+            if inner is not None and inner[0] == marker[0]:
+                if after_table_start or len(inner) >= len(marker):
+                    break
+        elif after_table_start and not line.strip():
+            break
         row_lines.append(line)
         end += 1
         rest = _cell_fence_close_rest(line, marker)
