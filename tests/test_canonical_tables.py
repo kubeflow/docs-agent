@@ -337,3 +337,19 @@ def test_short_continuation_of_a_split_row_reaches_storage():
     assert canonical_rag_ingest.is_badge_only_chunk(table_rows[-1]["content_text"])  # would have been dropped
     assert sum(r["content_text"].count("a") for r in table_rows) == 1990
     assert all("split_row" not in r for r in records)  # internal marker is not stored
+
+
+def test_short_rows_after_a_split_wide_header_reach_storage():
+    header = "| A | B | " + "C" * 1600 + " |"  # too wide to repeat in every chunk
+    content = f"## Values\n\n{header}\n| --- | --- | --- |\n| 1 | 2 | 3 |\n"
+    records = canonical_rag_ingest.build_milvus_records(
+        {"content": content, "path": "content/en/docs/values.md"},
+        repo_name="website",
+        base_url="https://www.kubeflow.org/docs/",
+    )
+
+    table_rows = [r for r in records if r["chunk_type"] == "table_row"]
+    body = [r for r in table_rows if "| 1 | 2 | 3 |" in r["content_text"]]
+    assert len(body) == 1
+    assert canonical_rag_ingest.is_badge_only_chunk(body[0]["content_text"])  # would have been dropped
+    assert all("split_row" not in r for r in records)  # internal marker is not stored

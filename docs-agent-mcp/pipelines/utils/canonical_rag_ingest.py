@@ -698,6 +698,9 @@ def _split_table_pieces(table_text: str, target_tokens: int) -> list[tuple[str, 
     ``split`` marks pieces cut out of a single oversized row or header. They can be
     short (a few trailing characters of a row), so callers must not drop them as
     near-empty chunks: that would lose source text.
+     Body pieces of a table whose header was too wide to repeat are marked
+    too: they carry only a shortened header, so a short data row such as
+    ``| 1 | 2 |`` must not be filtered out.
     """
     header, separator, body_rows = _table_header_and_rows(table_text)
     if not body_rows:
@@ -707,18 +710,20 @@ def _split_table_pieces(table_text: str, target_tokens: int) -> list[tuple[str, 
     chunks: list[tuple[str, bool]] = []
     current_rows: list[str] = []
     prefix = "\n".join([header, separator])
+    header_split = False
     if budget - _utf8_len(prefix) - 1 < budget // 4:
         # A header too wide to repeat is indexed once, in pieces, and every body
         # piece keeps a shortened header so it still has column context.
         chunks.extend((piece, True) for piece in _split_oversized_row("", prefix, budget, fences=False))
         prefix = _header_context(header, budget // 8)
+        header_split = True
 
     for row in body_rows:
         if _utf8_len(prefix) + 1 + _utf8_len(row) > budget:
             # A row too large for one chunk is split into continuation pieces
             # instead of being clipped (and losing code) at the size limit.
             if current_rows:
-                chunks.append(("\n".join([prefix, *current_rows]), False))
+                chunks.append(("\n".join([prefix, *current_rows]), header_split))
                 current_rows = []
             chunks.extend((piece, True) for piece in _split_oversized_row(prefix, row, budget))
             continue
@@ -726,13 +731,14 @@ def _split_table_pieces(table_text: str, target_tokens: int) -> list[tuple[str, 
         candidate = "\n".join([prefix, *candidate_rows])
         too_big = estimate_tokens(candidate) > target_tokens or _utf8_len(candidate) > budget
         if current_rows and too_big:
-            chunks.append(("\n".join([prefix, *current_rows]), False))
+            chunks.append(("\n".join([prefix, *current_rows]), header_split))
             current_rows = [row]
+
         else:
             current_rows = candidate_rows
 
     if current_rows:
-        chunks.append(("\n".join([prefix, *current_rows]), False))
+        chunks.append(("\n".join([prefix, *current_rows]), header_split))
 
     return chunks or [(table_text, False)]
 
