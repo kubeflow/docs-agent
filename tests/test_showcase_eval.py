@@ -16,6 +16,15 @@ sys.modules[SPEC.name] = EVAL
 SPEC.loader.exec_module(EVAL)
 
 
+def run_snippet_in_process(command, **kwargs):
+    """Stand in for `kubectl exec ... python -c`: run the snippet here and return its stdout."""
+    snippet = command[command.index("-c") + 1]
+    output = io.StringIO()
+    with redirect_stdout(output):
+        exec(snippet, {})
+    return SimpleNamespace(stdout=output.getvalue())
+
+
 def golden_row():
     return {
         "id": "golden",
@@ -307,15 +316,7 @@ def test_run_mcp_search_serializes_structured_tool_result(monkeypatch):
         structured_content={"citations": [{"url": source_url}]},
     )
     monkeypatch.setitem(sys.modules, "server", fake_server)
-
-    def fake_subprocess_run(command, **kwargs):
-        snippet = command[command.index("-c") + 1]
-        output = io.StringIO()
-        with redirect_stdout(output):
-            exec(snippet, {})
-        return SimpleNamespace(stdout=output.getvalue())
-
-    monkeypatch.setattr(EVAL.subprocess, "run", fake_subprocess_run)
+    monkeypatch.setattr(EVAL.subprocess, "run", run_snippet_in_process)
 
     output = EVAL.run_mcp_search(
         golden_row(),
@@ -331,3 +332,69 @@ def test_run_mcp_search_serializes_structured_tool_result(monkeypatch):
     result = EVAL.score_retrieval(golden_row(), output)
     assert result.passed
     assert result.missing_evidence == []
+
+
+def test_retrieval_gate_reads_json_printed_after_tool_log_lines(monkeypatch):
+    source_url = "https://github.com/kubeflow/katib/blob/master/random.yaml"
+    answer = "apiVersion: kubeflow.org/v1beta1\nkind: Experiment"
+
+    def search_kubeflow_code(query, top_k):
+        # rerank_hits prints this to stdout before the snippet prints its JSON.
+        print("Reranker: scored and reordered 5 hits via cross-encoder")
+        return SimpleNamespace(
+            content=[SimpleNamespace(text=answer)],
+            structured_content={"citations": [{"url": source_url}]},
+        )
+
+    fake_server = ModuleType("server")
+    fake_server.search_kubeflow_code = search_kubeflow_code
+    monkeypatch.setitem(sys.modules, "server", fake_server)
+    monkeypatch.setattr(EVAL.subprocess, "run", run_snippet_in_process)
+
+    output = EVAL.run_mcp_search(
+        golden_row(),
+        namespace="kubeflow",
+        deployment="docs-agent",
+        top_k=5,
+    )
+    assert output.startswith("Reranker: scored and reordered")
+
+    result = EVAL.score_retrieval(golden_row(), output)
+
+    assert result.passed
+    assert result.source_urls == {source_url}
+    assert result.output == answer
+    assert result.missing_evidence == []
+
+
+def test_widget_tool_payloads_skip_citations_in_tool_call_arguments():
+    tool_url = golden_row()["expected_source_urls"][0]
+    model_url = "https://www.kubeflow.org/docs/written-by-the-model/"
+    call = {
+        "id": "call-1",
+        "name": "search_kubeflow_code",
+        "args": {"query": "katib random yaml", "citations": [{"url": model_url}]},
+    }
+    response = {
+        "id": "call-1",
+        "name": "search_kubeflow_code",
+        "response": {"structuredContent": {"citations": [{"url": tool_url}]}},
+    }
+    event = {
+        "result": {
+            "message": {
+                "parts": [
+                    {"kind": "data", "data": call, "metadata": {"kagent_type": "function_call"}},
+                    # The same call without Kagent's marker, encoded as the widget may receive it.
+                    {"kind": "data", "data": json.dumps(call)},
+                    {"kind": "data", "data": response, "metadata": {"kagent_type": "function_response"}},
+                ]
+            }
+        }
+    }
+
+    payloads = list(EVAL.widget_tool_result_payloads(event))
+
+    assert payloads == [response]
+    assert EVAL.structured_citation_urls(payloads) == {tool_url}
+    assert EVAL.source_urls_in_event(payloads) == {tool_url}
