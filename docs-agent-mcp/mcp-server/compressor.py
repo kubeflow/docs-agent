@@ -180,8 +180,9 @@ def _split_into_blocks(text: str) -> list[str]:
 
 
 def _extract_query_terms(query: str) -> list[str]:
-    """Extract informative non-stopword tokens from the query."""
-    tokens = re.findall(r"[A-Za-z0-9_\-\.]+", query.lower())
+    """Extract informative non-stopword tokens; edge punctuation is trimmed, inner dots kept."""
+    tokens = [token.strip(".-") for token in re.findall(r"[a-z0-9_\-\.]+", query.lower())]
+    tokens = [token for token in tokens if token]
     informative = [t for t in tokens if t not in STOP_WORDS and len(t) > 1]
     return informative or tokens
 
