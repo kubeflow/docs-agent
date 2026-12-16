@@ -34,6 +34,14 @@ def test_cannot_join_separate_hits(quote):
         ("SDK v2.1", "SDK v2.10"),
         ("SDK v2.1", "SDK\tv2.1.0"),
         ("v2.1", "v2.1-rc.1"),
+        ("2.1", "2.1-rc.1"),
+        ("2.1.0", "2.1.0-2"),
+        ("2025", "2025-03-26"),
+        ("2025-03-26", "2025-03-260"),
+        ("5", "5ms-10ms"),
+        ("10", "5ms-10ms"),
+        ("5ms", "-5ms"),
+        ("1e", "1e-3"),
         ("1.10", "v11.10"),
         ("10 trials", "110 trials"),
         ("default 3", "default 30"),
@@ -55,6 +63,12 @@ def test_partial_numbers_are_not_quotes(quote, chunk):
 @pytest.mark.parametrize("number", ["5", ".5", "-.5", "+.5"])
 def test_complete_numbers_match_before_sentence_punctuation(number):
     assert verify_quote(number, [f"Set temperature to {number}."]) == ("exact", 0)
+
+
+@pytest.mark.parametrize("interval", ["5ms-10ms", "1.5-2.5ms"])
+def test_complete_quantities_in_a_range(interval):
+    for quote in [interval, *interval.split("-")]:
+        assert verify_quote(quote, [f"The response time is {interval}."]) == ("exact", 0)
 
 
 def test_later_occurrence_at_a_valid_boundary():

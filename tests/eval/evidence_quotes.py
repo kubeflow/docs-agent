@@ -8,8 +8,20 @@ import re
 import sys
 from pathlib import Path
 
-# Keep numbers, units and versions such as -.5, 10Gi, 1,024 and v2.1.0-rc.1 intact.
-NUMBER = re.compile(r"(?:[vV]|[+-]?\.?)\d+(?:[.,]\d+)*(?:[a-zA-Z]\w*)?(?:[-+]\w+(?:[.-]\w+)*)?")
+NUMBER = re.compile(
+    r"""
+    # Keep ISO dates and version suffixes intact. Treat 1.5-2.5 as a range,
+    # while v1.5-2, 1.5.0-2 and 1.5-rc.1 each denote a single version.
+    \d{4}-\d{2}-\d{2}(?!\d)
+    |
+    (?:[vV]\d+(?:\.\d+)* | \d+(?:\.\d+){2,} | \d+\.\d+(?=[-+][a-zA-Z]))
+    [-+]\w+(?:[.+-]\w+)*
+    |
+    # In 5ms-10ms the hyphen separates quantities. In -10ms it is a sign.
+    (?:[vV]|(?<!\w)[+-])? \.?\d+(?:[.,]\d+)* (?:[eE][+-]?\d+)? (?:[a-zA-Z]\w*)?
+    """,
+    re.VERBOSE,
+)
 SUPPORTED = {"yes": True, "true": True, "no": False, "false": False}
 
 
