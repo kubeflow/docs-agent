@@ -196,7 +196,7 @@ Structured citations + no-URL Kagent prompt (`docs-agent-mcp/manifests/kagent/se
 | Gap | Status |
 | --- | --- |
 | Chunk **2000** UTF-8 cap vs TEI **768** char embed truncation | Dense leg may miss tail of long chunks; BM25 indexes full 2000 |
-| Explicit `SEARCH_MODE=bm25` bug | Does not reliably call `_bm25_search`; use `auto` or `hybrid` in production |
+| Explicit `SEARCH_MODE=bm25` bug | Fixed in `search_collection` (routes explicit `bm25` to `bm25_search`); keep `auto` in production |
 | Personal Docker Hub image tag in some deploy manifests | Should revert to GHCR/OCI registry for team deploys |
 | versioned-component evidence weak (~30%) | Needs chunking or routing improvements for component semver pages |
 | Incremental pipeline (`incremental-pipeline.py`) | Still legacy dense schema; full rebuild via `kubeflow-pipeline.py` is the v4 path |

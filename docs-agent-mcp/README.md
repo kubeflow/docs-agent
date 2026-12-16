@@ -38,7 +38,7 @@ Deterministic intent router in `mcp-server/server.py` — no LLM mode selection:
 | conceptual / general | hybrid (0.3 dense / 0.7 sparse) |
 | legacy collection (no `sparse_vector`) | dense fallback |
 
-Set `SEARCH_MODE=auto` in the MCP deployment. Avoid `SEARCH_MODE=bm25` (known bug).
+Set `SEARCH_MODE=auto` in the MCP deployment (`bm25`, `hybrid`, and `dense` are also supported as explicit modes).
 
 ### Citation contract
 

@@ -291,6 +291,13 @@ def search_docs_auto(
     return hits, retrieval_metadata(plan)
 
 
+def _effective_search_mode(collection_name: str) -> str:
+    requested = _search_mode_for(collection_name).strip().lower()
+    if requested in ("hybrid", "bm25") and collection_has_bm25(collection_name):
+        return requested
+    return "dense"
+
+
 @flo_tracing.traced(
     "retriever",
     inputs=("collection_name", "query", "top_k", "filter_expr"),
@@ -303,15 +310,14 @@ def search_collection(
     output_fields: list[str],
     filter_expr: str = "",
 ) -> list[dict]:
-    """Embed the query and search (dense, or hybrid when that collection's mode is hybrid)."""
-    mode = (
-        "hybrid" if _search_mode_for(collection_name) == "hybrid" and collection_has_bm25(collection_name) else "dense"
-    )
+    """Search a collection using its configured mode (dense, bm25, or hybrid)."""
     _load(collection_name)
-    embedding = _require_embedding(query)
-    use_hybrid = mode == "hybrid"
+    mode = _effective_search_mode(collection_name)
+    embedding = _require_embedding(query) if mode in ("dense", "hybrid") else None
     try:
-        if use_hybrid:
+        if mode == "bm25":
+            hits = bm25_search(collection_name, query, top_k, output_fields, filter_expr=filter_expr)
+        elif mode == "hybrid":
             hits = hybrid_search(
                 collection_name,
                 query,
@@ -323,6 +329,6 @@ def search_collection(
         else:
             hits = dense_search(collection_name, embedding, top_k, output_fields, filter_expr=filter_expr)
     except Exception as exc:
-        kind = "hybrid_search" if use_hybrid else "search"
+        kind = "hybrid_search" if mode == "hybrid" else "search"
         raise RuntimeError(f"Milvus {kind} failed for {collection_name}: {exc}") from exc
     return hits
