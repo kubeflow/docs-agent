@@ -65,6 +65,15 @@ def test_complete_numbers_match_before_sentence_punctuation(number):
     assert verify_quote(number, [f"Set temperature to {number}."]) == ("exact", 0)
 
 
+@pytest.mark.parametrize("version", ["2.1+123", "2.1+build.123", "2.1-rc.1+123"])
+def test_two_part_versions_keep_their_build_suffix(version):
+    chunks = [f"Install SDK {version}."]
+    assert verify_quote("SDK 2.1", chunks) == ("not_found", None)
+    assert verify_quote("123", chunks) == ("not_found", None)
+    assert verify_quote(f"SDK {version}", chunks) == ("exact", 0)
+    assert verify_quote(f"SDK\t{version}", chunks) == ("normalized", 0)
+
+
 @pytest.mark.parametrize("interval", ["5ms-10ms", "1.5-2.5ms"])
 def test_complete_quantities_in_a_range(interval):
     for quote in [interval, *interval.split("-")]:

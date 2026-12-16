@@ -11,10 +11,10 @@ from pathlib import Path
 NUMBER = re.compile(
     r"""
     # Keep ISO dates and version suffixes intact. Treat 1.5-2.5 as a range,
-    # while v1.5-2, 1.5.0-2 and 1.5-rc.1 each denote a single version.
+    # while v1.5-2, 1.5.0-2, 1.5-rc.1 and 1.5+123 each denote a single version.
     \d{4}-\d{2}-\d{2}(?!\d)
     |
-    (?:[vV]\d+(?:\.\d+)* | \d+(?:\.\d+){2,} | \d+\.\d+(?=[-+][a-zA-Z]))
+    (?:[vV]\d+(?:\.\d+)* | \d+(?:\.\d+){2,} | \d+\.\d+(?!-\d))
     [-+]\w+(?:[.+-]\w+)*
     |
     # In 5ms-10ms the hyphen separates quantities. In -10ms it is a sign.
