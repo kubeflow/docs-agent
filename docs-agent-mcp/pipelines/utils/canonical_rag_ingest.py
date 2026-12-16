@@ -187,24 +187,63 @@ def _expand_admonitions(text: str) -> str:
     return ALERT_RE.sub(repl, text)
 
 
+def _split_code_fences(text: str) -> list[tuple[bool, str]]:
+    """Split text into (is_fenced_code, segment) parts, using the parser's fence rules."""
+    lines = text.split("\n")
+    segments: list[tuple[bool, str]] = []
+    prose: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        fence_match = FENCE_START_RE.match(lines[idx].strip())
+        if not fence_match:
+            prose.append(lines[idx])
+            idx += 1
+            continue
+        if prose:
+            segments.append((False, "\n".join(prose)))
+            prose = []
+        fence_char = fence_match.group(1)[0]
+        fence_len = len(fence_match.group(1))
+        block = [lines[idx]]
+        idx += 1
+        while idx < len(lines):
+            block.append(lines[idx])
+            closing = lines[idx].strip()
+            idx += 1
+            if len(closing) >= fence_len and set(closing) == {fence_char}:
+                break
+        segments.append((True, "\n".join(block)))
+    if prose:
+        segments.append((False, "\n".join(prose)))
+    return segments
+
+
 def _strip_hugo_artifacts(text: str) -> str:
-    text = HUGO_SHORTCODE_RE.sub("", text)
-    text = text.replace("fa-check", "yes").replace("fa-xmark", "no")
-    return text
+    # Fenced code is left as written: a shortcode there is part of a command
+    # (e.g. PIPELINE_VERSION={{% pipelines/latest-version %}}), and "{{ }}" can be
+    # Go template syntax such as docker inspect --format '{{.Config.Cmd}}'.
+    parts = []
+    for is_code, segment in _split_code_fences(text):
+        if not is_code:
+            segment = HUGO_SHORTCODE_RE.sub("", segment)
+            segment = segment.replace("fa-check", "yes").replace("fa-xmark", "no")
+        parts.append(segment)
+    return "\n".join(parts)
 
 
 def _stash_for_html(text: str) -> str:
     """Protect code and tables before HTML parsing (see hugo_ingest ordering)."""
     stashes: dict[str, str] = {}
 
-    def stash(prefix: str, match: re.Match[str]) -> str:
+    def stash(prefix: str, value: str) -> str:
         key = f"%%{prefix}{len(stashes)}%%"
-        stashes[key] = match.group(0)
+        stashes[key] = value
         return key
 
-    text = re.sub(r"```.*?```", lambda m: stash("FENCE", m), text, flags=re.DOTALL)
-    text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m), text)
-    text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m), text)
+    # Same fence boundaries as the parser, so ~~~ and indented fences are kept too.
+    text = "\n".join(stash("FENCE", segment) if is_code else segment for is_code, segment in _split_code_fences(text))
+    text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m.group(0)), text)
+    text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m.group(0)), text)
 
     if "<table" in text:
         text = process_html_table(text)
