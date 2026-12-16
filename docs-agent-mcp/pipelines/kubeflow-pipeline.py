@@ -16,7 +16,7 @@ try:
 except ImportError:  # pragma: no cover - optional at compile time
     k8s = None
 
-from utils import DEFAULT_EMBEDDING_BATCH_SIZE, DOCS_COLLECTION
+from utils import DEFAULT_EMBEDDING_BATCH_SIZE, DOCS_COLLECTION, MAX_TEI_INPUT_CHARS
 
 from milvus_store import (
     DEFAULT_OVERLAP_TOKENS,
@@ -132,6 +132,7 @@ def chunk_and_embed(
     doc_type: str,
     embeddings_service_url: str,
     embedding_batch_size: int,
+    max_tei_chars: int,
     embedded_data: dsl.Output[dsl.Dataset],
 ):
     import json
@@ -151,6 +152,7 @@ def chunk_and_embed(
         records,
         embeddings_service_url=embeddings_service_url,
         embedding_batch_size=embedding_batch_size,
+        max_tei_chars=int(max_tei_chars),
     )
     print(f"Embedded {len(records)} chunks")
     with open(embedded_data.path, "w", encoding="utf-8") as handle:
@@ -213,6 +215,7 @@ def github_rag_pipeline(
         "http://embeddings-service-predictor.ml-infra.svc.cluster.local/embed"
     ),
     embedding_batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
+    max_tei_chars: int = MAX_TEI_INPUT_CHARS,
     milvus_host: str = "milvus-milvus.ml-infra.svc.cluster.local",
     milvus_port: str = "19530",
     collection_name: str = DOCS_COLLECTION,
@@ -246,6 +249,7 @@ def github_rag_pipeline(
         doc_type=doc_type,
         embeddings_service_url=embeddings_service_url,
         embedding_batch_size=embedding_batch_size,
+        max_tei_chars=max_tei_chars,
     )
     
     # Store in Milvus
