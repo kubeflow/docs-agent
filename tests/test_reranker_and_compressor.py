@@ -156,3 +156,31 @@ def test_wrapped_sentence_is_not_cut():
         "Katib searches the latest reported `accuracy` metrics for each Trial.",
         "Check the metrics strategies example.",
     ]
+
+
+def test_unclosed_tilde_fence_does_not_backtrack_to_shorter_run():
+    unclosed_tilde = "~~~~\nintro\n~~~\n  replicas: 2"
+    assert compressor.CODE_BLOCK_RE.fullmatch(unclosed_tilde) is not None
+    assert compressor._split_into_blocks(unclosed_tilde) == [unclosed_tilde]
+
+    hit = {
+        "entity": {
+            "content_text": f"Overview sentence that pushes compression.\n\n{unclosed_tilde}",
+        }
+    }
+    compressed = compressor.compress_hits("replicas intro", [hit], max_chars=len(unclosed_tilde) + 10)
+    assert len(compressed) == 1
+    assert "~~~~\nintro\n~~~\n  replicas: 2" in compressed[0]["entity"]["content_text"]
+
+
+def test_closed_long_fence_ignores_shorter_same_family_closer_and_keeps_prose_separate():
+    text = "~~~~yaml\nintro\n~~~\n  replicas: 2\n~~~~\n\nTrailing prose."
+    assert compressor.CODE_BLOCK_RE.fullmatch(text) is None
+    assert compressor._split_into_blocks(text) == [
+        "~~~~yaml\nintro\n~~~\n  replicas: 2\n~~~~",
+        "Trailing prose.",
+    ]
+
+    unclosed_bt = "````yaml\nintro\n```\n  replicas: 2"
+    assert compressor.CODE_BLOCK_RE.fullmatch(unclosed_bt) is not None
+    assert compressor._split_into_blocks(unclosed_bt) == [unclosed_bt]
