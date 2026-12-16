@@ -234,14 +234,55 @@ def test_search_collection_uses_hybrid_when_mode_and_schema_allow(milvus, monkey
     milvus.load_collection.assert_called_once_with(milvus_search.ISSUES_COLLECTION_NAME)
 
 
-def test_search_collection_falls_back_to_dense_without_bm25(milvus, monkeypatch):
-    monkeypatch.setattr(milvus_search, "ISSUES_SEARCH_MODE", "hybrid")
+@pytest.mark.parametrize(
+    "mode_attr, collection_name",
+    [
+        ("SEARCH_MODE", milvus_search.COLLECTION_NAME),
+        ("ISSUES_SEARCH_MODE", milvus_search.ISSUES_COLLECTION_NAME),
+        ("CODE_SEARCH_MODE", milvus_search.CODE_COLLECTION_NAME),
+    ],
+)
+def test_search_collection_uses_bm25_when_mode_and_schema_allow(milvus, monkeypatch, mode_attr, collection_name):
+    monkeypatch.setattr(milvus_search, mode_attr, "bm25")
+
+    milvus_search.search_collection(
+        collection_name, "kfp 2.5.0", 5, FIELDS, filter_expr='repo_name == "kubeflow/pipelines"'
+    )
+
+    milvus.load_collection.assert_called_once_with(collection_name)
+    milvus_search.embed_query.assert_not_called()
+    milvus.hybrid_search.assert_not_called()
+    milvus.search.assert_called_once_with(
+        collection_name=collection_name,
+        data=["kfp 2.5.0"],
+        anns_field=SPARSE_FIELD,
+        search_params={"metric_type": "BM25"},
+        limit=5,
+        output_fields=FIELDS,
+        filter='repo_name == "kubeflow/pipelines"',
+    )
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "bm25"])
+def test_search_collection_falls_back_to_dense_without_bm25(milvus, monkeypatch, mode):
+    monkeypatch.setattr(milvus_search, "ISSUES_SEARCH_MODE", mode)
     milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
 
     milvus_search.search_collection(milvus_search.ISSUES_COLLECTION_NAME, "q", 5, FIELDS, filter_expr="a == 1")
 
     milvus.hybrid_search.assert_not_called()
+    milvus_search.embed_query.assert_called_once()
+    assert milvus.search.call_args.kwargs["anns_field"] == DENSE_FIELD
     assert milvus.search.call_args.kwargs["filter"] == "a == 1"
+
+
+def test_search_collection_wraps_bm25_errors(milvus, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "bm25")
+    milvus.search.side_effect = Exception("bm25 index not ready")
+    name = milvus_search.COLLECTION_NAME
+
+    with pytest.raises(RuntimeError, match=f"Milvus search failed for {name}: bm25 index not ready"):
+        milvus_search.search_collection(name, "kfp 2.5.0", 5, FIELDS)
 
 
 def test_search_collection_wraps_milvus_errors(milvus, monkeypatch):
@@ -434,6 +475,25 @@ def test_docs_tool_in_explicit_mode_searches_docs_collection(search, monkeypatch
     assert citation["url"] == "https://www.kubeflow.org/docs/1/"
     assert citation["version"] == "1.9"
     assert "[c1]" in text_of(result)
+
+
+def test_docs_tool_in_explicit_bm25_mode_uses_bm25_without_embedding(milvus, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "bm25")
+    milvus.search.return_value = [[docs_hit(1, version="2.5.0", file_path="docs/kfp.md")]]
+
+    result = server.search_kubeflow_docs("kfp 2.5.0", top_k=3)
+
+    milvus_search.embed_query.assert_not_called()
+    milvus.hybrid_search.assert_not_called()
+    assert milvus.search.call_args.kwargs["anns_field"] == SPARSE_FIELD
+    assert milvus.search.call_args.kwargs["search_params"] == {"metric_type": "BM25"}
+    assert milvus.search.call_args.kwargs["limit"] == 3
+    assert result.structured_content["retrieval"] == {
+        "retrieval_mode": "bm25",
+        "intent": "explicit",
+        "reason": "SEARCH_MODE=bm25",
+    }
+    assert result.structured_content["citations"][0]["url"] == "https://www.kubeflow.org/docs/1/"
 
 
 def test_docs_tool_in_auto_mode_uses_the_router(search, monkeypatch):
