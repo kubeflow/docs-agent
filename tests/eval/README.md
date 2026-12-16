@@ -140,3 +140,45 @@ See `queries.json`. Short form:
 1. `How do I configure Katib hyperparameter tuning?` → `search_kubeflow_docs`
 2. `InferenceService update rejected: deploymentMode cannot be changed from Knative to Serverless` → `search_github_issues`
 3. `Show me a Katib Experiment YAML example` → `search_kubeflow_code`
+
+## Check a faithfulness judge's quotes offline
+
+A judge can mark a claim as supported and quote text that never appeared in
+the search results. `evidence_quotes.py` checks each quote against the original
+retrieved chunks. It uses only the Python standard library and makes no network
+calls. It runs separately from staging, Langfuse and the CI gates.
+
+Keep one string per hit in `chunks`, exactly as shown to the judge. A single
+tool response may contain several hits. Once they have been joined into a
+single context string, the verifier cannot recover their boundaries.
+
+From the repo root, try a local case and a simulated judge reply.
+
+```sh
+case_file=$(mktemp)
+cat > "$case_file" <<'JSON'
+{"q":"Which SDK is required?","answer":"Use SDK v2.1.","chunks":["Use SDK v2.10.","Install the CLI."]}
+JSON
+
+python3 tests/eval/evidence_quotes.py "$case_file" <<'JSON'
+{"claims":[{"claim":"Use SDK v2.1.","supported":"yes","evidence_quote":"SDK v2.1"}]}
+JSON
+```
+
+This prints `supported: true` alongside `quote_status: not_found` because
+`v2.1` cuts through a version number. Change just the quote to `SDK v2.10`
+and the status becomes `exact` with `chunk_index: 0`. The claim is still
+wrong. A match establishes only that the text occurs in one chunk.
+
+To collect quotes, run `python3 tests/eval/evidence_quotes.py --prompt "$case_file"`
+and give the printed prompt to your local judge. Pipe its raw JSON reply into
+the same command without `--prompt` before any scoring step drops the quotes.
+The verifier reads evidence only from the case file. It reports one result per
+claim in order, or an empty list for an answer with no claims.
+
+- `exact` takes priority across all hits. `normalized` allows only whitespace
+  differences. Both return the first matching zero-based chunk index.
+- `not_found` means neither check matched within one hit.
+- An absent, null or blank quote is `missing` for a supported claim and
+  `not_required` otherwise. Other non-string values are `malformed`.
+  A supplied quote is checked even for an unsupported claim.
