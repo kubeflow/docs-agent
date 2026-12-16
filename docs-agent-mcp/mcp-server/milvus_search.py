@@ -326,3 +326,19 @@ def search_collection(
         kind = "hybrid_search" if use_hybrid else "search"
         raise RuntimeError(f"Milvus {kind} failed for {collection_name}: {exc}") from exc
     return hits
+
+
+def fetch_chunks(collection_name: str, keys: list[tuple[str, int]]) -> dict[tuple[str, int], str]:
+    """Return content_text for the given (document_id, chunk_index) pairs, in one query."""
+    if not keys:
+        return {}
+    from leadin import milvus_filter
+
+    connect()
+    rows = client.query(
+        collection_name=collection_name,
+        filter=milvus_filter(keys),
+        output_fields=["document_id", "chunk_index", "content_text"],
+        limit=len(keys),
+    )
+    return {(str(r["document_id"]), int(r["chunk_index"])): r.get("content_text", "") for r in rows}

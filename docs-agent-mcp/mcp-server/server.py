@@ -22,6 +22,7 @@ PORT = int(os.getenv("PORT", "8000"))
 MAX_QUERY_CHARS = int(os.getenv("MAX_QUERY_CHARS", "512"))
 MAX_TOP_K = int(os.getenv("MAX_TOP_K", "20"))
 DOCS_CONTEXT_MAX_CHARS = int(os.getenv("DOCS_CONTEXT_MAX_CHARS", "4000"))
+ATTACH_LEADIN_CODE = os.getenv("ATTACH_LEADIN_CODE", "true").strip().lower() in ("1", "true", "yes")
 
 SAFE_FILTER = re.compile(r"^[A-Za-z0-9_/.\-]+$")
 
@@ -33,6 +34,8 @@ DOCS_OUTPUT_FIELDS = [
     "doc_type",
     "version",
     "section_path",
+    "document_id",
+    "chunk_index",
 ]
 
 mcp = FastMCP("Kubeflow Docs MCP Server")
@@ -56,6 +59,22 @@ def _search_args(query: str, top_k: int) -> tuple[str, int]:
     except (TypeError, ValueError) as exc:
         raise ValueError("top_k must be an integer") from exc
     return query, min(MAX_TOP_K, max(1, top_k))
+
+
+def _attach_lead_in_code(hits: list[dict]) -> tuple[list[dict], str | None]:
+    """Append the code a "run the following:" hit introduces.
+
+    Best effort, like the reranker: if the lookup fails the search still returns its
+    hits, and the failure is reported in the retrieval metadata instead of dropped.
+    """
+    import leadin
+
+    try:
+        fetch = lambda keys: milvus_search.fetch_chunks(milvus_search.COLLECTION_NAME, keys)  # noqa: E731
+        return leadin.attach_lead_in_code(hits, fetch), None
+    except Exception as exc:
+        print(f"Lead-in code attach failed: {exc}")
+        return hits, f"failed: {type(exc).__name__}"
 
 
 @mcp.tool()
@@ -83,6 +102,11 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
 
     if not hits:
         return text_tool_result("No results found for your query.")
+
+    if ATTACH_LEADIN_CODE:
+        hits, attach_error = _attach_lead_in_code(hits)
+        if attach_error:
+            retrieval_meta = {**retrieval_meta, "leadin_code_attach": attach_error}
 
     import compressor
 
