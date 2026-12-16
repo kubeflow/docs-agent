@@ -8,8 +8,8 @@ import re
 import sys
 from pathlib import Path
 
-# Keep numbers, units and versions such as 10Gi, 1,024 and v2.1.0-rc.1 intact.
-NUMBER = re.compile(r"[vV+-]?\d+(?:[.,]\d+)*(?:[a-zA-Z]\w*)?(?:[-+]\w+(?:[.-]\w+)*)?")
+# Keep numbers, units and versions such as -.5, 10Gi, 1,024 and v2.1.0-rc.1 intact.
+NUMBER = re.compile(r"(?:[vV]|[+-]?\.?)\d+(?:[.,]\d+)*(?:[a-zA-Z]\w*)?(?:[-+]\w+(?:[.-]\w+)*)?")
 SUPPORTED = {"yes": True, "true": True, "no": False, "false": False}
 
 

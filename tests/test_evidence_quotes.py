@@ -40,12 +40,21 @@ def test_cannot_join_separate_hits(quote):
         ("２", "２１"),
         ("5", "0.5"),
         ("5", "-5"),
+        ("5", "Set temperature to .5."),
+        ("5", "Set temperature to -.5."),
+        (".5", "-.5"),
+        (".5", "+.5"),
         ("1", "1,024"),
         ("10", "10Gi"),
     ],
 )
 def test_partial_numbers_are_not_quotes(quote, chunk):
     assert verify_quote(quote, [chunk]) == ("not_found", None)
+
+
+@pytest.mark.parametrize("number", ["5", ".5", "-.5", "+.5"])
+def test_complete_numbers_match_before_sentence_punctuation(number):
+    assert verify_quote(number, [f"Set temperature to {number}."]) == ("exact", 0)
 
 
 def test_later_occurrence_at_a_valid_boundary():
