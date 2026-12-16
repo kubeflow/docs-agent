@@ -126,7 +126,7 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
         if ftype:
             entry += f"\n**Type:** {ftype}"
 
-        entry += f"\n\n```\n{sanitize_evidence_text(entity.get('content_text', ''))}\n```\n"
+        entry += f"\n\n```\n{entity.get('content_text') or ''}\n```\n"
         results.append(entry)
 
         citation: dict = {
