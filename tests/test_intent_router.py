@@ -118,6 +118,9 @@ def test_exact_version_config_key_or_error_uses_bm25(query):
         "Traceback (most recent call last): ModuleNotFoundError: No module named 'kfp.dsl'",
         "Traceback (most recent call last): AttributeError: module 'kfp.dsl' has no attribute 'ContainerOp'",
         'Traceback (most recent call last):\n  File "run.py", line 3, in <module>\nImportError: cannot import name Client',
+        # Versions or "current" inside the traceback must not pick the comparison or temporal plan.
+        'Traceback (most recent call last):\n  File "/venv/site-packages/kfp-2.4.1/dsl.py", line 9\nValueError: needs kfp 1.8',
+        'Traceback (most recent call last):\n  File "/srv/current/run.py", line 3, in <module>\nImportError: no Client',
     ],
 )
 def test_python_traceback_is_an_error_query_not_a_latest_release_query(query):

@@ -29,6 +29,9 @@ VERSION_NUMBER = re.compile(
     re.I,
 )
 DOTTED_CONFIG_KEY = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,}\b", re.I)
+# A pasted Python traceback is an error query even if its paths or messages contain
+# versions or words like "current", so it is checked before the other branches.
+TRACEBACK_HEADER = re.compile(r"\btraceback \(most recent call last\)", re.I)
 ERROR_WORDS = re.compile(
     r"\b(?:traceback|error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
     re.I,
@@ -94,6 +97,14 @@ def downgrade_plan_for_collection(
 
 def pick_search_plan(query: str) -> RetrievalPlan:
     """First matching branch wins. Same rules as before."""
+    if TRACEBACK_HEADER.search(query):
+        return RetrievalPlan(
+            intent="exact",
+            retrieval_mode="bm25",
+            reason="Python traceback",
+            candidate_depth=KEYWORD_FETCH_LIMIT,
+        )
+
     versions = VERSION_NUMBER.findall(query)
 
     # Comparing two versions, or "compare / vs".
