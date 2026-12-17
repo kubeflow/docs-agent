@@ -472,3 +472,64 @@ class TestFetchIssueComments:
                 "url": "",
             },
         ]
+
+
+class TestDownloadGithubIssues:
+    def _download(self, monkeypatch, tmp_path, pages):
+        import importlib.util
+        from types import SimpleNamespace
+
+        import pytest
+        import requests
+
+        pytest.importorskip("kfp", reason="pipeline component tests require the KFP SDK")
+        spec = importlib.util.spec_from_file_location("issues_pipeline", PIPELINES_DIR / "issues-pipeline.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        def fake_get(url, params=None, headers=None):
+            status, payload = pages[params["page"]]
+            return SimpleNamespace(status_code=status, headers={}, json=lambda: payload)
+
+        monkeypatch.setattr(requests, "get", fake_get)
+        output = tmp_path / "issues.jsonl"
+        module.download_github_issues.python_func(
+            repos="kubeflow/test",
+            labels="",
+            state="all",
+            max_issues_per_repo=100,
+            updated_within_hours=0,
+            github_token="test-token",
+            issues_data=SimpleNamespace(path=str(output)),
+        )
+        return output
+
+    def _issue(self, number):
+        return {
+            "number": number,
+            "title": f"Issue {number}",
+            "html_url": f"https://github.com/kubeflow/test/issues/{number}",
+            "labels": [],
+            "state": "open",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+            "body": "Body.",
+            "comments": 0,
+        }
+
+    def test_api_error_on_later_page_fails_instead_of_writing_partial_dataset(self, monkeypatch, tmp_path):
+        import pytest
+
+        pages = {1: (200, [self._issue(1), self._issue(2)]), 2: (500, None)}
+
+        with pytest.raises(RuntimeError, match="partial dataset"):
+            self._download(monkeypatch, tmp_path, pages)
+
+        assert not (tmp_path / "issues.jsonl").exists()
+
+    def test_empty_page_ends_download_and_writes_dataset(self, monkeypatch, tmp_path):
+        pages = {1: (200, [self._issue(1), self._issue(2)]), 2: (200, [])}
+
+        output = self._download(monkeypatch, tmp_path, pages)
+
+        assert len(output.read_text().strip().splitlines()) == 2
