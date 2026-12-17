@@ -19,7 +19,8 @@ KEYWORD_FETCH_LIMIT = int(os.getenv("AUTO_BM25_CANDIDATE_DEPTH", "30"))
 COMPARE_WORDS = re.compile(r"\b(compare|versus|vs\.?|difference between)\b", re.I)
 RELEASE_DATE_WORDS = re.compile(r"\b(when was|release date|ga date|released)\b", re.I)
 LATEST_OR_CURRENT_WORDS = re.compile(
-    r"\b(latest|current|newest|most recent|supported|(?:new|recent|upcoming|next|last) release)\b",
+    # "most recent call last" is the header of every Python traceback, not a release question.
+    r"\b(latest|current|newest|most recent(?! call last)|supported|(?:new|recent|upcoming|next|last) release)\b",
     re.I,
 )
 HOW_WHY_EXPLAIN_WORDS = re.compile(r"\b(how|why|explain|overview|architecture)\b", re.I)
@@ -29,7 +30,7 @@ VERSION_NUMBER = re.compile(
 )
 DOTTED_CONFIG_KEY = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,}\b", re.I)
 ERROR_WORDS = re.compile(
-    r"\b(?:error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
+    r"\b(?:traceback|error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
     re.I,
 )
 

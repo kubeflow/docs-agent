@@ -112,6 +112,23 @@ def test_exact_version_config_key_or_error_uses_bm25(query):
     assert plan.candidate_depth == KEYWORD_FETCH_LIMIT
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Traceback (most recent call last): ModuleNotFoundError: No module named 'kfp.dsl'",
+        "Traceback (most recent call last): AttributeError: module 'kfp.dsl' has no attribute 'ContainerOp'",
+        'Traceback (most recent call last):\n  File "run.py", line 3, in <module>\nImportError: cannot import name Client',
+    ],
+)
+def test_python_traceback_is_an_error_query_not_a_latest_release_query(query):
+    plan = pick_search_plan(query)
+
+    assert plan.intent == "exact"
+    assert plan.retrieval_mode == "bm25"
+    assert plan.filter_expr == ""
+    assert plan.rerank_by_release_date is False
+
+
 @pytest.mark.parametrize("query", ["how does Katib tune hyperparameters", "explain the KServe architecture"])
 def test_conceptual_queries_use_hybrid_without_candidate_depth(query):
     plan = pick_search_plan(query)
