@@ -19,7 +19,8 @@ KEYWORD_FETCH_LIMIT = int(os.getenv("AUTO_BM25_CANDIDATE_DEPTH", "30"))
 COMPARE_WORDS = re.compile(r"\b(compare|versus|vs\.?|difference between)\b", re.I)
 RELEASE_DATE_WORDS = re.compile(r"\b(when was|release date|ga date|released)\b", re.I)
 LATEST_OR_CURRENT_WORDS = re.compile(
-    r"\b(latest|current|newest|most recent|supported|(?:new|recent|upcoming|next|last) release)\b",
+    # "most recent call last" is the header of every Python traceback, not a release question.
+    r"\b(latest|current|newest|most recent(?! call last)|supported|(?:new|recent|upcoming|next|last) release)\b",
     re.I,
 )
 HOW_WHY_EXPLAIN_WORDS = re.compile(r"\b(how|why|explain|overview|architecture)\b", re.I)
@@ -28,8 +29,11 @@ VERSION_NUMBER = re.compile(
     re.I,
 )
 DOTTED_CONFIG_KEY = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,}\b", re.I)
+# A pasted Python traceback is an error query even if its paths or messages contain
+# versions or words like "current", so it is checked before the other branches.
+TRACEBACK_HEADER = re.compile(r"\btraceback \(most recent call last\)", re.I)
 ERROR_WORDS = re.compile(
-    r"\b(?:error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
+    r"\b(?:traceback|error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
     re.I,
 )
 
@@ -93,6 +97,14 @@ def downgrade_plan_for_collection(
 
 def pick_search_plan(query: str) -> RetrievalPlan:
     """First matching branch wins. Same rules as before."""
+    if TRACEBACK_HEADER.search(query):
+        return RetrievalPlan(
+            intent="exact",
+            retrieval_mode="bm25",
+            reason="Python traceback",
+            candidate_depth=KEYWORD_FETCH_LIMIT,
+        )
+
     versions = VERSION_NUMBER.findall(query)
 
     # Comparing two versions, or "compare / vs".
