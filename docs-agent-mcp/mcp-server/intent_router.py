@@ -17,7 +17,12 @@ LATEST_RELEASE_FETCH_LIMIT = int(os.getenv("AUTO_TEMPORAL_CANDIDATE_DEPTH", "50"
 KEYWORD_FETCH_LIMIT = int(os.getenv("AUTO_BM25_CANDIDATE_DEPTH", "30"))
 
 COMPARE_WORDS = re.compile(r"\b(compare|versus|vs\.?|difference between)\b", re.I)
-RELEASE_DATE_WORDS = re.compile(r"\b(when was|release date|ga date|released)\b", re.I)
+RELEASE_DATE_WORDS = re.compile(
+    r"\b(release date|ga date"
+    r"|when (?:was|were|did)\b.*\b(?:released?|come out|ship(?:ped)?)"
+    r"|when (?:is|will)\b.*\breleased)\b",
+    re.I,
+)
 LATEST_OR_CURRENT_WORDS = re.compile(
     r"\b(latest|current|newest|most recent|supported|(?:new|recent|upcoming|next|last) release)\b",
     re.I,
@@ -187,32 +192,46 @@ def rerank_by_release_date(hits: list[dict], top_k: int) -> list[dict]:
     return (dated + undated)[:top_k]
 
 
+def _version_pattern(version: str, stripped: bool = False) -> re.Pattern:
+    """Match a version as a whole token: no digit or dot before it, no digit after it."""
+    normalized = version.lower().lstrip("v")
+    tail = r"(?![0-9])(?!\.[0-9])" if stripped else r"(?![0-9])"
+    return re.compile(r"(?<![0-9.])" + re.escape(normalized) + tail)
+
+
 def entity_matches_version(entity: dict, versions: list[str]) -> bool:
-    entity_version = str(entity.get("version", "")).lower()
-    content = str(entity.get("content_text", "")).lower()
-    file_path = str(entity.get("file_path", "")).lower()
+    """True only if a queried version appears as a whole version token."""
+    fields = [
+        str(entity.get("version", "")).lower(),
+        str(entity.get("content_text", "")).lower(),
+        str(entity.get("file_path", "")).lower(),
+    ]
     for version in versions:
         normalized = version.lower().lstrip("v")
-        if (
-            normalized in entity_version
-            or normalized in content
-            or normalized in file_path
-            or version.lower() in content
+        variants = [(normalized, False)]
+        while normalized.count(".") >= 2 and normalized.endswith(".0"):
+            normalized = normalized[:-2]
+            variants.append((normalized, True))
+        if any(
+            _version_pattern(variant, stripped=stripped).search(field)
+            for variant, stripped in variants
+            for field in fields
         ):
             return True
     return False
 
 
 def rerank_for_version_match(hits: list[dict], query: str, top_k: int) -> list[dict]:
-    """Keep chunks that mention the version in the query. Runs after search."""
+    """Keep chunks that mention the version in the query. Runs after search.
+
+    If no hit mentions the queried version, return no hits.
+    """
     versions = VERSION_NUMBER.findall(query)
     if not versions:
         return hits[:top_k]
 
     matched = [hit for hit in hits if entity_matches_version(hit.get("entity", {}), versions)]
-    if matched:
-        return matched[:top_k]
-    return hits[:top_k]
+    return matched[:top_k]
 
 
 def rerank_hits_after_search(

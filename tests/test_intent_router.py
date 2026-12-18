@@ -20,6 +20,7 @@ from intent_router import (  # noqa: E402
     RetrievalPlan,
     boost_release_docs,
     downgrade_plan_for_collection,
+    entity_matches_version,
     merge_release_and_general_hits,
     pick_search_plan,
     rerank_by_release_date,
@@ -65,6 +66,20 @@ def test_release_date_question_prefers_version_match():
     assert plan.candidate_depth == LATEST_RELEASE_FETCH_LIMIT
     assert plan.prefer_version_match is True
     assert plan.rerank_by_release_date is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "which Katib features were released in 1.9?",
+        "When was the v1beta1 API deprecated?",
+    ],
+)
+def test_non_release_date_question_does_not_prefer_version_match(query):
+    plan = pick_search_plan(query)
+
+    assert plan.intent == "exact"
+    assert plan.prefer_version_match is False
 
 
 @pytest.mark.parametrize(
@@ -247,10 +262,26 @@ def test_rerank_for_version_match_keeps_hits_mentioning_the_version(entity):
     assert ids(rerank_for_version_match(hits, "when was v1.9 released", top_k=5)) == [2]
 
 
-def test_rerank_for_version_match_keeps_all_hits_when_none_match():
+def test_rerank_for_version_match_returns_no_hits_when_none_match():
     hits = [hit(1, version="1.7"), hit(2, version="1.8"), hit(3)]
 
-    assert ids(rerank_for_version_match(hits, "when was 1.9 released", top_k=2)) == [1, 2]
+    assert rerank_for_version_match(hits, "when was 1.9 released", top_k=2) == []
+
+
+@pytest.mark.parametrize(
+    ("entity_version", "query_version", "expected"),
+    [
+        ("1.10", "1.1", False),
+        ("21.1", "1.1", False),
+        ("v1beta10", "v1beta1", False),
+        ("1.1.0", "1.1", True),
+        ("1.9", "1.9.0", True),
+        ("1.9.1", "1.9.0", False),
+        ("v1.9", "1.9", True),
+    ],
+)
+def test_entity_matches_version_uses_token_boundaries(entity_version, query_version, expected):
+    assert entity_matches_version({"version": entity_version}, [query_version]) is expected
 
 
 def test_rerank_for_version_match_without_version_only_trims():
