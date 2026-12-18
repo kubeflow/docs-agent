@@ -71,6 +71,20 @@ def test_release_date_question_prefers_version_match():
 @pytest.mark.parametrize(
     "query",
     [
+        "which Katib features were released in 1.9?",
+        "When was the v1beta1 API deprecated?",
+    ],
+)
+def test_non_release_date_question_does_not_prefer_version_match(query):
+    plan = pick_search_plan(query)
+
+    assert plan.intent == "exact"
+    assert plan.prefer_version_match is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
         "what is the latest Kubeflow release",
         "which Katib version is current",
         "newest Kubeflow Pipelines",

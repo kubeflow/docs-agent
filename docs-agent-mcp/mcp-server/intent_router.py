@@ -17,7 +17,12 @@ LATEST_RELEASE_FETCH_LIMIT = int(os.getenv("AUTO_TEMPORAL_CANDIDATE_DEPTH", "50"
 KEYWORD_FETCH_LIMIT = int(os.getenv("AUTO_BM25_CANDIDATE_DEPTH", "30"))
 
 COMPARE_WORDS = re.compile(r"\b(compare|versus|vs\.?|difference between)\b", re.I)
-RELEASE_DATE_WORDS = re.compile(r"\b(when was|release date|ga date|released)\b", re.I)
+RELEASE_DATE_WORDS = re.compile(
+    r"\b(release date|ga date"
+    r"|when (?:was|were|did)\b.*\b(?:released?|come out|ship(?:ped)?)"
+    r"|when (?:is|will)\b.*\breleased)\b",
+    re.I,
+)
 LATEST_OR_CURRENT_WORDS = re.compile(
     r"\b(latest|current|newest|most recent|supported|(?:new|recent|upcoming|next|last) release)\b",
     re.I,
