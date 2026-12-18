@@ -4,6 +4,7 @@ Milvus and the embeddings service are mocked; no network or live Milvus.
 Routing and reranking rules are covered in test_intent_router.py.
 """
 
+import asyncio
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -475,6 +476,44 @@ def test_issues_tool_builds_repo_and_state_filter(search):
     args, kwargs = search.call_args
     assert args[0] == milvus_search.ISSUES_COLLECTION_NAME
     assert kwargs["filter_expr"] == 'repo_name == "kubeflow/pipelines" and issue_state == "open"'
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected",
+    [
+        ({"repo": "pipelines"}, 'repo_name == "kubeflow/pipelines"'),
+        ({"repo": " Kubeflow/Pipelines "}, 'repo_name == "kubeflow/pipelines"'),
+        ({"state": "Open"}, 'issue_state == "open"'),
+        ({"state": "all"}, ""),
+        ({"state": "ALL"}, ""),
+    ],
+)
+def test_issues_tool_normalizes_filters_to_the_stored_values(search, kwargs, expected):
+    server.search_github_issues("q", **kwargs)
+
+    assert search.call_args.kwargs["filter_expr"] == expected
+
+
+def test_code_tool_normalizes_a_bare_repo_name(search):
+    server.search_kubeflow_code("q", repo="manifests")
+
+    assert search.call_args.kwargs["filter_expr"] == 'repo_name == "kubeflow/manifests"'
+
+
+def test_issues_tool_refuses_an_unknown_state_without_searching(search):
+    with pytest.raises(ValueError, match="Invalid state filter value"):
+        server.search_github_issues("q", state="merged")
+    search.assert_not_called()
+
+
+def test_filter_formats_are_described_to_the_llm():
+    async def tools():
+        return {t.name: t.parameters["properties"] for t in await server.mcp.list_tools()}
+
+    listed = asyncio.run(tools())
+    assert "owner/name" in listed["search_github_issues"]["repo"]["description"]
+    assert "closed" in listed["search_github_issues"]["state"]["description"]
+    assert "owner/name" in listed["search_kubeflow_code"]["repo"]["description"]
 
 
 def test_code_tool_builds_kind_and_repo_filter(search):
