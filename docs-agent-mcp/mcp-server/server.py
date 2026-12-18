@@ -2,9 +2,11 @@
 
 import os
 import re
+from typing import Annotated
 
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
+from pydantic import Field
 
 from citations import (
     format_code_hits,
@@ -24,6 +26,17 @@ MAX_TOP_K = int(os.getenv("MAX_TOP_K", "20"))
 DOCS_CONTEXT_MAX_CHARS = int(os.getenv("DOCS_CONTEXT_MAX_CHARS", "4000"))
 
 SAFE_FILTER = re.compile(r"^[A-Za-z0-9_/.\-]+$")
+ISSUE_STATES = ("open", "closed")
+
+# Ingestion stores repo_name as "owner/name" and issue_state as GitHub's lowercase state;
+# Milvus filters match exactly, so a bare or differently cased value finds nothing.
+RepoArg = Annotated[
+    str,
+    Field(
+        description='Repository as "owner/name" ("kubeflow/pipelines") or a bare name ("pipelines" means kubeflow/pipelines). Empty: all repos.'
+    ),
+]
+StateArg = Annotated[str, Field(description='"open" or "closed". Empty or "all": both.')]
 
 DOCS_OUTPUT_FIELDS = [
     "content_text",
@@ -42,6 +55,22 @@ def _safe_filter_value(name: str, value: str) -> str:
     if not SAFE_FILTER.fullmatch(value):
         raise ValueError(f"Invalid {name} filter value: {value!r}")
     return value
+
+
+def _repo_filter_value(repo: str) -> str:
+    # Case is kept: ingestion stores repo_name as configured, so lowercasing could miss rows.
+    repo = _safe_filter_value("repo", repo.strip())
+    return repo if "/" in repo else f"kubeflow/{repo}"
+
+
+def _state_filter_value(state: str) -> str:
+    """Return the issue_state to filter on, or "" for no state filter."""
+    normalized = state.strip().lower()
+    if normalized in ("", "all"):
+        return ""
+    if normalized not in ISSUE_STATES:
+        raise ValueError(f"Invalid state filter value: {state!r}")
+    return normalized
 
 
 def _search_args(query: str, top_k: int) -> tuple[str, int]:
@@ -94,7 +123,7 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
 
 @mcp.tool()
 @flo_tracing.traced("tool", inputs=("query", "top_k", "repo", "state"))
-def search_github_issues(query: str, top_k: int = 5, repo: str = "", state: str = "") -> ToolResult:
+def search_github_issues(query: str, top_k: int = 5, repo: RepoArg = "", state: StateArg = "") -> ToolResult:
     """Search Kubeflow GitHub issues."""
     try:
         query, top_k = _search_args(query, top_k)
@@ -102,10 +131,9 @@ def search_github_issues(query: str, top_k: int = 5, repo: str = "", state: str 
         return text_tool_result(f"Search rejected: {exc}")
     filters = []
     if repo:
-        repo = _safe_filter_value("repo", repo)
-        filters.append(f'repo_name == "{repo}"')
+        filters.append(f'repo_name == "{_repo_filter_value(repo)}"')
+    state = _state_filter_value(state)
     if state:
-        state = _safe_filter_value("state", state)
         filters.append(f'issue_state == "{state}"')
     filter_expr = " and ".join(filters)
 
@@ -129,7 +157,7 @@ def search_github_issues(query: str, top_k: int = 5, repo: str = "", state: str 
 
 @mcp.tool()
 @flo_tracing.traced("tool", inputs=("query", "top_k", "resource_kind", "repo"))
-def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", repo: str = "") -> ToolResult:
+def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", repo: RepoArg = "") -> ToolResult:
     """Search Kubeflow code and YAML manifests."""
     try:
         query, top_k = _search_args(query, top_k)
@@ -140,8 +168,7 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
         resource_kind = _safe_filter_value("resource_kind", resource_kind)
         filters.append(f"resource_kind == '{resource_kind}'")
     if repo:
-        repo = _safe_filter_value("repo", repo)
-        filters.append(f'repo_name == "{repo}"')
+        filters.append(f'repo_name == "{_repo_filter_value(repo)}"')
     filter_expr = " and ".join(filters)
 
     try:
