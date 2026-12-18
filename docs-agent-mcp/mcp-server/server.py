@@ -30,7 +30,12 @@ ISSUE_STATES = ("open", "closed")
 
 # Ingestion stores repo_name as "owner/name" and issue_state as GitHub's lowercase state;
 # Milvus filters match exactly, so a bare or differently cased value finds nothing.
-RepoArg = Annotated[str, Field(description='Repository as "owner/name", e.g. "kubeflow/pipelines". Empty: all repos.')]
+RepoArg = Annotated[
+    str,
+    Field(
+        description='Repository as "owner/name" ("kubeflow/pipelines") or a bare name ("pipelines" means kubeflow/pipelines). Empty: all repos.'
+    ),
+]
 StateArg = Annotated[str, Field(description='"open" or "closed". Empty or "all": both.')]
 
 DOCS_OUTPUT_FIELDS = [
@@ -53,7 +58,8 @@ def _safe_filter_value(name: str, value: str) -> str:
 
 
 def _repo_filter_value(repo: str) -> str:
-    repo = _safe_filter_value("repo", repo.strip().lower())
+    # Case is kept: ingestion stores repo_name as configured, so lowercasing could miss rows.
+    repo = _safe_filter_value("repo", repo.strip())
     return repo if "/" in repo else f"kubeflow/{repo}"
 
 

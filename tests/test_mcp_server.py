@@ -482,7 +482,8 @@ def test_issues_tool_builds_repo_and_state_filter(search):
     "kwargs, expected",
     [
         ({"repo": "pipelines"}, 'repo_name == "kubeflow/pipelines"'),
-        ({"repo": " Kubeflow/Pipelines "}, 'repo_name == "kubeflow/pipelines"'),
+        ({"repo": " kubeflow/pipelines "}, 'repo_name == "kubeflow/pipelines"'),
+        ({"repo": "kserve/kserve"}, 'repo_name == "kserve/kserve"'),
         ({"state": "Open"}, 'issue_state == "open"'),
         ({"state": "all"}, ""),
         ({"state": "ALL"}, ""),
@@ -512,6 +513,7 @@ def test_filter_formats_are_described_to_the_llm():
 
     listed = asyncio.run(tools())
     assert "owner/name" in listed["search_github_issues"]["repo"]["description"]
+    assert "bare name" in listed["search_github_issues"]["repo"]["description"]
     assert "closed" in listed["search_github_issues"]["state"]["description"]
     assert "owner/name" in listed["search_kubeflow_code"]["repo"]["description"]
 
