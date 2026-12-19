@@ -18,8 +18,10 @@ from intent_router import (  # noqa: E402
     KEYWORD_FETCH_LIMIT,
     LATEST_RELEASE_FETCH_LIMIT,
     RetrievalPlan,
+    boost_for_version_match,
     boost_release_docs,
     downgrade_plan_for_collection,
+    entity_matches_version,
     merge_release_and_general_hits,
     pick_search_plan,
     rerank_by_release_date,
@@ -97,19 +99,38 @@ def test_latest_or_current_query_filters_release_notes_and_sorts_by_date(query):
 @pytest.mark.parametrize(
     "query",
     [
-        "install kfp 2.5.0",
-        "katib v1beta1 experiment spec",
         "set spec.runPolicy.cleanPodPolicy",
         "pipeline step failed with OOM",
         "notebook spawn hits a timeout",
+        "set spec.replicas for v1beta1",
+        "kfp 2.4 pipeline failed with OOM",
     ],
 )
-def test_exact_version_config_key_or_error_uses_bm25(query):
+def test_config_key_or_error_uses_bm25(query):
     plan = pick_search_plan(query)
 
     assert plan.intent == "exact"
     assert plan.retrieval_mode == "bm25"
     assert plan.candidate_depth == KEYWORD_FETCH_LIMIT
+    assert plan.boost_version_match is False
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What version of Katib is in Kubeflow 1.9?",
+        "install kfp 2.5.0",
+        "katib v1beta1 experiment spec",
+        "how does KServe 0.13 work",
+    ],
+)
+def test_single_version_component_queries_use_hybrid_with_version_boost(query):
+    plan = pick_search_plan(query)
+
+    assert plan.intent == "versioned"
+    assert plan.retrieval_mode == "hybrid"
+    assert plan.candidate_depth == KEYWORD_FETCH_LIMIT
+    assert plan.boost_version_match is True
 
 
 @pytest.mark.parametrize("query", ["how does Katib tune hyperparameters", "explain the KServe architecture"])
@@ -138,8 +159,9 @@ def test_unmatched_query_falls_back_to_general_hybrid():
         ("when was the latest release", "release_date"),
         # latest/current is checked before exact version
         ("is 1.9 the current release", "temporal"),
-        # error wording is checked before how/why
+        # error wording is checked before versioned and how/why
         ("how do I fix this timeout error", "exact"),
+        ("kfp 2.4 timeout error", "exact"),
     ],
 )
 def test_first_matching_rule_wins(query, expected_intent):
@@ -161,6 +183,7 @@ def test_collection_without_bm25_falls_back_to_plain_dense(mode):
         filter_expr='doc_type == "release"',
         rerank_by_release_date=True,
         prefer_version_match=True,
+        boost_version_match=True,
     )
 
     downgraded = downgrade_plan_for_collection(plan, has_bm25=False, has_release_fields=True)
@@ -169,6 +192,7 @@ def test_collection_without_bm25_falls_back_to_plain_dense(mode):
     assert downgraded.filter_expr == ""
     assert downgraded.rerank_by_release_date is False
     assert downgraded.prefer_version_match is False
+    assert downgraded.boost_version_match is False
     assert downgraded.candidate_depth is None
     assert "dense fallback" in downgraded.reason
     assert downgraded.intent == "temporal"
@@ -182,6 +206,7 @@ def test_collection_without_release_fields_drops_release_filter_and_reranks():
     assert downgraded.filter_expr == ""
     assert downgraded.rerank_by_release_date is False
     assert downgraded.prefer_version_match is False
+    assert downgraded.boost_version_match is False
 
 
 def test_capable_collection_keeps_the_plan():
@@ -236,6 +261,7 @@ def test_rerank_by_release_date_without_dates_only_trims():
     "entity",
     [
         {"version": "1.9"},
+        {"section_path": "Releases > Kubeflow 1.9"},
         {"content_text": "Kubeflow 1.9 was released in July"},
         {"file_path": "content/en/docs/releases/kubeflow-1.9.md"},
         {"content_text": "see v1.9 notes"},
@@ -245,6 +271,32 @@ def test_rerank_for_version_match_keeps_hits_mentioning_the_version(entity):
     hits = [hit(1, version="1.8"), hit(2, **entity)]
 
     assert ids(rerank_for_version_match(hits, "when was v1.9 released", top_k=5)) == [2]
+
+
+@pytest.mark.parametrize(
+    "entity, versions, expected",
+    [
+        ({"version": "1.10"}, ["1.1"], False),
+        ({"content_text": "Kubeflow 1.11 and 21.1"}, ["1.1"], False),
+        ({"content_text": "Kubeflow v1.1.0"}, ["1.1"], True),
+        ({"content_text": "apiVersion: kubeflow.org/v1beta10"}, ["v1beta1"], False),
+        ({"content_text": "apiVersion: kubeflow.org/v1beta1"}, ["v1beta1"], True),
+        ({"section_path": "Releases > Kubeflow 1.9 > Component Versions"}, ["1.9"], True),
+    ],
+)
+def test_entity_matches_version_uses_whole_tokens(entity, versions, expected):
+    assert entity_matches_version(entity, versions) is expected
+
+
+def test_boost_for_version_match_puts_matches_first_without_dropping_others():
+    hits = [
+        hit(1, version="1.10", content_text="Katib 0.18 in Kubeflow 1.10"),
+        hit(2, content_text="Katib overview guide"),
+        hit(3, section_path="Releases > Kubeflow 1.9", content_text="| Katib | 0.17.0 |"),
+    ]
+
+    assert ids(boost_for_version_match(hits, "What version of Katib is in Kubeflow 1.9?", top_k=3)) == [3, 1, 2]
+    assert ids(boost_for_version_match(hits, "What version of Katib is in Kubeflow 1.8?", top_k=2)) == [1, 2]
 
 
 def test_rerank_for_version_match_keeps_all_hits_when_none_match():
@@ -306,11 +358,22 @@ def test_release_date_rerank_filters_to_version_matches():
     assert ids(rerank_hits_after_search(plan, hits, "When was Kubeflow 1.9 released?", top_k=5)) == [2, 3]
 
 
+def test_versioned_plan_rerank_boosts_matching_version_hits():
+    plan = pick_search_plan("What version of Katib is in Kubeflow 1.9?")
+    hits = [
+        hit(1, version="1.10", content_text="Kubeflow 1.10"),
+        hit(2, section_path="Releases > Kubeflow 1.9", content_text="| Katib | 0.17 |"),
+        hit(3, content_text="Katib user guide"),
+    ]
+
+    assert ids(rerank_hits_after_search(plan, hits, "What version of Katib is in Kubeflow 1.9?", top_k=3)) == [2, 1, 3]
+
+
 def test_plans_without_rerank_flags_only_trim():
-    plan = pick_search_plan("install kfp 2.5.0")
+    plan = pick_search_plan("set spec.runPolicy.cleanPodPolicy")
     hits = [hit(i) for i in range(10)]
 
-    assert ids(rerank_hits_after_search(plan, hits, "install kfp 2.5.0", top_k=3)) == [0, 1, 2]
+    assert ids(rerank_hits_after_search(plan, hits, "set spec.runPolicy.cleanPodPolicy", top_k=3)) == [0, 1, 2]
 
 
 def test_retrieval_metadata_reports_plan_and_extras():
