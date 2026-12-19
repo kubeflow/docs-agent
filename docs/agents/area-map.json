@@ -64,9 +64,9 @@
         "docs-agent-mcp/pipelines/issues-pipeline.py",
         "docs-agent-mcp/pipelines/code-pipeline.py",
         "docs-agent-mcp/pipelines/incremental-pipeline.py",
-        "docs-agent-mcp/pipelines/utils.py",
-        "docs-agent-mcp/pipelines/issues_utils.py",
-        "docs-agent-mcp/pipelines/code_utils.py",
+        "docs-agent-mcp/pipelines/utils/utils.py",
+        "docs-agent-mcp/pipelines/utils/issues_utils.py",
+        "docs-agent-mcp/pipelines/utils/code_utils.py",
         "docs-agent-mcp/pipelines/README.md"
       ]
     },
@@ -123,7 +123,7 @@
       "notes": "Shared TEI InferenceService, 768-d all-mpnet-base-v2. Character vs token truncation is a live gap.",
       "files": [
         "docs-agent-mcp/mcp-server/embeddings_client.py",
-        "docs-agent-mcp/pipelines/utils.py",
+        "docs-agent-mcp/pipelines/utils/utils.py",
         "docs-agent-mcp/terraform/embeddings.tf"
       ]
     },
