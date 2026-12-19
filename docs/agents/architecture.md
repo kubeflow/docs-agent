@@ -76,7 +76,7 @@ description (`v=<SCHEMA_VERSION>`).
 | Issues | `issues_rag` | `docs-agent-mcp/pipelines/issues-pipeline.py` |
 | Code | `code_rag` | `docs-agent-mcp/pipelines/code-pipeline.py` |
 | Incremental | existing records | `docs-agent-mcp/pipelines/incremental-pipeline.py` |
-| Shared TEI / truncation | — | `docs-agent-mcp/pipelines/utils.py` |
+| Shared TEI / truncation | — | `docs-agent-mcp/pipelines/utils/utils.py` |
 
 Gap: chunking is bounded in characters; TEI is bounded in tokens. Dense YAML
 and Go overflow (~1000 chars can still 413). Related: Issue #181.
