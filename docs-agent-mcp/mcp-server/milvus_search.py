@@ -279,7 +279,8 @@ def search_docs_auto(
         )
         return hits, meta
     if plan.retrieval_mode == "hybrid":
-        hits = reranker_client.rerank_hits(query, hits)[:top_k]
+        hits = reranker_client.rerank_hits(query, hits)
+        hits = rerank_hits_after_search(plan, hits, query, top_k)
         meta = retrieval_metadata(
             plan,
             candidate_depth=fetch_limit,

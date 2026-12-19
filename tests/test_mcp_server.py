@@ -335,6 +335,31 @@ def test_auto_conceptual_query_runs_hybrid_with_embedding(milvus):
     assert meta["candidate_depth"] == 5
 
 
+def test_auto_single_version_query_runs_hybrid_and_boosts_matching_version(milvus, monkeypatch):
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    # Reranker puts 1.10 and unversioned guide ahead of the 1.9 table hit;
+    # post-rerank version boosting should still move the 1.9 hit to the front.
+    monkeypatch.setattr(reranker_client, "rerank_hits", lambda query, hits: list(reversed(hits)))
+    milvus.hybrid_search.return_value = [
+        [
+            docs_hit(1, section_path="Releases > Kubeflow 1.9", content_text="| Katib | 0.17.0 |"),
+            docs_hit(2, content_text="Katib overview"),
+            docs_hit(3, version="1.10", content_text="Katib 0.18 in Kubeflow 1.10"),
+        ]
+    ]
+
+    hits, meta = milvus_search.search_docs_auto("What version of Katib is in Kubeflow 1.9?", 3, FIELDS)
+
+    expected_depth = milvus_search.pick_search_plan("What version of Katib is in Kubeflow 1.9?").candidate_depth
+    milvus_search.embed_query.assert_called_once()
+    milvus.search.assert_not_called()
+    assert milvus.hybrid_search.call_args.kwargs["limit"] == expected_depth
+    assert [h["id"] for h in hits] == [1, 3, 2]
+    assert meta["intent"] == "versioned"
+    assert meta["retrieval_mode"] == "hybrid"
+    assert meta["candidate_depth"] == expected_depth
+
+
 def test_auto_on_dense_only_collection_downgrades_to_dense(milvus):
     milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
     milvus.search.return_value = [[docs_hit(1)]]
