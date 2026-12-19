@@ -71,7 +71,10 @@ def connect() -> None:
 def _fields(collection_name: str) -> set[str]:
     connect()
     if collection_name not in _schema_cache:
-        _schema_cache[collection_name] = client.describe_collection(collection_name)
+        try:
+            _schema_cache[collection_name] = client.describe_collection(collection_name)
+        except Exception as exc:
+            raise RuntimeError(f"Milvus describe_collection failed for {collection_name}: {exc}") from exc
     info = _schema_cache[collection_name]
     return {field.get("name") for field in (info.get("fields") or []) if field.get("name")}
 

@@ -469,6 +469,29 @@ def test_tools_report_search_failures_as_text(search, monkeypatch):
     assert text_of(server.search_kubeflow_docs("q")) == "Search failed: Milvus search failed for kubeflow_docs: down"
 
 
+@pytest.mark.parametrize(
+    "tool, setting, mode, collection",
+    [
+        (server.search_kubeflow_docs, "SEARCH_MODE", "auto", milvus_search.COLLECTION_NAME),
+        (server.search_kubeflow_docs, "SEARCH_MODE", "hybrid", milvus_search.COLLECTION_NAME),
+        (server.search_github_issues, "ISSUES_SEARCH_MODE", "hybrid", milvus_search.ISSUES_COLLECTION_NAME),
+        (server.search_kubeflow_code, "CODE_SEARCH_MODE", "hybrid", milvus_search.CODE_COLLECTION_NAME),
+    ],
+)
+def test_schema_timeout_is_reported_and_next_request_recovers(milvus, monkeypatch, tool, setting, mode, collection):
+    monkeypatch.setattr(milvus_search, setting, mode)
+    milvus.describe_collection.side_effect = [TimeoutError("timed out"), FULL_SCHEMA]
+    milvus.hybrid_search.return_value = [[docs_hit(1)]]
+    query = "How do I configure Katib?"
+
+    result = tool(query)
+
+    assert text_of(result) == f"Search failed: Milvus describe_collection failed for {collection}: timed out"
+    milvus_search.embed_query.assert_not_called()
+
+    assert "chunk 1" in text_of(tool(query))
+
+
 def test_issues_tool_builds_repo_and_state_filter(search):
     server.search_github_issues("q", repo="kubeflow/pipelines", state="open")
 
