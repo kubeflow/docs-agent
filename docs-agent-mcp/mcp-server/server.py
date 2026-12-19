@@ -29,6 +29,7 @@ DOCS_OUTPUT_FIELDS = [
     "content_text",
     "citation_url",
     "file_path",
+    "chunk_index",
     "release_date",
     "doc_type",
     "version",
@@ -83,6 +84,12 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
 
     if not hits:
         return text_tool_result("No results found for your query.")
+
+    hits = milvus_search.expand_adjacent_chunks(
+        milvus_search.COLLECTION_NAME,
+        hits,
+        DOCS_OUTPUT_FIELDS,
+    )
 
     import compressor
 
