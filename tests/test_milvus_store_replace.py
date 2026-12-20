@@ -46,6 +46,7 @@ class FakeMilvus:
         self.next_id = 1
         self.fail_insert_call = None
         self.drop_last_row_on_insert = False
+        self.under_report_insert_count = False
         self.fail_delete = False
         self.insert_calls = 0
         for row in rows:
@@ -93,7 +94,7 @@ class FakeMilvus:
         if self.drop_last_row_on_insert:
             data = data[:-1]
         ids = [self._add(row) for row in data]
-        return {"insert_count": len(ids), "ids": ids}
+        return {"insert_count": len(ids) - self.under_report_insert_count, "ids": ids}
 
     def delete(self, collection_name, filter=None, ids=None):
         if self.fail_delete:
@@ -244,6 +245,15 @@ def test_partial_insert_keeps_previous_chunks(client, tmp_path):
     client.drop_last_row_on_insert = True
 
     with pytest.raises(RuntimeError, match="inserted 3 of 4 rows"):
+        store(write_records(tmp_path, NEW), client)
+
+    assert client.contents() == sorted(OLD)
+
+
+def test_lower_insert_count_than_ids_is_a_partial_insert(client, tmp_path):
+    client.under_report_insert_count = True
+
+    with pytest.raises(RuntimeError, match=r"inserted 3 of 4 rows \(insert_count=3, ids=4\)"):
         store(write_records(tmp_path, NEW), client)
 
     assert client.contents() == sorted(OLD)
