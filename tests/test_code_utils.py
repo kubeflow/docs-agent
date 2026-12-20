@@ -119,22 +119,18 @@ def test_compiled_code_pipeline_injects_required_secrets(tmp_path):
 def test_inline_code_pipeline_does_not_duplicate_first_decorator(monkeypatch, tmp_path):
     """The KFP component's inline parser must keep decorators out of the header."""
     module = load_code_pipeline_module()
-    source = (
-        "import os\n"
-        "import sys\n"
-        "\n"
-        "@dsl.component\n"
-        "def my_comp(a):\n"
-        "    return a + 1\n"
-    )
+    source = "import os\nimport sys\n\n@dsl.component\ndef my_comp(a):\n    return a + 1\n"
     input_path = tmp_path / "code.jsonl"
     input_path.write_text(
-        json.dumps({
-            "content": source,
-            "path": "pipeline.py",
-            "repo": "kubeflow/pipelines",
-            "file_name": "pipeline.py",
-        }) + "\n"
+        json.dumps(
+            {
+                "content": source,
+                "path": "pipeline.py",
+                "repo": "kubeflow/pipelines",
+                "file_name": "pipeline.py",
+            }
+        )
+        + "\n"
     )
     monkeypatch.setattr(
         "requests.post",
@@ -146,6 +142,7 @@ def test_inline_code_pipeline_does_not_duplicate_first_decorator(monkeypatch, tm
         code_data=SimpleNamespace(path=str(input_path)),
         chunk_size=1000,
         chunk_overlap=100,
+        exclude_resource_kinds="CustomResourceDefinition",
         embeddings_service_url="http://embeddings.test/embed",
         embedding_batch_size=8,
         embedded_data=SimpleNamespace(path=str(output_path)),
@@ -252,14 +249,7 @@ async def run_pipeline():
         # chunk only. Previously the module header (which stops at the def line,
         # not the decorator line) also captured the decorator, duplicating it --
         # common for Kubeflow code using @dsl.component / @dsl.pipeline.
-        content = (
-            "import os\n"
-            "import sys\n"
-            "\n"
-            "@dsl.component\n"
-            "def my_comp(a):\n"
-            "    return a + 1\n"
-        )
+        content = "import os\nimport sys\n\n@dsl.component\ndef my_comp(a):\n    return a + 1\n"
 
         chunks = parse_python_ast(content, "pipeline.py")
 
