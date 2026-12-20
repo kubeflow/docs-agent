@@ -384,8 +384,13 @@ def insert_rows(milvus: MilvusClient, collection_name: str, rows: Sequence[dict[
     inserted_keys: list[int] = []
     try:
         for start in range(0, len(rows), INSERT_BATCH_SIZE):
-            result = milvus.insert(collection_name=collection_name, data=list(rows[start : start + INSERT_BATCH_SIZE]))
-            inserted_keys.extend(result.get("ids") or [])
+            batch = list(rows[start : start + INSERT_BATCH_SIZE])
+            result = milvus.insert(collection_name=collection_name, data=batch)
+            keys = list(result.get("ids") or [])
+            inserted_keys.extend(keys)
+            if len(keys) != len(batch) or int(result.get("insert_count", len(keys))) != len(batch):
+                # A partial insert must not retire the old chunks of the rows it dropped.
+                raise RuntimeError(f"Milvus inserted {len(keys)} of {len(batch)} rows")
     except Exception:
         try:
             delete_primary_keys(milvus, collection_name, inserted_keys)

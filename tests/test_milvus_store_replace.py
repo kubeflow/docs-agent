@@ -45,6 +45,7 @@ class FakeMilvus:
         self.rows = {}
         self.next_id = 1
         self.fail_insert_call = None
+        self.drop_last_row_on_insert = False
         self.fail_delete = False
         self.insert_calls = 0
         for row in rows:
@@ -89,6 +90,8 @@ class FakeMilvus:
         self.insert_calls += 1
         if self.insert_calls == self.fail_insert_call:
             raise InsertFailed("insert batch rejected")
+        if self.drop_last_row_on_insert:
+            data = data[:-1]
         ids = [self._add(row) for row in data]
         return {"insert_count": len(ids), "ids": ids}
 
@@ -233,3 +236,14 @@ def test_successful_run_prunes_removed_documents(client, tmp_path):
 
     assert client.contents() == sorted(current)
     assert metrics["pruned_documents"] == 1
+
+
+def test_partial_insert_keeps_previous_chunks(client, tmp_path):
+    # Milvus reports success but stores only 3 of the 4 rows; the dropped one is the
+    # only replacement for DOC_B, so retiring DOC_B's old chunk would leave it empty.
+    client.drop_last_row_on_insert = True
+
+    with pytest.raises(RuntimeError, match="inserted 3 of 4 rows"):
+        store(write_records(tmp_path, NEW), client)
+
+    assert client.contents() == sorted(OLD)
