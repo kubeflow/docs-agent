@@ -500,12 +500,15 @@ def store_issues_milvus(
     import json
     import os
     import re
+    import time
     from datetime import datetime
 
     SCHEMA_VERSION = 1
     SCHEMA_DESCRIPTION = f"RAG collection for GitHub issues (v={SCHEMA_VERSION})"
     DELETE_BATCH_SIZE = 100
     PK_DELETE_BATCH_SIZE = 1000
+    CLEANUP_ATTEMPTS = 3
+    CLEANUP_RETRY_SECONDS = 5
 
     milvus_user = os.environ.get("MILVUS_USER", "root")
     milvus_password = os.environ.get("MILVUS_PASSWORD", "")
@@ -634,13 +637,24 @@ def store_issues_milvus(
             raise
 
         if previous_keys:
-            try:
-                delete_primary_keys(previous_keys)
-                collection.flush()
-            except Exception as e:
-                # The new chunks are indexed; the next run deletes the leftover old ones.
-                print(f"ERROR deleting {len(previous_keys)} replaced chunks; they stay until the next run: {e}")
-                raise
+            for attempt in range(1, CLEANUP_ATTEMPTS + 1):
+                try:
+                    delete_primary_keys(previous_keys)  # deleting by primary key is idempotent
+                    collection.flush()
+                    break
+                except Exception as e:
+                    if attempt == CLEANUP_ATTEMPTS:
+                        # The new chunks are indexed. A later run only retires the old ones if it
+                        # fetches these issues again, which a recurring run with a short
+                        # updated_within_hours window may never do.
+                        print(f"ERROR deleting {len(previous_keys)} replaced chunks after {attempt} attempts: {e}")
+                        print(
+                            "These issues keep their previous chunks until they are re-ingested "
+                            f"(for example with updated_within_hours=0): {unique_ids}"
+                        )
+                        raise
+                    print(f"Deleting replaced chunks failed (attempt {attempt}/{CLEANUP_ATTEMPTS}), retrying: {e}")
+                    time.sleep(CLEANUP_RETRY_SECONDS * attempt)
             print(f"Replaced {len(previous_keys)} old chunks for {len(unique_ids)} issues")
 
         # Create index if not already present (post-flush so num_entities reflects total)

@@ -8,6 +8,7 @@ import importlib.util
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -88,6 +89,7 @@ class FakeCollection:
         self.fail_insert_call = None
         self.drop_last_row_on_insert = False
         self.fail_delete = False
+        self.failing_delete_calls = 0
         self.insert_calls = 0
         for row in rows:
             self._add(row)
@@ -138,7 +140,8 @@ class FakeCollection:
         return SimpleNamespace(primary_keys=[self._add(row) for row in data], insert_count=len(data))
 
     def delete(self, expr):
-        if self.fail_delete:
+        if self.fail_delete or self.failing_delete_calls:
+            self.failing_delete_calls = max(0, self.failing_delete_calls - 1)
             raise RuntimeError("delete rejected")
         doomed = [pk for pk, row in self.rows.items() if self._matches(row, expr)]
         for pk in doomed:
@@ -205,6 +208,7 @@ def step(request, monkeypatch, tmp_path):
     collection = FakeCollection(description, ({"file_unique_id": doc, "content_text": text} for doc, text in OLD))
     monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus(collection))
     monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     store = getattr(load_pipeline(file_name, monkeypatch), component).python_func
 
     def run(chunks):
@@ -217,7 +221,7 @@ def step(request, monkeypatch, tmp_path):
             collection_name="test_collection",
         )
 
-    return SimpleNamespace(run=run, collection=collection)
+    return SimpleNamespace(name=request.param, run=run, collection=collection)
 
 
 def test_successful_run_replaces_each_document_chunks(step):
@@ -265,3 +269,24 @@ def test_partial_insert_keeps_previous_chunks(step):
         step.run(NEW)
 
     assert step.collection.contents() == sorted(OLD)
+
+
+def test_transient_cleanup_failure_is_retried(step):
+    step.collection.failing_delete_calls = 1
+
+    step.run(NEW)
+
+    assert step.collection.contents() == sorted(NEW)
+
+
+def test_issues_cleanup_failure_names_the_issues_to_re_ingest(step, capsys):
+    if step.name != "issues":
+        pytest.skip("the code pipeline crawls every file again on the next run")
+    step.collection.fail_delete = True
+
+    with pytest.raises(RuntimeError, match="delete rejected"):
+        step.run(NEW)
+
+    output = capsys.readouterr().out
+    assert "after 3 attempts" in output
+    assert f"updated_within_hours=0): {[DOC_A, DOC_B]}" in output
