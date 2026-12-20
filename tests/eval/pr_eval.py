@@ -11,7 +11,9 @@ docs-agent-staging (see deploy/argocd/apps/docs-agent-pr-eval.yaml). It:
    then against the preview, so both are measured with the same model, index and judge
    (main first, so nothing the PR deploys can load the shared services during main's run),
 3. posts a comparison to the PR, with public Langfuse traces for every case,
-4. removes both labels, so Argo CD tears the preview down.
+4. tries to remove both labels. The /eval workflow's release job removes them too when
+   this comment appears, so the token only needs to comment; Argo CD then tears the
+   preview down.
 
 The script, the dataset and the judge come from main, so a PR cannot change how it is
 graded. Standard library only.
@@ -23,11 +25,12 @@ Environment (besides staging_eval's):
   BASELINE_NAMESPACE         default docs-agent-staging
   MCP_DEPLOYMENT             default mcp-kubeflow-docs
   READY_TIMEOUT              seconds to wait for the preview (default 1200)
-  GITHUB_TOKEN               may comment and edit labels on GITHUB_REPO (Secret
-                             pr-eval-github, key token). Optional: without it, or if
-                             GitHub rejects it, the report is only printed to the log
-                             and the eval still succeeds; the labels then stay until
-                             removed by hand or by the /eval workflow after 3 hours.
+  GITHUB_TOKEN               may comment on GITHUB_REPO (Secret pr-eval-github, key
+                             token); the workflow removes the labels once it does.
+                             Optional: without it, or if GitHub rejects it, the report
+                             is only printed to the log and the eval still succeeds;
+                             the labels then stay until removed by hand or by the
+                             /eval workflow after 3 hours.
   EVAL_LABEL                 default eval
   LANGFUSE_UI_URL            public Langfuse URL used in links
 """
@@ -252,36 +255,22 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
             "",
             f"<details><summary>{title} ({len(ids)})</summary>",
             "",
-            "| case | main | this PR | judge on this PR | |",
+            "| case | main | this PR | judge on this PR | traces |",
             "|---|---|---|---|---|",
         ]
         for cid in ids:
             b, p = diff["base"][cid], diff["pr"][cid]
             reason = plain(p["reason"])
-            lines.append(
-                f"| `{cid}` | {describe(b)} | {describe(p)} | {reason} | {trace_link(cand.get('recorded'), cid, project_id)} |"
+            traces = " · ".join(
+                t
+                for t in (
+                    trace_link(base.get("recorded"), cid, project_id, "main"),
+                    trace_link(cand.get("recorded"), cid, project_id, "this PR"),
+                )
+                if t
             )
+            lines.append(f"| `{cid}` | {describe(b)} | {describe(p)} | {reason} | {traces} |")
         lines += ["", "</details>"]
-    # Every case, so contributors can open any trace, not only the ones that changed.
-    lines += [
-        "",
-        f"<details><summary>All cases ({len(diff['pr'])})</summary>",
-        "",
-        "| case | main | this PR | traces |",
-        "|---|---|---|---|",
-    ]
-    for cid, p in diff["pr"].items():
-        b = diff["base"].get(cid)
-        traces = " · ".join(
-            t
-            for t in (
-                trace_link(base.get("recorded"), cid, project_id, "main"),
-                trace_link(cand.get("recorded"), cid, project_id, "this PR"),
-            )
-            if t
-        )
-        lines.append(f"| `{cid}` | {describe(b) if b else '–'} | {describe(p)} | {traces} |")
-    lines += ["", "</details>"]
     links = []
     if LANGFUSE_UI and project_id and (cand.get("recorded") or {}).get("dataset_id"):
         links.append(

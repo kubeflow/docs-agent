@@ -429,9 +429,10 @@ function formatChatMarkdown(text, isStreaming = false) {
     const codeBlockPlaceholders = [];
     const inlineCodePlaceholders = [];
 
-    function preserveCodeBlock(language, code, trimCode) {
+    function preserveCodeBlock(infoString, code, trimCode) {
         const placeholder = `__CODE_BLOCK_${codeBlockPlaceholders.length}__`;
-        const safeLanguage = language || 'text';
+        const rawLanguage = (infoString || '').trim().split(/\s+/)[0] || '';
+        const safeLanguage = rawLanguage.replace(/[^a-zA-Z0-9_-]/g, '') || 'text';
         const codeText = trimCode ? code.trim() : code;
         codeBlockPlaceholders.push(
             `<pre><code class="language-${safeLanguage}">${escapeMarkdownHtml(codeText)}</code></pre>`
@@ -439,15 +440,15 @@ function formatChatMarkdown(text, isStreaming = false) {
         return placeholder;
     }
 
-    formatted = formatted.replace(/```(\w+)?\n([\s\S]*?)```/g, function (match, language, code) {
-        return preserveCodeBlock(language, code, !isStreaming);
+    formatted = formatted.replace(/```([^\r\n`]*)\r?\n([\s\S]*?)```/g, function (match, infoString, code) {
+        return preserveCodeBlock(infoString, code, !isStreaming);
     });
 
     if (isStreaming) {
-        const incompleteCodeRegex = /```(\w+)?\n([\s\S]*)$/;
+        const incompleteCodeRegex = /```([^\r\n`]*)\r?\n([\s\S]*)$/;
         if (incompleteCodeRegex.test(formatted) && !formatted.endsWith('```')) {
-            formatted = formatted.replace(incompleteCodeRegex, function (match, language, code) {
-                return preserveCodeBlock(language, code, false);
+            formatted = formatted.replace(incompleteCodeRegex, function (match, infoString, code) {
+                return preserveCodeBlock(infoString, code, false);
             });
         }
     }

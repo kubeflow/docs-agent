@@ -37,6 +37,7 @@ def download_github_issues(
     labels: str,
     state: str,
     max_issues_per_repo: int,
+    updated_within_hours: int,
     github_token: str,
     issues_data: dsl.Output[dsl.Dataset]
 ):
@@ -53,6 +54,8 @@ def download_github_issues(
         labels: Comma-separated labels to filter (e.g., "kind/bug,kind/question")
         state: Issue state - "open", "closed", or "all"
         max_issues_per_repo: Maximum issues to fetch per repository
+        updated_within_hours: Only issues updated in the last N hours (0 = no limit).
+            Scheduled runs use a window longer than their interval; a first backfill uses 0.
         github_token: GitHub personal access token for API authentication
         issues_data: Output dataset path (JSONL)
     """
@@ -113,14 +116,28 @@ def download_github_issues(
 
         while True:
             comments = api_request(comments_url, {"per_page": 100, "page": page})
+            if comments is None:
+                print(
+                    f"WARNING: Failed to fetch comments for "
+                    f"{owner}/{name}#{issue_number} (page {page}); "
+                    f"indexing with {len(comments_list)} comments "
+                    f"fetched so far."
+                )
+                break
             if not comments:
                 break
 
             for comment in comments:
+                if not isinstance(comment, dict):
+                    continue
+                user = comment.get("user") or {}
+                if not isinstance(user, dict):
+                    user = {}
                 comments_list.append({
-                    "author": comment.get("user", {}).get("login", "unknown"),
+                    "author": user.get("login", "unknown"),
                     "created_at": (comment.get("created_at", "") or "")[:10],
                     "body": comment.get("body", "") or "",
+                    "url": comment.get("html_url", "") or "",
                 })
 
             if len(comments) < 100:
@@ -142,11 +159,23 @@ def download_github_issues(
         content += f"**Updated:** {updated_at}\n\n"
         content += body or ""
         for comment in comments:
-            content += (
-                f"\n\n---\n**Comment by @{comment['author']}** "
-                f"({comment['created_at']}):\n{comment['body']}"
+            header = (
+                f"**Comment by @{comment['author']}** "
+                f"({comment['created_at']}):"
             )
+            curl = comment.get("url", "") or ""
+            if curl:
+                header += f" {curl}"
+            content += f"\n\n---\n{header}\n{comment['body']}"
         return content
+
+    since = ""
+    if int(updated_within_hours) > 0:
+        from datetime import datetime, timedelta, timezone
+
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=int(updated_within_hours))
+        since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+        print(f"Only issues updated since {since}")
 
     for repo in repos.split(","):
         repo = repo.strip()
@@ -165,9 +194,14 @@ def download_github_issues(
             params = {
                 "state": state,
                 "labels": labels,
+                # Most recently updated first, so the per-repo cap keeps active issues.
+                "sort": "updated",
+                "direction": "desc",
                 "per_page": 100,
                 "page": page
             }
+            if since:
+                params["since"] = since
 
             issues = api_request(url, params)
             if not issues:
@@ -362,7 +396,11 @@ def chunk_and_embed_issues(
                 author = comment.get("author", "unknown")
                 created = comment.get("created_at", "")
                 cbody = comment.get("body", "") or ""
-                seg = f"**Comment by @{author}** ({created}):\n{cbody}".strip()
+                curl = comment.get("url", "") or ""
+                header = f"**Comment by @{author}** ({created}):"
+                if curl:
+                    header += f" {curl}"
+                seg = f"{header}\n{cbody}".strip()
                 if seg:
                     segments.append(seg)
             return segments if segments else [issue.get("content", "") or ""]
@@ -597,10 +635,16 @@ def store_issues_milvus(
     description="RAG pipeline for GitHub issues ingestion"
 )
 def github_issues_rag_pipeline(
-    repos: str = "kubeflow/kubeflow,kubeflow/pipelines,kubeflow/manifests",
+    repos: str = (
+        "kubeflow/pipelines,kubeflow/trainer,kubeflow/notebooks,kubeflow/katib,kubeflow/sdk,"
+        "kubeflow/hub,kubeflow/spark-operator,kubeflow/community-distribution,kubeflow/dashboard,"
+        "kubeflow/website"
+    ),
     labels: str = "",
     state: str = "all",
     max_issues_per_repo: int = 200,
+    # 0 = no limit (backfill). Scheduled runs pass a window longer than their interval.
+    updated_within_hours: int = 0,
     github_token: str = "",
     chunk_size: int = 1500,
     chunk_overlap: int = 150,
@@ -617,6 +661,7 @@ def github_issues_rag_pipeline(
         labels=labels,
         state=state,
         max_issues_per_repo=max_issues_per_repo,
+        updated_within_hours=updated_within_hours,
         github_token=github_token,
     )
 
