@@ -545,6 +545,9 @@ def store_code_milvus(
                 batch = records[i:i + batch_size]
                 result = collection.insert(batch)
                 inserted_keys.extend(result.primary_keys)
+                if len(result.primary_keys) != len(batch) or getattr(result, "err_count", 0):
+                    # A partial insert must not retire the old chunks of the rows it dropped.
+                    raise RuntimeError(f"Milvus inserted {len(result.primary_keys)} of {len(batch)} rows")
                 inserted += len(batch)
             collection.flush()
         except Exception as e:

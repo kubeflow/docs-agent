@@ -86,6 +86,7 @@ class FakeCollection:
         self.rows = {}
         self.next_id = 1
         self.fail_insert_call = None
+        self.drop_last_row_on_insert = False
         self.fail_delete = False
         self.insert_calls = 0
         for row in rows:
@@ -132,6 +133,8 @@ class FakeCollection:
         self.insert_calls += 1
         if self.insert_calls == self.fail_insert_call:
             raise InsertFailed("insert batch rejected")
+        if self.drop_last_row_on_insert:
+            data = data[:-1]
         return SimpleNamespace(primary_keys=[self._add(row) for row in data], insert_count=len(data))
 
     def delete(self, expr):
@@ -251,3 +254,14 @@ def test_failed_cleanup_leaves_duplicates_not_gaps_and_next_run_converges(step):
     step.collection.fail_delete = False
     step.run(NEW)
     assert step.collection.contents() == sorted(NEW)
+
+
+def test_partial_insert_keeps_previous_chunks(step):
+    # Milvus reports success but stores only 3 of the 4 rows; the dropped one is the
+    # only replacement for DOC_B, so retiring DOC_B's old chunk would leave it empty.
+    step.collection.drop_last_row_on_insert = True
+
+    with pytest.raises(RuntimeError, match="inserted 3 of 4 rows"):
+        step.run(NEW)
+
+    assert step.collection.contents() == sorted(OLD)
