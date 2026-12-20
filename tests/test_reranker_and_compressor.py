@@ -191,12 +191,9 @@ def test_compressor_respects_budget_with_many_hits():
     assert total <= max_chars, total
 
 
-
 def test_compressor_skips_oversized_atomic_code_block():
     oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
-    hits = [
-        {"entity": {"content_text": f"Intro sentence about the requested example.\n\n{oversized_code}"}}
-    ]
+    hits = [{"entity": {"content_text": f"Intro sentence about the requested example.\n\n{oversized_code}"}}]
     max_chars = 120
 
     compressed = compressor.compress_hits("python example", hits, max_chars)
@@ -207,9 +204,7 @@ def test_compressor_skips_oversized_atomic_code_block():
 
 def test_compressor_skips_oversized_atomic_table():
     oversized_table = "| col | value |\n| --- | --- |\n" + "| item | " + ("x" * 40) + " |\n" * 20
-    hits = [
-        {"entity": {"content_text": f"Intro sentence about a table.\n\n{oversized_table}"}}
-    ]
+    hits = [{"entity": {"content_text": f"Intro sentence about a table.\n\n{oversized_table}"}}]
     max_chars = 100
 
     compressed = compressor.compress_hits("table values", hits, max_chars)
