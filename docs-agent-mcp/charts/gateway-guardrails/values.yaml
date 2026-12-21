@@ -91,7 +91,8 @@ sessionAuth:
     - /a2a/*
     - /api/a2a/*
     - /api/feedback
-  image: ghcr.io/kubeflow/kubeflow-session-issuer:latest
+  # CI tags each main build with its short commit SHA; there is no `latest` tag.
+  image: ghcr.io/kubeflow/kubeflow-session-issuer:b506c14
   # Needed when the image is private, e.g. [{name: ghcr-session-issuer}].
   imagePullSecrets: []
   # Secret holding the RS256 signing key at key `private.pem`. Create with:
