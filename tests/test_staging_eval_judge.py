@@ -1,0 +1,72 @@
+"""Deterministic tests for the staging eval summary (no cluster, judge or network)."""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent / "eval"))
+
+import staging_eval  # noqa: E402
+
+
+def case(cid):
+    return {
+        "id": cid,
+        "q": f"question {cid}",
+        "agent": "docs",
+        "expect": {"type": "call", "tools": ["search_kubeflow_docs"]},
+    }
+
+
+def answer(case_, context_id, namespace=None):
+    return {
+        "answer": "An answer.",
+        "context": "returned text",
+        "calls": [{"name": "search_kubeflow_docs", "args": {"query": case_["q"]}}],
+        "error": None,
+        "latency": 1.0,
+    }
+
+
+@pytest.fixture
+def run(monkeypatch):
+    """Run evaluate() with a stubbed agent; verdicts maps case id to the judge's result."""
+
+    def _run(verdicts):
+        monkeypatch.setattr(staging_eval, "load_cases", lambda: [case(cid) for cid in verdicts])
+        monkeypatch.setattr(
+            staging_eval, "git_context", lambda revision="": {"sha": "abc1234", "pr": "", "author": "", "url": ""}
+        )
+        monkeypatch.setattr(staging_eval, "record", lambda *args, **kwargs: {})
+        monkeypatch.setattr(staging_eval, "ask", answer)
+        monkeypatch.setattr(staging_eval, "judge", lambda case_, out: verdicts[case_["id"]])
+        return staging_eval.evaluate("ns", "")["summary"]
+
+    return _run
+
+
+def verdict(grounded):
+    return {"grounded": grounded, "answers": grounded, "reason": ""}
+
+
+def test_failed_judge_calls_are_reported_and_not_counted_as_ungrounded(run):
+    summary = run({"a": verdict("yes"), "b": verdict("yes"), "c": verdict("error"), "d": verdict("")})
+    assert summary["judged"] == 2
+    assert summary["judge_errors"] == 2
+    assert summary["grounded"] == 1.0
+    assert summary["gates"]["grounded"] is True
+
+
+def test_ungrounded_verdicts_still_lower_the_grounded_rate(run):
+    summary = run({"a": verdict("yes"), "b": verdict("no"), "c": verdict("partial"), "d": verdict("error")})
+    assert summary["judged"] == 3
+    assert summary["judge_errors"] == 1
+    assert summary["grounded"] == pytest.approx(1 / 3, abs=1e-3)
+
+
+def test_split_judgements_ignores_cases_that_were_not_judged():
+    rows = [{"judge": None}, {"judge": verdict("yes")}, {"judge": verdict("error")}]
+    judged, errors = staging_eval.split_judgements(rows)
+    assert judged == [verdict("yes")]
+    assert errors == 1

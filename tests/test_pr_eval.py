@@ -73,6 +73,23 @@ def test_cases_missing_from_main_are_not_compared():
     assert diff["worse"] == [] and diff["better"] == []
 
 
+def test_failed_judge_call_is_not_counted_as_worse_or_better():
+    unparseable = row("c")
+    unparseable["judge"] = {"grounded": "", "answers": "", "reason": ""}
+    base = [row("a", grounded="no"), row("b", grounded="error"), row("c", grounded="yes")]
+    pr = [row("a", grounded="error"), row("b", grounded="yes"), unparseable]
+    diff = pr_eval.compare(base, pr)
+    assert diff["worse"] == [] and diff["better"] == []
+
+
+def test_failed_judge_call_still_compares_routing_and_errors():
+    base = [row("a", grounded="yes"), row("b", grounded="error", routing=False)]
+    pr = [row("a", grounded="error", error="timeout"), row("b", grounded="yes")]
+    diff = pr_eval.compare(base, pr)
+    assert diff["worse"] == ["a"]
+    assert diff["better"] == ["b"]
+
+
 def test_preview_waits_for_the_pr_image(monkeypatch):
     monkeypatch.setattr(pr_eval, "EXPECTED_TAG", "pr-7-abcdef12")
     deps = ready_preview()

@@ -20,7 +20,8 @@ Environment (defaults suit the in-cluster PostSync Job in docs-agent-staging):
   REVISION            commit SHA being evaluated (Argo sets it on the Job)
   GITHUB_REPO         owner/name, used to find the PR and author of REVISION
   MIN_ROUTING         gate: share of cases with correct tool routing (default 0.85)
-  MIN_GROUNDED        gate: share of judged answers rated grounded=yes (default 0.65)
+  MIN_GROUNDED        gate: share of judged answers rated grounded=yes (default 0.65);
+                      failed judge calls are reported as judge_errors, not as ungrounded
   CONCURRENCY, LIMIT, DATASET_FILE
   ENVIRONMENT         Langfuse environment of the recorded runs (default staging)
   PUBLIC_TRACES       "1" marks the recorded traces public, so they open without a login
@@ -225,6 +226,20 @@ def judge(case: dict, out: dict) -> dict | None:
         return {k: str(v.get(k, "")).lower() for k in ("grounded", "answers")} | {"reason": v.get("reason", "")}
     except Exception as e:  # judge trouble must not hide agent results
         return {"grounded": "error", "answers": "error", "reason": str(e)[:200]}
+
+
+JUDGE_VERDICTS = ("yes", "partial", "no")
+
+
+def split_judgements(rows: list[dict]) -> tuple[list[dict], int]:
+    """Return the usable judgements and how many judge calls failed.
+
+    A failed or unparseable judge call says nothing about the answer, so it is
+    counted separately instead of as an ungrounded answer.
+    """
+    judged = [r["judge"] for r in rows if r["judge"] and r["judge"].get("grounded") in JUDGE_VERDICTS]
+    errors = sum(1 for r in rows if r["judge"] and r["judge"].get("grounded") not in JUDGE_VERDICTS)
+    return judged, errors
 
 
 # ----- Git context ---------------------------------------------------------------------
@@ -511,7 +526,7 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
     n = len(rows)
     routing = sum(r["routing"] for r in rows) / n
     fid = [r["fidelity"] for r in rows if r["fidelity"] is not None]
-    judged = [r["judge"] for r in rows if r["judge"]]
+    judged, judge_errors = split_judgements(rows)
     grounded = sum(j["grounded"] == "yes" for j in judged) / len(judged) if judged else 0.0
     answers = sum(j["answers"] == "yes" for j in judged) / len(judged) if judged else 0.0
     errors = sum(bool(r["out"].get("error")) for r in rows)
@@ -528,6 +543,7 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
         "grounded": round(grounded, 3),
         "answers": round(answers, 3),
         "judged": len(judged),
+        "judge_errors": judge_errors,
         "latency_p50_s": round(lat[n // 2], 2),
         "latency_p95_s": round(lat[min(n - 1, int(n * 0.95))], 2),
     }
