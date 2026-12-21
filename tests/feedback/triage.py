@@ -255,6 +255,11 @@ def _mcp_post(body: dict, session: str | None) -> tuple[dict, str | None]:
     return (json.loads(datas[-1]) if datas else {}), sid
 
 
+# Start of the docs tool's reply when it found documents but every passage was
+# too long for its context budget (BUDGET_EXCLUDED_MESSAGE in mcp-server/server.py).
+BUDGET_EXCLUDED_PREFIX = "Search found "
+
+
 def probe(question: str) -> dict:
     res: dict = {"docs": [], "issues": []}
     try:
@@ -286,7 +291,10 @@ def probe(question: str) -> dict:
                 {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": tool, "arguments": args}}, sid
             )
             content = (r.get("result") or {}).get("content") or []
-            res[key] = split_chunks(content[0].get("text", "") if content else "")
+            text = content[0].get("text", "") if content else ""
+            res[key] = split_chunks(text)
+            if key == "docs" and text.startswith(BUDGET_EXCLUDED_PREFIX) and "context budget" in text:
+                res["docs_budget_excluded"] = True
         except (urllib.error.URLError, TimeoutError, ValueError) as e:  # reported, not fatal
             res[key + "_error"] = str(e)[:120]
     return res
@@ -363,6 +371,10 @@ def diagnose(trace_id: str) -> dict:
         reason = chk.get("reason") or "Relevant chunk was retrieved."
     elif docs_rel:
         layer, reason = "retrieval", "A relevant doc exists in the index but the agent's search did not surface it."
+    elif p.get("docs_budget_excluded"):
+        # The probe found documents but none fit the context budget, so it is
+        # inconclusive about the index; treat it as a pipeline problem, not a gap.
+        layer, reason = "retrieval", "Docs search found documents but dropped every passage for the context budget."
     elif issues_rel and not used_issues:
         layer, reason = "tool_routing", "A relevant GitHub issue exists but the agent never searched issues."
     else:
