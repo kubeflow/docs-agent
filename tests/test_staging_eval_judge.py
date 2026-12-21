@@ -33,12 +33,12 @@ def answer(case_, context_id, namespace=None):
 def run(monkeypatch):
     """Run evaluate() with a stubbed agent; verdicts maps case id to the judge's result."""
 
-    def _run(verdicts):
+    def _run(verdicts, record=lambda *args, **kwargs: {}):
         monkeypatch.setattr(staging_eval, "load_cases", lambda: [case(cid) for cid in verdicts])
         monkeypatch.setattr(
             staging_eval, "git_context", lambda revision="": {"sha": "abc1234", "pr": "", "author": "", "url": ""}
         )
-        monkeypatch.setattr(staging_eval, "record", lambda *args, **kwargs: {})
+        monkeypatch.setattr(staging_eval, "record", record)
         monkeypatch.setattr(staging_eval, "ask", answer)
         monkeypatch.setattr(staging_eval, "judge", lambda case_, out: verdicts[case_["id"]])
         return staging_eval.evaluate("ns", "")["summary"]
@@ -63,6 +63,17 @@ def test_ungrounded_verdicts_still_lower_the_grounded_rate(run):
     assert summary["judged"] == 3
     assert summary["judge_errors"] == 1
     assert summary["grounded"] == pytest.approx(1 / 3, abs=1e-3)
+
+
+def test_recorded_run_reports_how_many_answers_were_judged(run):
+    recorded = {}
+    run(
+        {"a": verdict("yes"), "b": verdict("error"), "c": verdict("error")},
+        record=lambda name, meta, *args: recorded.update(meta) or {},
+    )
+    assert recorded["judged"] == 1
+    assert recorded["judge_errors"] == 2
+    assert "(1 judged, 2 judge errors)" in recorded["description"]
 
 
 def test_split_judgements_ignores_cases_that_were_not_judged():

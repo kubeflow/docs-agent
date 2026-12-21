@@ -568,7 +568,12 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
             "pr_url": git["url"],
             "namespace": namespace,
             "judge": JUDGE_MODEL,
-            "description": f"{n} cases, routing {routing:.2f}, grounded {grounded:.2f}",
+            "judged": len(judged),
+            "judge_errors": judge_errors,
+            "description": (
+                f"{n} cases, routing {routing:.2f}, grounded {grounded:.2f} "
+                f"({len(judged)} judged, {judge_errors} judge errors)"
+            ),
         },
         rows,
         since,
