@@ -46,7 +46,8 @@ class Handler(BaseHTTPRequestHandler):
         self._serve_static()
 
     def do_POST(self):
-        if self.path != "/mock-agent":
+        path = self.path.split("?", 1)[0]
+        if path != "/mock-agent" and not path.startswith("/mock-agent/"):
             self.send_error(404, "Not found")
             return
 

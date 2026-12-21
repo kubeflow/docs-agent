@@ -25,7 +25,15 @@ MAX_CONTENT_TEXT_CHARS = 2000
 CHARS_PER_TOKEN = 4
 
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
-FENCE_START_RE = re.compile(r"^(`{3,}|~{3,})(\w*)\s*$")
+# CommonMark fence opener: 3+ backticks or tildes, optional spaces, then an
+# info string. The first word of the info string is the language; the rest
+# (e.g. Hugo attributes like {linenos=true}) is ignored. Backtick info strings
+# may not contain backticks, so inline ```code``` lines are not fences. A `|`
+# right after the fence marks a table cell (fences inside converted HTML
+# tables), not an opener; pipes later in the info string are allowed. The
+# marker group must take the whole run of fence characters, so `~~~~ |` cannot
+# match as a shorter `~~~` fence with language `~`.
+FENCE_START_RE = re.compile(r"^(?!`+[^`]+`)(`{3,}(?!`)|~{3,}(?!~))(?![ \t]*\|)[ \t]*([^\s{]*).*$")
 GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",
@@ -33,7 +41,9 @@ ALERT_RE = re.compile(
 )
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
-HUGO_SHORTCODE_RE = re.compile(r"\{\{.*?%\}\}|\{\{.*?\}\}", re.DOTALL)
+# The first alternative must start at "{{%": a bare "{{" would let a "{{< ... >}}"
+# shortcode match lazily up to the next "%}}" and delete all text in between.
+HUGO_SHORTCODE_RE = re.compile(r"\{\{%.*?%\}\}|\{\{.*?\}\}", re.DOTALL)
 IMG_TAG_RE = re.compile(r'<img[^>]*alt="([^"]*)"[^>]*>', re.IGNORECASE)
 MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]+\)")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -318,7 +328,11 @@ def parse_canonical_document(content: str) -> CanonicalDocument:
             closed = False
             while idx < len(lines):
                 block_lines.append(lines[idx])
-                if lines[idx].strip().startswith(fence_char * fence_len):
+                # CommonMark closer: only the opening fence character, at least
+                # as many as the opener (so a ```lang line inside a block, or a
+                # ~~~ line inside a ``` block, does not end it).
+                closing = lines[idx].strip()
+                if len(closing) >= fence_len and set(closing) == {fence_char}:
                     closed = True
                     idx += 1
                     break
@@ -672,6 +686,17 @@ def extract_release_date(
     return None
 
 
+# "[Figure: FOSSA Status](https://...)" (a linked badge) or a bare "Figure: alt text".
+BADGE_OR_FIGURE_RE = re.compile(r"\[Figure: [^\]]*\]\([^)]*\)|Figure: [^\n\]]*")
+MIN_CHUNK_WORD_CHARS = 20
+
+
+def is_badge_only_chunk(text: str) -> bool:
+    """True for a chunk that is only badges or figure captions (no sentence to retrieve)."""
+    remaining = BADGE_OR_FIGURE_RE.sub("", text or "")
+    return sum(ch.isalnum() for ch in remaining) < MIN_CHUNK_WORD_CHARS
+
+
 def build_milvus_records(
     file_data: dict[str, Any],
     *,
@@ -679,15 +704,20 @@ def build_milvus_records(
     base_url: str,
     target_tokens: int = DEFAULT_TARGET_TOKENS,
     overlap_tokens: int = DEFAULT_OVERLAP_TOKENS,
+    doc_type: str = "",
 ) -> list[dict[str, Any]]:
-    """Parse and chunk one downloaded file record into Milvus-ready dicts."""
+    """Parse and chunk one downloaded file record into Milvus-ready dicts.
+
+    doc_type: set for sources that are not the Hugo website (for example "distribution"
+    for kubeflow/community-distribution). Empty = infer from the path and frontmatter.
+    """
     content = file_data.get("content", "") or ""
     file_path = file_data.get("path", "") or ""
     file_name = file_data.get("file_name") or os.path.basename(file_path)
 
     parsed = parse_canonical_document(content)
     frontmatter = parsed.frontmatter
-    doc_type = infer_doc_type(file_path, frontmatter)
+    doc_type = (doc_type or "").strip() or infer_doc_type(file_path, frontmatter)
     release_date = extract_release_date(
         doc_type=doc_type,
         source_text=content,
@@ -730,10 +760,17 @@ def build_milvus_records(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
+        chunks = [chunk for chunk in chunks if not is_badge_only_chunk(chunk["content_text"])]
 
     citation_url = build_citation_url(file_path, base_url)
     if doc_type == "redirect" and frontmatter.get("manualLink"):
         citation_url = str(frontmatter["manualLink"])[:1024]
+
+    # Plain READMEs have no frontmatter title: use the first top-level heading.
+    title = parsed.title
+    if not title:
+        first_heading = re.search(r"^#\s+(.+?)\s*$", content, flags=re.MULTILINE)
+        title = first_heading.group(1) if first_heading else file_path
 
     file_unique_id = f"{repo_name}:{file_path}"
     doc_status = infer_doc_status(file_path)
@@ -749,7 +786,7 @@ def build_milvus_records(
                 "citation_url": citation_url,
                 "chunk_index": chunk_idx,
                 "content_text": chunk["content_text"][:MAX_CONTENT_TEXT_CHARS],
-                "title": parsed.title[:256],
+                "title": title[:256],
                 "weight": parsed.weight,
                 "doc_type": doc_type[:32],
                 "version": str(frontmatter.get("version") or "")[:32],
@@ -808,6 +845,7 @@ __all__ = [
     "CanonicalSection",
     "build_citation_url",
     "build_milvus_records",
+    "is_badge_only_chunk",
     "chunk_canonical_document",
     "extract_release_date",
     "dumps_jsonl",
