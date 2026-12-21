@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SYNC_SCRIPT = REPO_ROOT / "scripts" / "sync-github-labels.sh"
@@ -44,6 +49,46 @@ def _allowed_from_workflow(path: Path) -> list[str]:
 
 
 class TestTriageLabels:
+    def test_sync_can_run_twice_with_more_than_30_labels(self, tmp_path):
+        bash = shutil.which("bash")
+        if os.name == "nt" and (git := shutil.which("git")):
+            # Prefer Git Bash over the Windows System32 WSL launcher.
+            bash = shutil.which("bash", path=str(Path(git).parents[1] / "bin"))
+        if not bash:
+            pytest.skip("Bash is required to run the label sync script")
+
+        (tmp_path / "sync.sh").write_bytes(SYNC_SCRIPT.read_text(encoding="utf-8").encode())
+        # Model gh's default list limit and rejection of duplicate creates.
+        harness = r"""
+labels=(unrelated-{1..6})
+gh() {
+    case "$1 $2" in
+        "label list") printf '%s\n' "${labels[@]:0:30}" ;;
+        "label edit") return 0 ;;
+        "label create")
+            local label
+            for label in "${labels[@]}"; do
+                if [[ "$label" == "$3" ]]; then
+                    [[ " $* " == *" --force "* ]] && return 0
+                    echo "duplicate label: $3" >&2
+                    return 1
+                fi
+            done
+            labels+=("$3")
+            ;;
+        *) return 1 ;;
+    esac
+}
+source ./sync.sh test/mock >&2
+source ./sync.sh test/mock >&2
+printf '%s\n' "${labels[@]}"
+"""
+        result = subprocess.run([bash, "-c", harness], cwd=tmp_path, capture_output=True, encoding="utf-8")
+        assert result.returncode == 0, result.stderr
+        expected = [f"unrelated-{i}" for i in range(1, 7)] + _labels_from_sync_script()
+        assert len(expected) > 30
+        assert sorted(result.stdout.splitlines()) == sorted(expected)
+
     def test_sync_script_defines_area_mcp(self):
         assert "area/mcp" in _labels_from_sync_script()
 
