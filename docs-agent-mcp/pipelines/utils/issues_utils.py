@@ -214,8 +214,12 @@ def fetch_issue_comments(
     issue_number: int,
     request_fn,
     per_page: int = 100,
-) -> list[dict[str, Any]]:
-    """Fetch all comments for one issue, keeping each comment's URL."""
+) -> list[dict[str, Any]] | None:
+    """Fetch all comments for one issue, keeping each comment's URL.
+
+    Returns None if any page fails, so the caller can skip the issue instead of
+    replacing its indexed chunks with a partial comment list.
+    """
     comments: list[dict[str, Any]] = []
     page = 1
     url = f"https://api.github.com/repos/{owner}/{repo}/issues/{issue_number}/comments"
@@ -225,9 +229,9 @@ def fetch_issue_comments(
             print(
                 f"WARNING: Failed to fetch comments for "
                 f"{owner}/{repo}#{issue_number} (page {page}); "
-                f"indexing with {len(comments)} comments fetched so far."
+                f"skipping this issue so its indexed chunks stay unchanged."
             )
-            break
+            return None
         for comment in result or []:
             if not isinstance(comment, dict):
                 continue
