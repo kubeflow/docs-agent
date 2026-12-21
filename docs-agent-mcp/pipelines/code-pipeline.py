@@ -225,6 +225,14 @@ def chunk_and_embed_code(
             })
         return chunks
 
+    def decorator_start_line(node, lines):
+        # 1-indexed line of the first decorator's "@". The decorator
+        # expression can start on a later line for "@(\n    dsl.component\n)".
+        idx = node.decorator_list[0].lineno - 1
+        while idx > 0 and not lines[idx].lstrip().startswith("@"):
+            idx -= 1
+        return idx + 1
+
     def parse_python_ast(content, file_path=""):
         chunks = []
         lines = content.split("\n")
@@ -255,10 +263,10 @@ def chunk_and_embed_code(
 
         first_start_line = nodes[0].lineno
         if nodes[0].decorator_list:
-            first_start_line = nodes[0].decorator_list[0].lineno
+            first_start_line = decorator_start_line(nodes[0], lines)
         if first_start_line > 1:
             header = "\n".join(lines[:first_start_line - 1]).strip()
-            if header and len(header) >= 10:
+            if header:
                 chunks.append({
                     "content": header,
                     "resource_kind": "module_header",
@@ -270,11 +278,11 @@ def chunk_and_embed_code(
         for i, node in enumerate(nodes):
             start_line = node.lineno - 1
             if node.decorator_list:
-                start_line = node.decorator_list[0].lineno - 1
+                start_line = decorator_start_line(node, lines) - 1
             if i + 1 < len(nodes):
                 next_start = nodes[i + 1].lineno - 1
                 if nodes[i + 1].decorator_list:
-                    next_start = nodes[i + 1].decorator_list[0].lineno - 1
+                    next_start = decorator_start_line(nodes[i + 1], lines) - 1
                 end_line = next_start
             else:
                 end_line = len(lines)

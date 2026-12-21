@@ -116,10 +116,29 @@ def test_compiled_code_pipeline_injects_required_secrets(tmp_path):
     assert "github-pat" in compiled
 
 
-def test_inline_code_pipeline_does_not_duplicate_first_decorator(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("source", "expected_header", "decorator_start"),
+    [
+        (
+            "import os\nimport sys\n\n@dsl.component\ndef my_comp(a):\n    return a + 1\n",
+            "import os\nimport sys",
+            "@dsl.component",
+        ),
+        # A single import is shorter than ten characters and must not be dropped.
+        ("import os\n\n@dsl.component\ndef my_comp(a):\n    return a + 1\n", "import os", "@dsl.component"),
+        # A parenthesized multiline decorator keeps its "@" line in the function chunk.
+        (
+            "import os\nimport sys\n\n@(\n    dsl.component\n)\ndef my_comp(a):\n    return a + 1\n",
+            "import os\nimport sys",
+            "@(",
+        ),
+    ],
+)
+def test_inline_code_pipeline_does_not_duplicate_first_decorator(
+    monkeypatch, tmp_path, source, expected_header, decorator_start
+):
     """The KFP component's inline parser must keep decorators out of the header."""
     module = load_code_pipeline_module()
-    source = "import os\nimport sys\n\n@dsl.component\ndef my_comp(a):\n    return a + 1\n"
     input_path = tmp_path / "code.jsonl"
     input_path.write_text(
         json.dumps(
@@ -151,9 +170,9 @@ def test_inline_code_pipeline_does_not_duplicate_first_decorator(monkeypatch, tm
     chunks = [json.loads(line) for line in output_path.read_text().splitlines()]
     header = next(chunk for chunk in chunks if chunk["resource_kind"] == "module_header")
     function = next(chunk for chunk in chunks if chunk["resource_name"] == "my_comp")
-    assert header["content_text"] == "import os\nimport sys"
-    assert "@dsl.component" not in header["content_text"]
-    assert function["content_text"].startswith("@dsl.component")
+    assert header["content_text"] == expected_header
+    assert "@" not in header["content_text"]
+    assert function["content_text"].startswith(decorator_start)
 
 
 class TestParseYamlDocuments:
@@ -258,6 +277,52 @@ async def run_pipeline():
         assert "@dsl.component" not in header["content"]
         assert header["content"] == "import os\nimport sys"
         assert func["content"].startswith("@dsl.component")
+
+    def test_single_import_header_kept_with_decorated_first_node(self):
+        # With the header boundary at the decorator line, a single import is
+        # shorter than ten characters; it must still land in a chunk.
+        content = "import os\n\n@deco\ndef foo():\n    pass\n"
+
+        chunks = parse_python_ast(content, "single.py")
+
+        header = next(c for c in chunks if c["resource_kind"] == "module_header")
+        func = next(c for c in chunks if c["resource_name"] == "foo")
+        assert header["content"] == "import os"
+        assert func["content"].startswith("@deco")
+
+    def test_multiline_decorator_stays_with_its_node(self):
+        # decorator_list[0].lineno points at the expression, not the "@" line,
+        # for a parenthesized decorator; both boundaries must use the "@" line.
+        content = (
+            "import os\n"
+            "import sys\n"
+            "\n"
+            "def first(a):\n"
+            "    return a\n"
+            "\n"
+            "@(\n"
+            "    dsl.component\n"
+            ")\n"
+            "def second(b):\n"
+            "    return b\n"
+        )
+
+        chunks = parse_python_ast(content, "multiline.py")
+
+        first = next(c for c in chunks if c["resource_name"] == "first")
+        second = next(c for c in chunks if c["resource_name"] == "second")
+        assert "@(" not in first["content"]
+        assert second["content"].startswith("@(")
+
+    def test_multiline_first_decorator_not_split_into_header(self):
+        content = "import os\nimport sys\n\n@(\n    dsl.component\n)\ndef my_comp(a):\n    return a + 1\n"
+
+        chunks = parse_python_ast(content, "pipeline.py")
+
+        header = next(c for c in chunks if c["resource_kind"] == "module_header")
+        func = next(c for c in chunks if c["resource_name"] == "my_comp")
+        assert header["content"] == "import os\nimport sys"
+        assert func["content"].startswith("@(")
 
     def test_returns_module_chunk_when_no_top_level_defs(self):
         content = "PIPELINE_ROOT = '/tmp/pipeline'\nDEFAULT_TIMEOUT = 30\n"

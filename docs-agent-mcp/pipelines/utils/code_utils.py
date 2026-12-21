@@ -78,6 +78,19 @@ def parse_yaml_documents(content: str, file_path: str = "") -> list[dict]:
     return chunks
 
 
+def _decorator_start_line(node, lines: list[str]) -> int:
+    """Return the 1-indexed line of the first decorator's ``@``.
+
+    ``decorator_list[0].lineno`` is the line of the decorator expression, which
+    differs from the ``@`` line for a parenthesized multiline decorator such as
+    ``@(\n    dsl.component\n)``.
+    """
+    idx = node.decorator_list[0].lineno - 1
+    while idx > 0 and not lines[idx].lstrip().startswith("@"):
+        idx -= 1
+    return idx + 1
+
+
 def parse_python_ast(content: str, file_path: str = "") -> list[dict]:
     """Parse a Python file into per-function/class chunks using the ast module.
 
@@ -128,10 +141,13 @@ def parse_python_ast(content: str, file_path: str = "") -> list[dict]:
     # the decorator is not duplicated in both the header and the function chunk.
     first_start_line = nodes[0].lineno  # 1-indexed
     if nodes[0].decorator_list:
-        first_start_line = nodes[0].decorator_list[0].lineno
+        first_start_line = _decorator_start_line(nodes[0], lines)
     if first_start_line > 1:
         header = "\n".join(lines[:first_start_line - 1]).strip()
-        if header and len(header) >= 10:
+        # Keep any nonempty header: with the boundary at the decorator, a
+        # single import (e.g. "import os") can be shorter than ten characters
+        # and would otherwise appear in no chunk at all.
+        if header:
             chunks.append({
                 "content": header,
                 "resource_kind": "module_header",
@@ -146,13 +162,13 @@ def parse_python_ast(content: str, file_path: str = "") -> list[dict]:
 
         # Include decorators if present
         if node.decorator_list:
-            start_line = node.decorator_list[0].lineno - 1
+            start_line = _decorator_start_line(node, lines) - 1
 
         # End line: start of next node or end of file
         if i + 1 < len(nodes):
             next_start = nodes[i + 1].lineno - 1
             if nodes[i + 1].decorator_list:
-                next_start = nodes[i + 1].decorator_list[0].lineno - 1
+                next_start = _decorator_start_line(nodes[i + 1], lines) - 1
             end_line = next_start
         else:
             end_line = len(lines)
