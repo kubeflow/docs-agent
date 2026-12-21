@@ -211,3 +211,25 @@ def test_compressor_skips_oversized_atomic_table():
 
     assert sum(len(hit["entity"]["content_text"]) for hit in compressed) <= max_chars
     assert all(oversized_table not in hit["entity"]["content_text"] for hit in compressed)
+
+
+def test_compressor_drops_hit_when_every_block_is_oversized():
+    oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
+    hits = [{"entity": {"content_text": oversized_code}}]
+
+    compressed = compressor.compress_hits("python example", hits, 120)
+
+    assert compressed == []
+
+
+def test_compressor_passes_budget_of_dropped_hit_to_next_hit():
+    oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
+    small = "Short answer about the requested example."
+    hits = [
+        {"entity": {"content_text": oversized_code}},
+        {"entity": {"content_text": small}},
+    ]
+
+    compressed = compressor.compress_hits("python example", hits, 120)
+
+    assert [hit["entity"]["content_text"] for hit in compressed] == [small]

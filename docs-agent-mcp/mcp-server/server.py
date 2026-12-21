@@ -87,6 +87,8 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
     import compressor
 
     hits = compressor.compress_hits(query, hits, DOCS_CONTEXT_MAX_CHARS)
+    if not hits:
+        return text_tool_result("No results found for your query.")
 
     body, citations = format_docs_hits(hits)
     return search_tool_result(body, citations, retrieval=retrieval_meta)

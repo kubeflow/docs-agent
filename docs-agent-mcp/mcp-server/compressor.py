@@ -332,6 +332,12 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
         selected.sort(key=lambda x: x["idx"])
         surplus_budget = max(0, allocated_budget - used_chars)
 
+        # Every block was too large for this hit's budget (e.g. a single
+        # oversized code block or table): drop the hit instead of returning
+        # it with empty content, and pass its budget on to the next hit.
+        if not selected:
+            continue
+
         parts = [b["text"] for b in selected]
         combined_text = "\n\n".join(parts) if any(p.startswith("```") for p in parts) else " ".join(parts)
 

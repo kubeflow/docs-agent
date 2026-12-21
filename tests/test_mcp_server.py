@@ -462,6 +462,14 @@ def test_tools_report_empty_results(tool, message, search, monkeypatch):
     assert text_of(tool("q")) == message
 
 
+def test_docs_tool_reports_no_results_when_compression_drops_every_hit(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
+    search.return_value = [docs_hit(1)]
+    monkeypatch.setattr("compressor.compress_hits", lambda query, hits, max_chars: [])
+
+    assert text_of(server.search_kubeflow_docs("q")) == "No results found for your query."
+
+
 def test_tools_report_search_failures_as_text(search, monkeypatch):
     monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
     search.side_effect = RuntimeError("Milvus search failed for kubeflow_docs: down")
