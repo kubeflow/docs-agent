@@ -25,7 +25,8 @@ from milvus_store import (
 
 INGEST_IMAGE = os.getenv(
     "DOCS_INGEST_IMAGE",
-    "ghcr.io/kubeflow/docs-rag-ingest:v0.1.0",
+    # CI publishes only short-SHA tags; set DOCS_INGEST_IMAGE to the commit you run.
+    "ghcr.io/kubeflow/docs-rag-ingest:b506c14",
 )
 
 @dsl.component(
