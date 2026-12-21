@@ -106,6 +106,9 @@ def parse_python_ast(content: str, file_path: str = "") -> list[dict]:
         resource_namespace, file_type.
     """
     chunks = []
+    # ast counts "\r\n" and a lone "\r" as line breaks too; normalize so that
+    # node line numbers index the same lines as this list.
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
     lines = content.split("\n")
 
     try:

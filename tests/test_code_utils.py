@@ -126,6 +126,8 @@ def test_compiled_code_pipeline_injects_required_secrets(tmp_path):
         ),
         # A single import is shorter than ten characters and must not be dropped.
         ("import os\n\n@dsl.component\ndef my_comp(a):\n    return a + 1\n", "import os", "@dsl.component"),
+        # A lone CR line ending must not break the inline parser's line lookup.
+        ("import os\r\r@dsl.component\rdef my_comp(a):\r    return a + 1\r", "import os", "@dsl.component"),
         # A parenthesized multiline decorator keeps its "@" line in the function chunk.
         (
             "import os\nimport sys\n\n@(\n    dsl.component\n)\ndef my_comp(a):\n    return a + 1\n",
@@ -323,6 +325,19 @@ async def run_pipeline():
         func = next(c for c in chunks if c["resource_name"] == "my_comp")
         assert header["content"] == "import os\nimport sys"
         assert func["content"].startswith("@(")
+
+    @pytest.mark.parametrize("newline", ["\r", "\r\n"])
+    def test_cr_and_crlf_line_endings(self, newline):
+        # ast treats a lone CR as a line break, so line numbers must index
+        # the normalized lines (a lone CR used to raise IndexError).
+        content = newline.join(["import os", "", "@deco", "def foo():", "    pass", ""])
+
+        chunks = parse_python_ast(content, "cr.py")
+
+        header = next(c for c in chunks if c["resource_kind"] == "module_header")
+        func = next(c for c in chunks if c["resource_name"] == "foo")
+        assert header["content"] == "import os"
+        assert func["content"] == "@deco\ndef foo():\n    pass"
 
     def test_returns_module_chunk_when_no_top_level_defs(self):
         content = "PIPELINE_ROOT = '/tmp/pipeline'\nDEFAULT_TIMEOUT = 30\n"

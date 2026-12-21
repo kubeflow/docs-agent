@@ -235,6 +235,9 @@ def chunk_and_embed_code(
 
     def parse_python_ast(content, file_path=""):
         chunks = []
+        # ast counts "\r\n" and a lone "\r" as line breaks; normalize so node
+        # line numbers index the same lines as this list.
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
         lines = content.split("\n")
         try:
             tree = ast_module.parse(content)
