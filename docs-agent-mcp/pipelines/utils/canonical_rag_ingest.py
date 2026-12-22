@@ -204,7 +204,7 @@ def _stash_for_html(text: str) -> str:
 
     text = re.sub(r"```.*?```", lambda m: stash("FENCE", m), text, flags=re.DOTALL)
     text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m), text)
-    text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m), text)
+    text = re.sub(r"(?m)(?:^[ \t]*\|.*(?:[\r\n]+|$))+", lambda m: stash("GFM", m), text)
 
     if "<table" in text:
         text = process_html_table(text)

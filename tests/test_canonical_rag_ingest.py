@@ -8,7 +8,12 @@ import pytest
 PIPELINES_DIR = Path(__file__).parent.parent / "docs-agent-mcp" / "pipelines"
 sys.path.insert(0, str(PIPELINES_DIR / "utils"))
 
-from canonical_rag_ingest import _strip_hugo_artifacts, parse_canonical_document  # noqa: E402
+from canonical_rag_ingest import (  # noqa: E402
+    _strip_hugo_artifacts,
+    chunk_canonical_document,
+    is_badge_only_chunk,
+    parse_canonical_document,
+)
 
 
 @pytest.mark.unit
@@ -54,3 +59,15 @@ Run the installer for {{% kf-latest-version %}} now.
     assert "Install > Prerequisites" in paths
     assert "You need Kubernetes 1.29 and kubectl." in text
     assert "{{" not in text
+
+
+@pytest.mark.unit
+def test_table_rows_without_closing_pipe_stay_together():
+    doc = "## Actions\n\n| Name | Actions\n|---|---\n| run | <ul><li>archive</li></ul>\n| experiment | <ul><li>delete</li></ul>\n"
+
+    chunks = chunk_canonical_document(parse_canonical_document(doc))
+    kept = [c["content_text"] for c in chunks if not is_badge_only_chunk(c["content_text"])]
+    text = " ".join(kept)
+
+    assert "| run |" in text
+    assert "| experiment | <ul><li>delete" in text
