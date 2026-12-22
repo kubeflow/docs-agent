@@ -242,10 +242,16 @@ def sentence_count(text: str) -> int:
     return len([s for s in SENTENCE_SPLIT.split(text) if s.strip()]) if text else 0
 
 
+def _fact_in_evidence(fact: str, evidence: str) -> bool:
+    norm = fact.lstrip("vV")
+    prefix = r"(?<![\w.])[vV]?" if "." in norm else r"(?<![\w.])"
+    return bool(re.search(prefix + re.escape(norm) + r"(?!\d)(?!\.\d)", evidence))
+
+
 def ungrounded_facts(text: str, evidence: str) -> list[str]:
     missing = []
     for fact in FACT_RE.findall(text):
-        if fact.lstrip("vV") not in evidence:
+        if not _fact_in_evidence(fact, evidence):
             missing.append(fact)
     return sorted(set(missing))
 
