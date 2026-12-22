@@ -255,6 +255,7 @@ def ungrounded_facts(text: str, evidence: str) -> list[str]:
             missing.append(fact)
     return sorted(set(missing))
 
+
 def has_any(text: str, needles: list[str]) -> bool:
     lowered = text.lower()
     return any(n.lower() in lowered for n in needles)
