@@ -473,7 +473,16 @@ def chunk_and_embed_issues(
         )
         response.raise_for_status()
         vectors = response.json()
+        if not isinstance(vectors, list) or len(vectors) != len(batch):
+            got = len(vectors) if isinstance(vectors, list) else type(vectors).__name__
+            raise RuntimeError(
+                f"Embeddings service returned unexpected payload for batch size {len(batch)}: got {got}"
+            )
         for idx, vector in enumerate(vectors):
+            if not isinstance(vector, list) or not vector:
+                raise RuntimeError(
+                    f"Embeddings service returned invalid vector at index {idx} for batch size {len(batch)}"
+                )
             batch[idx]["embedding"] = vector
 
     with open(embedded_data.path, 'w', encoding='utf-8') as f:
