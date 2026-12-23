@@ -1211,6 +1211,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         currentTaskId = null;
         removeTypingIndicator();
+        removeToolStatus();
         setStopButtonState(false);
         isTyping = false;
 
@@ -1260,7 +1261,10 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Send message to API
     async function sendMessageToAPI(message, messagesHistory) {
-        currentAbortController = new AbortController();
+        const controller = new AbortController();
+        currentAbortController = controller;
+        // False once this request is stopped; it must then leave the shared chat state alone.
+        const isCurrent = () => currentAbortController === controller;
         currentTaskId = null;
         setStopButtonState(true);
         isTyping = true;
@@ -1286,7 +1290,8 @@ document.addEventListener('DOMContentLoaded', async function () {
                 id: rpcId
             };
 
-            const response = await postToAgent(payload, { signal: currentAbortController.signal });
+            const response = await postToAgent(payload, { signal: controller.signal });
+            if (!isCurrent()) return;
 
             if (response.status === 429) {
                 throw new Error('Rate limit reached — please wait a moment and try again.');
@@ -1339,13 +1344,13 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
 
             while (true) {
-                if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                if (!isTyping || !isCurrent()) {
                     break;
                 }
 
                 const { done, value } = await reader.read();
 
-                if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                if (!isTyping || !isCurrent()) {
                     break;
                 }
 
@@ -1354,7 +1359,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                     : frameParser.push(decoder.decode(value, { stream: true }));
 
                 for (const dataStr of eventPayloads) {
-                    if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                    if (!isTyping || !isCurrent()) {
                         break;
                     }
 
@@ -1483,6 +1488,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
 
         } catch (error) {
+            if (!isCurrent()) return;
             if (error.name === 'AbortError') {
                 console.log('Stream aborted by user');
                 // Cleanup handled in stopGeneration()
@@ -1493,13 +1499,15 @@ document.addEventListener('DOMContentLoaded', async function () {
                 addMessage('Sorry, there was an error processing your request. Please try again.', 'bot');
             }
         } finally {
-            currentAbortController = null;
-            currentReader = null;
-            currentTaskId = null;
-            isTyping = false;
-            setStopButtonState(false);
-            removeTypingIndicator();
-            removeToolStatus();
+            if (isCurrent()) {
+                currentAbortController = null;
+                currentReader = null;
+                currentTaskId = null;
+                isTyping = false;
+                setStopButtonState(false);
+                removeTypingIndicator();
+                removeToolStatus();
+            }
         }
     }
 
