@@ -68,7 +68,7 @@ def download_specific_files(
         try:
             # Get file content from GitHub API
             api_url = f"https://api.github.com/repos/{repo_owner}/{repo_name}/contents/{file_path}"
-            response = requests.get(api_url, headers=headers)
+            response = requests.get(api_url, headers=headers, timeout=60)
             response.raise_for_status()
             file_data = response.json()
             

@@ -84,7 +84,7 @@ def download_github_issues(
         max_retries = 3
         for attempt in range(max_retries):
             try:
-                resp = requests.get(url, params=params, headers=headers)
+                resp = requests.get(url, params=params, headers=headers, timeout=60)
 
                 # Handle rate limiting
                 if resp.status_code == 403:
