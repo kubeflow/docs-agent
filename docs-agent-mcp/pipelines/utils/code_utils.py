@@ -195,6 +195,16 @@ def parse_json_file(content: str, file_path: str = "") -> list[dict]:
         "resource_namespace": "",
         "file_type": "json",
     }]
+    
+
+def make_context_header(chunk, file_path):
+    parts = []
+    if chunk["resource_kind"]:
+        parts.append(f"kind: {chunk['resource_kind']}")
+    if chunk["resource_name"]:
+        parts.append(f"name: {chunk['resource_name']}")
+    parts.append(f"file: {file_path}")
+    return "# " + ", ".join(parts)
 
 
 def chunk_code_file(
@@ -244,24 +254,23 @@ def chunk_code_file(
             "file_type": ext if ext else "text",
         }]
 
-    # Sub-split oversized chunks
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        length_function=len,
-        separators=["\n\n", "\n", ". ", " ", ""],
-    )
-
     result = []
     for chunk in raw_chunks:
         text = chunk["content"]
         if len(text) <= chunk_size:
             result.append(chunk)
         else:
-            sub_texts = splitter.split_text(text)
+            header = make_context_header(chunk, file_path)
+            piece_splitter = RecursiveCharacterTextSplitter(
+                chunk_size=chunk_size - len(header) - 1,
+                chunk_overlap=chunk_overlap,
+                length_function=len,
+                separators=["\n\n", "\n", ". ", " ", ""],
+            )
+            sub_texts = piece_splitter.split_text(text)
             for sub_text in sub_texts:
                 result.append({
-                    "content": sub_text,
+                    "content": header + "\n" + sub_text,
                     "resource_kind": chunk["resource_kind"],
                     "resource_name": chunk["resource_name"],
                     "resource_namespace": chunk["resource_namespace"],

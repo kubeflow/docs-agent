@@ -270,3 +270,42 @@ class TestChunkCodeFile:
             assert chunk["resource_name"] == "large-config"
             assert chunk["resource_namespace"] == "kubeflow"
             assert chunk["file_type"] == "yaml"
+
+    def test_oversized_python_subchunks_start_with_context_header(self):
+        content = "def load_config(config):\n" + "    value = config.get('key')\n" * 60
+
+        chunks = chunk_code_file(content, "sdk/config.py", chunk_size=1000, chunk_overlap=100)
+
+        assert len(chunks) > 1
+        for chunk in chunks:
+            assert chunk["content"].startswith(
+                "# kind: function, name: load_config, file: sdk/config.py\n"
+            )
+            assert len(chunk["content"]) <= 1000
+
+    def test_oversized_yaml_subchunks_start_with_context_header(self):
+        content = (
+            "apiVersion: v1\n"
+            "kind: ConfigMap\n"
+            "metadata:\n"
+            "  name: large-config\n"
+            "data:\n"
+            + "  key: some value for the config\n" * 60
+        )
+
+        chunks = chunk_code_file(content, "manifests/configmap.yaml", chunk_size=1000, chunk_overlap=100)
+
+        assert len(chunks) > 1
+        for chunk in chunks:
+            assert chunk["content"].startswith(
+                "# kind: ConfigMap, name: large-config, file: manifests/configmap.yaml\n"
+            )
+            assert len(chunk["content"]) <= 1000
+
+    def test_small_chunks_are_not_given_a_context_header(self):
+        content = "def small():\n    return 1\n"
+
+        chunks = chunk_code_file(content, "sdk/small.py")
+
+        assert len(chunks) == 1
+        assert chunks[0]["content"].startswith("def small():")

@@ -297,6 +297,15 @@ def chunk_and_embed_code(
             })
         return chunks
 
+    def make_context_header(chunk, file_path):
+        parts = []
+        if chunk["resource_kind"]:
+            parts.append(f"kind: {chunk['resource_kind']}")
+        if chunk["resource_name"]:
+            parts.append(f"name: {chunk['resource_name']}")
+        parts.append(f"file: {file_path}")
+        return "# " + ", ".join(parts)
+
     def chunk_code_file(content, file_path, c_size, c_overlap):
         ext = file_path.rsplit(".", 1)[-1].lower() if "." in file_path else ""
         if ext in ("yaml", "yml"):
@@ -320,21 +329,22 @@ def chunk_and_embed_code(
                 "file_type": ext if ext else "text",
             }]
 
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=c_size,
-            chunk_overlap=c_overlap,
-            length_function=len,
-            separators=["\n\n", "\n", ". ", " ", ""],
-        )
         result = []
         for chunk in raw_chunks:
             text = chunk["content"]
             if len(text) <= c_size:
                 result.append(chunk)
             else:
-                for sub_text in splitter.split_text(text):
+                header = make_context_header(chunk, file_path)
+                piece_splitter = RecursiveCharacterTextSplitter(
+                    chunk_size=c_size - len(header) - 1,
+                    chunk_overlap=c_overlap,
+                    length_function=len,
+                    separators=["\n\n", "\n", ". ", " ", ""],
+                )
+                for sub_text in piece_splitter.split_text(text):
                     result.append({
-                        "content": sub_text,
+                        "content": header + "\n" + sub_text,
                         "resource_kind": chunk["resource_kind"],
                         "resource_name": chunk["resource_name"],
                         "resource_namespace": chunk["resource_namespace"],
