@@ -462,6 +462,8 @@ def chunk_and_embed_issues(
     print(f"Total chunks: {len(records)}; requesting embeddings from TEI service...")
 
     max_tei_chars = 1000
+    # Matches FieldSchema(name="vector", dim=768) in store_issues_milvus (KFP components are self-contained).
+    expected_embedding_dim = 768
     for i in range(0, len(records), embedding_batch_size):
         batch = records[i:i + embedding_batch_size]
         texts = [r["content_text"][:max_tei_chars] for r in batch]
@@ -473,7 +475,21 @@ def chunk_and_embed_issues(
         )
         response.raise_for_status()
         vectors = response.json()
+        if not isinstance(vectors, list) or len(vectors) != len(batch):
+            got = len(vectors) if isinstance(vectors, list) else type(vectors).__name__
+            raise RuntimeError(
+                f"Embeddings service returned unexpected payload for batch size {len(batch)}: got {got}"
+            )
         for idx, vector in enumerate(vectors):
+            if not isinstance(vector, list) or not vector:
+                raise RuntimeError(
+                    f"Embeddings service returned invalid vector at index {idx} for batch size {len(batch)}"
+                )
+            if len(vector) != expected_embedding_dim:
+                raise RuntimeError(
+                    f"Embeddings service returned {len(vector)}-dim vector at index {idx}; "
+                    f"expected {expected_embedding_dim}"
+                )
             batch[idx]["embedding"] = vector
 
     with open(embedded_data.path, 'w', encoding='utf-8') as f:
