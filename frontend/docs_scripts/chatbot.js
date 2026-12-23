@@ -1268,6 +1268,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         currentTaskId = null;
         setStopButtonState(true);
         isTyping = true;
+        // Drop anything a failed request left behind before this one can be stopped.
+        currentMessageDiv = null;
+        currentMessageContent = '';
+        pendingCitations = [];
 
         try {
             const messageId = generateUUID();
@@ -1305,11 +1309,6 @@ document.addEventListener('DOMContentLoaded', async function () {
             currentReader = reader;
             const decoder = new TextDecoder();
             const frameParser = createSSEFrameParser();
-
-            // Reset current message state
-            currentMessageDiv = null;
-            currentMessageContent = '';
-            pendingCitations = [];
 
             function extractCitationsFromData(dataObj) {
                 if (!dataObj) return [];
