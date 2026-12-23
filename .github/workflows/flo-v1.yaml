@@ -1,0 +1,50 @@
+name: Flo Research checks
+on:
+  pull_request:
+    paths:
+      - "deploy/platform/flo-*/**"
+      - "flo_decision/**"
+      - "docs-agent-mcp/charts/docs-agent/**"
+      - "docs-agent-mcp/terraform/**"
+      - "tests/flo_decision/**"
+      - "tests/eval/flo_routing.py"
+      - ".github/workflows/flo-v1.yaml"
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.21.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test routing, proxy and release combinations
+        run: |
+          python -m pip install -r requirements-test.txt
+          python -m pytest -q tests/flo_decision
+          python tests/eval/flo_routing.py
+      - name: Build local images without publishing
+        run: |
+          docker build -t flo-runtime:check -f deploy/platform/flo-proxy/Dockerfile .
+          docker build -t flo-web:check -f deploy/platform/flo-web-mcp/Dockerfile .
+          docker run --rm --network none flo-runtime:check python -c 'import flo_mandate_proxy, flo_decision.model'
+          docker run --rm --network none flo-web:check python -c 'import server'
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: docs-agent-mcp/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.11.4'
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform validate

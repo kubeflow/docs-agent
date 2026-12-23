@@ -14,6 +14,21 @@ def sanitize_evidence_text(value: object) -> str:
     return BARE_HTTP_URL.sub("", text)
 
 
+def issue_page_url(repo_name: object, issue_number: object, citation_url: object = "") -> str:
+    """Prefer the stored citation; otherwise the GitHub issue page from repo + number."""
+    url = str(citation_url or "").strip()
+    if url.startswith("http"):
+        return url
+    repo = str(repo_name or "").strip().strip("/")
+    try:
+        n = int(issue_number)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return url
+    if "/" in repo and n > 0:
+        return f"https://github.com/{repo}/issues/{n}"
+    return url
+
+
 def format_release_date(value: object) -> str:
     """Milvus stores release_date as epoch seconds; models misread raw integers."""
     try:
@@ -78,9 +93,14 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
         issue_state = entity.get("issue_state", "")
         labels = entity.get("issue_labels", "")
         if issue_num:
-            entry += f"\n**Issue:** #{issue_num}"
-        if issue_state:
-            entry += f" ({issue_state})"
+            head = f"#{issue_num}"
+            if repo_name:
+                head += f" {repo_name}"
+            if issue_state:
+                head += f" ({issue_state})"
+            entry += f"\n**Issue:** {head}"
+        elif issue_state:
+            entry += f"\n**State:** {issue_state}"
         if labels:
             entry += f"\n**Labels:** {labels}"
 
@@ -89,7 +109,7 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
 
         citation: dict = {
             "id": cid,
-            "url": entity.get("citation_url", ""),
+            "url": issue_page_url(repo_name, issue_num, entity.get("citation_url", "")),
             "score": hit["distance"],
         }
         if repo_name:
@@ -117,6 +137,12 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
         name = entity.get("resource_name", "")
         ns = entity.get("resource_namespace", "")
         ftype = entity.get("file_type", "")
+        repo = entity.get("repo_name", "")
+        file_path = entity.get("file_path", "")
+        if repo:
+            entry += f"\n**Repo:** {repo}"
+        if file_path:
+            entry += f"\n**Path:** {file_path}"
         if kind or name:
             entry += f"\n**Resource:** {kind}"
             if name:
@@ -134,7 +160,8 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
             "url": entity.get("citation_url", ""),
             "score": hit["distance"],
         }
-        file_path = entity.get("file_path")
+        if repo:
+            citation["repo_name"] = repo
         if file_path:
             citation["file_path"] = file_path
         if kind:

@@ -152,3 +152,14 @@ Objects left from the old setup (Qwen ISVC `qwen-llm-standard`, the `llm-runtime
 - Tool-choice proxy (section 7), only with eval evidence.
 - Retrieval for definition questions: hybrid search fetches only `top_k` per leg, so "what is Kubeflow" can miss the defining page (MCP server change).
 - Observability PR: Langfuse, OTel, and LLM metrics scraping for the `llm` ISVC, rebased on main after this PR.
+
+## Optional Research routing
+
+Research is opt-in. Its orchestrator reaches the generator through the proxy.
+Workers use the direct generator endpoint and the same served flo-llm alias.
+The judge remains dedicated to evaluation. No GPU, serving profile or context limit changes.
+
+With research.enableDecisions enabled, the proxy consults the CPU classifier deployed
+from its own image. Its input corpus ships with the image. Pin both to the same
+immutable image reference. Keep decisions off until routing and full answer quality
+have been compared against the direct LLM path on the target installation.

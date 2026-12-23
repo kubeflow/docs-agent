@@ -153,6 +153,7 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
                 "content_text",
                 "citation_url",
                 "file_path",
+                "repo_name",
                 "resource_kind",
                 "resource_name",
                 "resource_namespace",

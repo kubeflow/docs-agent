@@ -1,0 +1,106 @@
+{{- $r := .Values.research }}
+{{- if and $r.enabled .Values.kagent.enabled }}
+{{- if not (kindIs "bool" $r.enableDecisions) }}{{ fail "research.enableDecisions must be boolean" }}{{ end }}
+{{- if not .Values.kagent.agents.research.enabled }}{{ fail "research requires the orchestrator" }}{{ end }}
+{{- $components := list "flo-proxy" }}
+{{- if $r.enableDecisions }}
+{{- $components = append $components "flo-decision" }}
+{{- end }}
+{{- if .Values.kagent.webMcp.enabled }}
+{{- $components = append $components "flo-web-mcp" }}
+{{- end }}
+{{- range $name := $components }}
+{{- $web := eq $name "flo-web-mcp" }}
+{{- $port := ternary 8000 8080 $web }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - name: http
+      port: {{ $port }}
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $name }}
+          image: {{ required (printf "supply an image for %s" $name) (ternary $r.webImage $r.image $web) | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: {{ $port }}
+          {{- if eq $name "flo-decision" }}
+          command: ["python", "-m", "flo_decision.model"]
+          {{- else if $web }}
+          env:
+            - name: SEARXNG_URL
+              value: {{ required "research.searchUrl is required for Web MCP" $r.searchUrl | quote }}
+          {{- else }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: UPSTREAM
+              value: {{ $r.upstream | quote }}
+            - name: ENABLE_DECISIONS
+              value: {{ $r.enableDecisions | quote }}
+            - name: ENABLE_WEB
+              value: {{ $.Values.kagent.webMcp.enabled | quote }}
+            - name: DECISION_MODEL_URL
+              value: http://flo-decision:8080
+            - name: DECISION_MODEL_NAME
+              value: flo-decision
+            - name: DECISION_TIMEOUT_SECONDS
+              value: {{ $r.decisionTimeoutSeconds | quote }}
+            - name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+              value: {{ $r.tracesEndpoint | quote }}
+          {{- end }}
+          readinessProbe:
+            {{- if $web }}
+            tcpSocket:
+              port: http
+            {{- else }}
+            httpGet:
+              path: /healthz
+              port: http
+            {{- end }}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: {{ ternary "256Mi" "64Mi" $web }}
+            limits:
+              cpu: "1"
+              memory: {{ ternary "768Mi" "256Mi" $web }}
+{{- end }}
+{{- end }}

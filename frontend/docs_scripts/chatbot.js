@@ -1,3 +1,295 @@
+// Flo UI flags (killer plan Task 1). Override before chatbot loads if needed.
+if (typeof window !== "undefined") window.FLO_UI = Object.assign(
+    {
+        researchEnabled: false,
+        webEnabled: false,
+        researchTrail: true,
+        researchTrailDefaultOpen: false,
+        // Orch is selected via Research persona — not a global override.
+        useOrchAgent: false,
+        // Agent behind the Research persona / web chip (Research orchestrator).
+        researchAgent: 'flo-research',
+        // Fetch each scout's kagent sub-session for its real tool URLs / provenance / trace.
+        // Base defaults to the A2A endpoint's origin + '/kagent/sessions/'; failures are silent.
+        subSessions: false,
+        subSessionBase: ''
+    },
+    window.FLO_UI || {}
+);
+
+// Orch Agent-as-tool names look like docs_agent__NS__flo_docs_worker (underscores).
+function floScoutKind(toolName) {
+    const n = String(toolName || '');
+    if (n === 'search_kubeflow_docs' || /flo[_-]?docs[_-]?worker|docs[_-]?worker|docs[_.-]?scout/i.test(n)) {
+        return 'docs';
+    }
+    if (n === 'search_github_issues' || /flo[_-]?issues[_-]?worker|issues[_-]?worker|issues[_.-]?scout/i.test(n)) {
+        return 'issues';
+    }
+    if (n === 'search_kubeflow_code' || /flo[_-]?code[_-]?worker|code[_-]?worker|code[_.-]?scout/i.test(n)) {
+        return 'code';
+    }
+    if (/web_search|web_fetch|flo[_-]?web|web[_-]?worker|web[_.-]?scout/i.test(n)) return 'web';
+    if (/prioritiz/i.test(n)) return 'prioritizer';
+    if (/docs[_-]?guard|guard.*docs/i.test(n)) return 'docs_guard';
+    if (/web[_-]?guard|guard.*web/i.test(n)) return 'web_guard';
+    return n ? 'other' : '';
+}
+
+function floScoutForTool(toolName) {
+    const kind = floScoutKind(toolName);
+    return ({
+        docs: 'Docs',
+        issues: 'Issues',
+        code: 'Code',
+        web: 'Web',
+        prioritizer: 'Prioritizer',
+        docs_guard: 'Docs guard',
+        web_guard: 'Web guard',
+        other: 'Flo'
+    })[kind] || '';
+}
+
+function floStatusForTool(toolName) {
+    const kind = floScoutKind(toolName);
+    if (kind === 'issues') return 'Searched GitHub issues';
+    if (kind === 'code') return 'Searched code & manifests';
+    if (kind === 'docs') return 'Searched documentation';
+    if (kind === 'web') return 'Checked the web';
+    if (kind === 'prioritizer') return 'Planned which sources to use';
+    if (kind === 'docs_guard') return 'Checked claims against indexed sources';
+    if (kind === 'web_guard') return 'Checked web allowlist / scope';
+    return 'Consulted Kubeflow resources';
+}
+
+function floCorpusForTool(toolName) {
+    const kind = floScoutKind(toolName);
+    if (kind === 'docs' || kind === 'issues' || kind === 'code' || kind === 'web') return kind;
+    return 'other';
+}
+
+function floCorpusForUrl(url) {
+    const u = String(url || '').toLowerCase();
+    if (!u) return 'other';
+    if (/github\.com\/[^/]+\/[^/]+\/(issues|pull)\//.test(u)) return 'issues';
+    if (/raw\.githubusercontent\.com\//.test(u) || /github\.com\/[^/]+\/[^/]+\/(blob|tree)\//.test(u)) return 'code';
+    return 'other';
+}
+
+function floCorpusLabel(corpus) {
+    return ({ docs: 'Docs', issues: 'Issues', code: 'Code', web: 'Web', other: 'Source' })[corpus] || 'Source';
+}
+
+function floIsHttpUrl(url) {
+    return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
+}
+
+// Real pages only — search-engine SERPs echo the query and are not sources.
+function floIsSourceUrl(url) {
+    if (!floIsHttpUrl(url)) return false;
+    try {
+        const u = new URL(url.trim());
+        const path = (u.pathname || '/').replace(/\/+$/, '') || '/';
+        return !(path === '/search' && u.searchParams.has('q'));
+    } catch (e) {
+        return false;
+    }
+}
+
+function floHost(url) {
+    try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
+}
+
+// Provenance comes from the scout packet's `source`; unknown values are shown as-is.
+function floProvenanceLabel(source, publisher) {
+    const s = String(source || '').trim().toLowerCase();
+    if (!s) return '';
+    const base = ({
+        official: 'Official',
+        incubator: 'Incubator',
+        'third-party': 'Third-party',
+        unverified: 'Unverified',
+        indexed: 'Indexed'
+    })[s] || String(source).trim();
+    const pub = String(publisher || '').trim();
+    return (s === 'third-party' || s === 'unverified') && pub ? `${base} · ${pub}` : base;
+}
+
+function floProvenanceKey(source) {
+    return String(source || '').toLowerCase().replace(/[^a-z-]/g, '') || 'unknown';
+}
+
+function floClip(v, n) {
+    const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+
+// Web tool trace rounds → [{ query, engines, engines_hit, unresponsive, raw, kept, dropped: [[rule, n]] }].
+function floNormalizeTrace(rawTrace) {
+    const list = Array.isArray(rawTrace) ? rawTrace : (rawTrace && typeof rawTrace === 'object' ? [rawTrace] : []);
+    const names = (v) => (Array.isArray(v) ? v : (v != null && v !== '' ? [v] : []))
+        .map((x) => floClip(x, 60)).filter(Boolean).slice(0, 20);
+    const count = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+    return list.slice(0, 6).filter((t) => t && typeof t === 'object').map((t) => ({
+        query: floClip(t.query, 160),
+        engines: names(t.engines),
+        engines_hit: names(t.engines_hit),
+        unresponsive: names(t.unresponsive),
+        raw: count(t.raw),
+        kept: count(t.kept),
+        dropped: (t.dropped && typeof t.dropped === 'object' && !Array.isArray(t.dropped))
+            ? Object.keys(t.dropped).slice(0, 20).map((k) => [floClip(k, 60), floClip(t.dropped[k], 20)])
+            : []
+    }));
+}
+
+function floParseJsonish(v) {
+    if (v && typeof v === 'object') return v;
+    if (typeof v !== 'string') return null;
+    const t = v.trim();
+    if (t[0] !== '{' && t[0] !== '[') return null;
+    try { return JSON.parse(t); } catch (e) { return null; }
+}
+
+// Tool calls/results from a scout's own kagent sub-session (GET <base><session id>).
+// Indexed tools return structuredContent.citations; web tools return JSON text with results/trace.
+// → { tools: [{ name, query }], rows: [{ url, title, source, publisher }], trace: [...] } or null.
+function floParseSubSession(json) {
+    const wrappers = json && json.data && Array.isArray(json.data.events) ? json.data.events : [];
+    const ordered = wrappers.map((ev, i) => ({ ev: ev, i: i }))
+        .sort((a, b) => {
+            const ta = String((a.ev && a.ev.created_at) || '');
+            const tb = String((b.ev && b.ev.created_at) || '');
+            if (ta && tb && ta !== tb) return ta < tb ? -1 : 1;
+            return b.i - a.i;
+        })
+        .map((x) => floParseJsonish(x.ev && x.ev.data))
+        .filter(Boolean);
+    const calls = {};
+    const responses = [];
+    ordered.forEach((e) => {
+        const parts = (e.content && Array.isArray(e.content.parts)) ? e.content.parts : [];
+        parts.forEach((p) => {
+            if (!p || typeof p !== 'object') return;
+            const fc = p.function_call || p.functionCall;
+            const fr = p.function_response || p.functionResponse;
+            if (fc && fc.name) calls[fc.id || fc.name] = fc;
+            if (fr && fr.name) responses.push(fr);
+        });
+    });
+    if (!responses.length) return null;
+
+    const tools = [];
+    const rows = [];
+    const trace = [];
+    const addRow = (r, fallbackSource) => {
+        if (!r || typeof r !== 'object' || !floIsSourceUrl(r.url)) return;
+        const url = r.url.trim();
+        if (rows.some((x) => x.url === url)) return;
+        rows.push({
+            url: url,
+            title: floClip(r.title || r.section || r.file_path || '', 160),
+            source: floClip(r.source || fallbackSource || '', 40),
+            publisher: floClip(r.publisher || '', 80)
+        });
+    };
+    responses.forEach((fr) => {
+        const resp = floParseJsonish(fr.response) || {};
+        if (resp.isError === true) return;
+        const call = calls[fr.id || fr.name] || calls[fr.name] || {};
+        const args = floParseJsonish(call.args) || {};
+        const firstString = Object.keys(args).map((k) => args[k]).find((v) => typeof v === 'string' && v.trim());
+        tools.push({ name: floClip(fr.name, 80), query: floClip(args.query || args.url || firstString || '', 200) });
+
+        const sc = floParseJsonish(resp.structuredContent || resp.structured_content);
+        if (sc && Array.isArray(sc.citations)) {
+            sc.citations.forEach((c) => addRow(c, 'indexed'));
+            return;
+        }
+        let body = null;
+        (Array.isArray(resp.content) ? resp.content : []).some((c) => {
+            body = floParseJsonish(c && c.text);
+            return !!body;
+        });
+        if (!body && sc) body = floParseJsonish(sc.result) || sc;
+        if (!body || typeof body !== 'object') return;
+        if (Array.isArray(body.results)) body.results.forEach((r) => addRow(r));
+        else if (body.url) addRow(body);
+        floNormalizeTrace(body.trace).forEach((t) => trace.push(t));
+    });
+    return { tools: tools.slice(0, 12), rows: rows.slice(0, 40), trace: trace.slice(0, 8) };
+}
+
+// Sites for a finished step: sub-session tool URLs (authoritative) ∪ packet searched ∪ packet citations,
+// grouped by host in that order. Each URL keeps the provenance the data gave it.
+function floSearchedHosts(step) {
+    if (!step) return [];
+    const p = step.packet || {};
+    const entries = [];
+    const add = (url, source, publisher) => {
+        if (!floIsSourceUrl(url)) return;
+        const u = url.trim();
+        const found = entries.find((e) => e.url === u);
+        if (found) {
+            if (!found.source && source) { found.source = source; found.publisher = publisher || ''; }
+            return;
+        }
+        entries.push({ url: u, source: source || '', publisher: publisher || '' });
+    };
+    ((step.sub && step.sub.rows) || []).forEach((r) => add(r.url, r.source, r.publisher));
+    (p.searched || []).forEach((u) => add(u));
+    (p.citations || []).forEach((c) => c && add(c.url, c.source, c.publisher));
+    const byHost = [];
+    entries.forEach((e) => {
+        const host = floHost(e.url);
+        if (!host) return;
+        let h = byHost.find((x) => x.host === host);
+        if (!h) { h = { host: host, urls: [] }; byHost.push(h); }
+        h.urls.push(e);
+    });
+    return byHost;
+}
+
+// kagent_usage_metadata → { prompt, completion, total } (null when absent/empty).
+function floUsageFrom(u) {
+    if (!u || typeof u !== 'object') return null;
+    const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+    const prompt = num(u.promptTokenCount != null ? u.promptTokenCount : u.prompt_token_count);
+    const completion = num(u.candidatesTokenCount != null ? u.candidatesTokenCount : u.candidates_token_count);
+    let total = num(u.totalTokenCount != null ? u.totalTokenCount : u.total_token_count);
+    if (!total) total = prompt + completion;
+    if (!prompt && !completion && !total) return null;
+    return { prompt: prompt, completion: completion, total: total };
+}
+
+function floFormatCount(n) {
+    return Number(n || 0).toLocaleString('en-US');
+}
+
+function floDebugEnabled() {
+    return !!(window.FLO_UI && window.FLO_UI.debug) || /[?&]flo_debug=1(&|$)/.test(location.search);
+}
+
+function floIsThoughtPart(part, message) {
+    const thought = (v) => v === true || v === 'true' || v === 1;
+    if (!part) return false;
+    if (thought(part.thought)) return true;
+    return thought(part.metadata && part.metadata.kagent_thought) ||
+        thought(message && message.metadata && message.metadata.kagent_thought);
+}
+
+function floRunningStatusForTool(toolName) {
+    const kind = floScoutKind(toolName);
+    if (kind === 'issues') return 'Searching GitHub issues…';
+    if (kind === 'code') return 'Searching code & manifests…';
+    if (kind === 'docs') return 'Searching documentation…';
+    if (kind === 'web') return 'Checking the web…';
+    if (kind === 'prioritizer') return 'Planning research…';
+    if (kind === 'docs_guard') return 'Grounding answer in docs…';
+    if (kind === 'web_guard') return 'Checking web scope…';
+    return 'Consulting Kubeflow resources…';
+}
+
 // Function to create chatbot HTML elements dynamically
 function createChatbotElements() {
     try {
@@ -24,7 +316,7 @@ function createChatbotElements() {
 
         const brand = document.createElement('div');
         brand.className = 'chatbot-brand';
-        brand.innerHTML = '<span class="chatbot-brand-avatar"><img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" alt="" /></span>';
+        brand.innerHTML = '<span class="chatbot-brand-avatar"><img src="https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_avatar.png" alt="" /></span>';
 
         const brandText = document.createElement('div');
         brandText.className = 'chatbot-brand-text';
@@ -112,7 +404,7 @@ function createChatbotElements() {
 
         const floLogo = document.createElement('img');
         floLogo.className = 'flo-logo';
-        floLogo.src = 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png';
+        floLogo.src = 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_avatar.png';
         floLogo.alt = 'Flo Logo';
         floLogo.title = 'Flo AI Companion';
 
@@ -170,8 +462,9 @@ function createChatbotElements() {
         const chatInputContainer = document.createElement('div');
         chatInputContainer.className = 'chat-input-container';
 
+        // Optimal: one composer card — textarea + bottom toolbar (Think | send).
         const inputWrapper = document.createElement('div');
-        inputWrapper.className = 'input-wrapper';
+        inputWrapper.className = 'input-wrapper composer';
 
         const userInput = document.createElement('textarea');
         userInput.id = 'user-input';
@@ -179,13 +472,50 @@ function createChatbotElements() {
         userInput.placeholder = 'Message Flo...';
         userInput.rows = 1;
 
+        const composerToolbar = document.createElement('div');
+        composerToolbar.className = 'composer-toolbar';
+
+        const composerToolsLeft = document.createElement('div');
+        composerToolsLeft.className = 'composer-tools-left';
+
+        const thinkToggle = document.createElement('button');
+        thinkToggle.id = 'think-toggle';
+        thinkToggle.type = 'button';
+        thinkToggle.className = 'composer-tool-chip';
+        thinkToggle.setAttribute('role', 'switch');
+        thinkToggle.setAttribute('aria-checked', 'false');
+        thinkToggle.title = 'Think deeper · more careful, slower';
+        thinkToggle.innerHTML = `
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
+            <span>Think</span>
+        `;
+
+        const webToggle = document.createElement('button');
+        webToggle.id = 'web-toggle';
+        webToggle.type = 'button';
+        webToggle.className = 'composer-tool-chip';
+        webToggle.setAttribute('role', 'switch');
+        webToggle.setAttribute('aria-checked', 'false');
+        webToggle.title = 'Mandate live web search (off) · only when you need fresh pages from the web';
+        webToggle.innerHTML = `
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span>Web</span>
+        `;
+
         const sendButton = document.createElement('button');
         sendButton.id = 'send-message';
         sendButton.className = 'send-button';
         sendButton.innerHTML = '<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>';
 
+        composerToolsLeft.appendChild(thinkToggle);
+        if (window.FLO_UI.researchEnabled === true && window.FLO_UI.webEnabled === true) {
+            composerToolsLeft.appendChild(webToggle);
+        }
+        composerToolbar.appendChild(composerToolsLeft);
+        composerToolbar.appendChild(sendButton);
+
         inputWrapper.appendChild(userInput);
-        inputWrapper.appendChild(sendButton);
+        inputWrapper.appendChild(composerToolbar);
 
         const disclaimer = document.createElement('div');
         disclaimer.className = 'disclaimer-text';
@@ -203,7 +533,12 @@ function createChatbotElements() {
         chatbotBody.className = 'chatbot-body';
 
         // Resolve active persona FIRST before any element creation references it
-        const activePersona = 'docs';
+        let storedPersona = 'docs';
+        try {
+            const sp = localStorage.getItem('chatbot_current_persona');
+            if (sp === 'docs' || sp === 'debug' || (sp === 'research' && window.FLO_UI.researchEnabled === true)) storedPersona = sp;
+        } catch (e) { /* ignore */ }
+        const activePersona = storedPersona;
 
         // Create LHS Persona panel
         const personaSidebar = document.createElement('div');
@@ -220,7 +555,7 @@ function createChatbotElements() {
         const mascotVideo = document.createElement('video');
         mascotVideo.id = 'mascot-persona-video';
         mascotVideo.className = 'persona-video';
-        mascotVideo.src = activePersona === 'debug' ? 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo.webm';
+        mascotVideo.src = activePersona === 'debug' ? 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo.webm';
         mascotVideo.autoplay = true;
         mascotVideo.loop = true;
         mascotVideo.muted = true;
@@ -233,6 +568,8 @@ function createChatbotElements() {
         mascotLabel.className = 'mascot-persona-label';
         mascotLabel.innerHTML = activePersona === 'debug'
             ? `<span class="mascot-badge debug-badge"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Flo Debugger</span>`
+            : activePersona === 'research'
+            ? `<span class="mascot-badge research-badge"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> Flo Research</span>`
             : `<span class="mascot-badge docs-badge"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg> Flo AI Companion</span>`;
 
         mascotContent.appendChild(mascotVideo);
@@ -288,40 +625,29 @@ function createChatbotElements() {
         `;
         selectorContent.appendChild(personaOptionDebug);
 
+        // Option 3: Flo Research — orch + scouts + web
+        const personaOptionResearch = document.createElement('div');
+        personaOptionResearch.id = 'persona-research';
+        personaOptionResearch.className = `persona-pill${activePersona === 'research' ? ' active' : ''}`;
+        personaOptionResearch.innerHTML = `
+            <div class="persona-pill-icon">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </div>
+            <div class="persona-pill-text">
+                <span class="persona-pill-name">Flo Research</span>
+                <span class="persona-pill-sub">Scouts · Web · Plan</span>
+            </div>
+            <div class="persona-pill-check${activePersona === 'research' ? ' visible' : ''}">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+        `;
+        if (window.FLO_UI.researchEnabled === true) selectorContent.appendChild(personaOptionResearch);
+
         selectorCard.appendChild(selectorHeader);
         selectorCard.appendChild(selectorContent);
         personaSidebar.appendChild(selectorCard);
 
-        // 3. Thinking toggle (docs persona only): routes to the thinking agent
-        const thinkCard = document.createElement('div');
-        thinkCard.className = 'persona-card selector-card';
-        thinkCard.innerHTML = '<div class="persona-card-header"><h4>THINKING</h4></div>';
-
-        const thinkContent = document.createElement('div');
-        thinkContent.className = 'persona-card-content selector-content';
-
-        const thinkToggle = document.createElement('div');
-        thinkToggle.id = 'think-toggle';
-        thinkToggle.className = 'persona-pill';
-        thinkToggle.setAttribute('role', 'switch');
-        thinkToggle.setAttribute('aria-checked', 'false');
-        thinkToggle.tabIndex = 0;
-        thinkToggle.innerHTML = `
-            <div class="persona-pill-icon">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
-            </div>
-            <div class="persona-pill-text">
-                <span class="persona-pill-name">Think deeper</span>
-                <span class="persona-pill-sub">More careful · ~2x slower</span>
-            </div>
-            <div class="persona-pill-check">
-                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-            </div>
-        `;
-        thinkContent.appendChild(thinkToggle);
-        thinkCard.appendChild(thinkContent);
-        personaSidebar.appendChild(thinkCard);
-
+        // Think lives on the chat composer + header (not a persona-sidebar card).
 
         // Assemble chatbot body
         chatbotBody.appendChild(personaSidebar);
@@ -339,7 +665,7 @@ function createChatbotElements() {
         chatbotToggle.id = 'chatbot-toggle';
         chatbotToggle.className = 'chatbot-toggle';
         chatbotToggle.title = 'Chat with Flo';
-        chatbotToggle.innerHTML = `<video class="flo-toggle-icon" src="${activePersona === 'debug' ? 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo.webm'}" autoplay loop muted playsinline disablePictureInPicture></video>`;
+        chatbotToggle.innerHTML = `<video class="flo-toggle-icon" src="${activePersona === 'debug' ? 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo.webm'}" autoplay loop muted playsinline disablePictureInPicture></video>`;
 
         const speechBubble = document.createElement('div');
         speechBubble.className = 'chatbot-speech-bubble';
@@ -387,9 +713,15 @@ function citationUrl(citation) {
 function sanitizeAnswerText(text) {
     if (!text) return '';
     let cleaned = text;
+    // Drop markdown links / bare URLs (citations live in Sources).
     cleaned = cleaned.replace(new RegExp(CITATION_MARKDOWN_LINK_RE.source, 'gi'), '$1');
+    cleaned = cleaned.replace(/\[([^\]]*)\]\(\s*\/[^\s)]*\s*\)/g, '$1'); // relative site links
+    cleaned = cleaned.replace(/\*\*\s*https?:\/\/[^\s*]+\s*\*\*/gi, '');
     cleaned = cleaned.replace(new RegExp(CITATION_BARE_URL_RE.source, 'gi'), '');
     cleaned = cleaned.replace(/\[\s*\]\(\s*\)/g, '');
+    // Leftover empty bold from "**https://…**" or "**\n**" after URL strip
+    cleaned = cleaned.replace(/\*\*\s*\*\*/g, '');
+    cleaned = cleaned.replace(/^[ \t]*\*\*[ \t]*$/gm, '');
     cleaned = cleaned.replace(/[ \t]+\n/g, '\n');
     cleaned = cleaned.replace(/\n{3,}/g, '\n\n');
     return cleaned.trim();
@@ -420,61 +752,111 @@ function escapeMarkdownHtml(text) {
     });
 }
 
-// Protect fences first, then strip prose URLs. Links belong in Sources, not
-// the bubble — but kubectl/YAML inside ``` must keep their https:// lines.
+function floMarkedParse(src) {
+    if (typeof window === "undefined" || typeof window.DOMPurify?.sanitize !== "function") return null;
+    const api = window.marked;
+    if (!api) return null;
+    if (!window.__floMarkedReady && typeof api.setOptions === 'function') {
+        api.setOptions({
+            gfm: true,
+            breaks: true,
+            pedantic: false,
+            headerIds: false,
+            mangle: false
+        });
+        window.__floMarkedReady = true;
+    }
+    if (typeof api.parse === 'function') return api.parse(src);
+    if (typeof api.marked === 'function') return api.marked(src);
+    if (typeof api === 'function') return api(src);
+    return null;
+}
+
+function floSanitizeHtml(html) {
+    if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+        return window.DOMPurify.sanitize(html, {
+            USE_PROFILES: { html: true }
+        });
+    }
+    return html;
+}
+
+// Prefer marked (GFM tables/headers/lists) + DOMPurify; Prism still highlights fences.
+// Protect code before URL strip so kubectl/YAML https:// lines survive.
 function formatChatMarkdown(text, isStreaming = false) {
     if (!text) return '';
 
-    let formatted = text;
-    const codeBlockPlaceholders = [];
-    const inlineCodePlaceholders = [];
-
-    function preserveCodeBlock(infoString, code, trimCode) {
-        const placeholder = `__CODE_BLOCK_${codeBlockPlaceholders.length}__`;
-        const rawLanguage = (infoString || '').trim().split(/\s+/)[0] || '';
-        const safeLanguage = rawLanguage.replace(/[^a-zA-Z0-9_-]/g, '') || 'text';
-        const codeText = trimCode ? code.trim() : code;
-        codeBlockPlaceholders.push(
-            `<pre><code class="language-${safeLanguage}">${escapeMarkdownHtml(codeText)}</code></pre>`
-        );
-        return placeholder;
+    let src = String(text);
+    if (isStreaming) {
+        const ticks = src.match(/```/g);
+        if (ticks && ticks.length % 2 === 1) src += '\n```';
     }
 
-    formatted = formatted.replace(/```([^\r\n`]*)\r?\n([\s\S]*?)```/g, function (match, infoString, code) {
-        return preserveCodeBlock(infoString, code, !isStreaming);
+    const codeBlocks = [];
+    src = src.replace(/```[\s\S]*?```/g, function (block) {
+        const key = `%%FLO_CODE_${codeBlocks.length}%%`;
+        codeBlocks.push(block);
+        return `\n${key}\n`;
+    });
+    const inlines = [];
+    src = src.replace(/`[^`\n]+`/g, function (inline) {
+        const key = `%%FLO_INLINE_${inlines.length}%%`;
+        inlines.push(inline);
+        return key;
     });
 
-    if (isStreaming) {
-        const incompleteCodeRegex = /```([^\r\n`]*)\r?\n([\s\S]*)$/;
-        if (incompleteCodeRegex.test(formatted) && !formatted.endsWith('```')) {
-            formatted = formatted.replace(incompleteCodeRegex, function (match, infoString, code) {
-                return preserveCodeBlock(infoString, code, false);
-            });
-        }
-    }
+    src = sanitizeAnswerText(src);
+    inlines.forEach(function (inline, index) {
+        src = src.replace(`%%FLO_INLINE_${index}%%`, function () { return inline; });
+    });
+    codeBlocks.forEach(function (block, index) {
+        src = src.replace(`%%FLO_CODE_${index}%%`, function () { return block; });
+    });
 
+    const parsed = floMarkedParse(src);
+    if (parsed != null) return floSanitizeHtml(parsed);
+
+    // Fallback if marked isn't on the page yet (headers / lists / bold / code)
+    let formatted = src;
+    const codeBlockPlaceholders = [];
+    const inlineCodePlaceholders = [];
+    formatted = formatted.replace(/```([^\r\n\x60]*)\r?\n([\s\S]*?)```/g, function (match, language, code) {
+        language = (language || '').trim().split(/\s+/)[0].replace(/[^a-zA-Z0-9_-]/g, '');
+        const placeholder = `__CODE_BLOCK_${codeBlockPlaceholders.length}__`;
+        codeBlockPlaceholders.push(
+            `<pre><code class="language-${language || 'text'}">${escapeMarkdownHtml(code.trim())}</code></pre>`
+        );
+        return placeholder;
+    });
     formatted = formatted.replace(/`([^`\n]+)`/g, function (match, code) {
         const placeholder = `__INLINE_CODE_${inlineCodePlaceholders.length}__`;
         inlineCodePlaceholders.push(`<code>${escapeMarkdownHtml(code)}</code>`);
         return placeholder;
     });
-
-    formatted = sanitizeAnswerText(formatted);
     formatted = escapeMarkdownHtml(formatted);
-    formatted = formatted.replace(/\n/g, '<br>');
+    formatted = formatted.replace(/^######\s+(.+)$/gm, '<h6>$1</h6>');
+    formatted = formatted.replace(/^#####\s+(.+)$/gm, '<h5>$1</h5>');
+    formatted = formatted.replace(/^####\s+(.+)$/gm, '<h4>$1</h4>');
+    formatted = formatted.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
+    formatted = formatted.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
+    formatted = formatted.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
+    formatted = formatted.replace(/(?:^|\n)((?:[\t ]*[-*+]\s+.+\n?)+)/g, function (match, block) {
+        const items = String(block).trim().split(/\n/).filter(Boolean).map(function (line) {
+            return '<li>' + line.replace(/^[\t ]*[-*+]\s+/, '') + '</li>';
+        }).join('');
+        return '\n<ul>' + items + '</ul>\n';
+    });
     formatted = formatted.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-
+    formatted = formatted.replace(/\n/g, '<br>');
+    formatted = formatted.replace(/<\/h([1-6])><br>/g, '</h$1>');
+    formatted = formatted.replace(/<\/ul><br>/g, '</ul>');
+    formatted = formatted.replace(/<br><ul>/g, '<ul>');
     inlineCodePlaceholders.forEach(function (inlineCode, index) {
-        formatted = formatted.replace(`__INLINE_CODE_${index}__`, function () {
-            return inlineCode;
-        });
+        formatted = formatted.replace(`__INLINE_CODE_${index}__`, function () { return inlineCode; });
     });
     codeBlockPlaceholders.forEach(function (codeBlock, index) {
-        formatted = formatted.replace(`__CODE_BLOCK_${index}__`, function () {
-            return codeBlock;
-        });
+        formatted = formatted.replace(`__CODE_BLOCK_${index}__`, function () { return codeBlock; });
     });
-
     return formatted;
 }
 
@@ -577,7 +959,9 @@ document.addEventListener('DOMContentLoaded', async function () {
     const optionsDropdown = document.getElementById('options-dropdown');
     const personaOptionDocs = document.getElementById('persona-docs');
     const personaOptionDebug = document.getElementById('persona-debug');
+    const personaOptionResearch = document.getElementById('persona-research');
     const thinkToggle = document.getElementById('think-toggle');
+    const webToggle = document.getElementById('web-toggle');
 
     // Validate all required elements exist
     if (!chatbotContainer || !chatbotBackdrop || !chatMessages || !userInput || !sendButton || !toggleButton || !chatbotToggle || !sidebarStrip || !sidebarNewChat || !sidebarExpand || !chatSidebar || !chatList) {
@@ -608,6 +992,17 @@ document.addEventListener('DOMContentLoaded', async function () {
     let currentMessageDiv = null;
     let currentMessageContent = '';
     let pendingCitations = []; // Citations collected for the current response
+    let pendingResearchSteps = []; // Flo's research trail (collapsed UI)
+    let pendingThinking = []; // Model thought segments (never part of the answer text)
+    let thinkingSegmentOpen = false; // Partial thought chunks are still streaming into the last segment
+    let pendingArtifactThoughts = []; // Thoughts seen only in artifact-update events (fallback)
+    let pendingOrchUsage = null; // { prompt, completion, total, calls } for the orchestrator's own LLM calls
+    let lastOrchUsageKey = ''; // kagent repeats the same usage tuple on consecutive events
+    let pendingStageUsageKeys = []; // Scout stage tuples, so they are never counted as orchestrator
+    // Live turn's steps/citations arrays plus, once finalized, its bubble and history entry, so
+    // sub-session results that land after the answer still update the right message.
+    let currentTurn = null;
+    let subSessionRouteOk = true; // Cleared when the sub-session route is missing (e.g. production)
     let currentAbortController = null; // For cancelling in-flight fetch streams
     let currentReader = null; // Active ReadableStream reader
     let currentTaskId = null; // Active Kagent task ID
@@ -615,8 +1010,15 @@ document.addEventListener('DOMContentLoaded', async function () {
     let chatsStack = []; // Stack of all chats: [{name: string, messages: array}, ...]
     let currentChatIndex = -1; // Index of current chat in stack, -1 for new unsaved chat
     let currentContextId = generateUUID(); // KAgent session ID
-    let currentPersona = 'docs';
-    let thinkingEnabled = false; // Docs persona only; selects the thinking agent
+    let currentPersona = (() => {
+        try {
+            const sp = localStorage.getItem('chatbot_current_persona');
+            if (sp === 'docs' || sp === 'debug' || (sp === 'research' && window.FLO_UI.researchEnabled === true)) return sp;
+        } catch (e) { /* ignore */ }
+        return 'docs';
+    })();
+    let thinkingEnabled = false; // Flag on all personas; Docs swaps to -think agent
+    let webPreferred = false; // Composer Web chip → orch + web-first lane
 
     // TODO 2: Browser storage functions ✅
     function saveChatsToStorage() {
@@ -666,11 +1068,9 @@ document.addEventListener('DOMContentLoaded', async function () {
             if (currentChatIndex === -1) {
                 // Push new chat to stack
                 chatsStack.push(currentChat);
-                console.log(`Pushed new chat to stack: "${chatName}"`);
             } else {
                 // Update existing chat in stack
                 chatsStack[currentChatIndex] = currentChat;
-                console.log(`Updated existing chat: "${chatName}"`);
             }
 
             // Save to storage
@@ -703,7 +1103,12 @@ document.addEventListener('DOMContentLoaded', async function () {
     function addWelcomeMessage() {
         const docsWelcomeMsg = "Hello! I'm Flo AI Companion, your friendly Kubeflow documentation assistant. How can I help you today?";
         const debugWelcomeMsg = "Hello! I'm Flo Debugger. Show me your error logs, Python pipelines, or YAML configurations, and I will help you debug them.";
-        const welcomeMsg = currentPersona === 'debug' ? debugWelcomeMsg : docsWelcomeMsg;
+        const researchWelcomeMsg = "Hello! I'm Flo Research. I'll check available sources and explain what I find.";
+        const welcomeMsg = currentPersona === 'debug'
+            ? debugWelcomeMsg
+            : currentPersona === 'research'
+            ? researchWelcomeMsg
+            : docsWelcomeMsg;
         const welcomeDiv = addMessage(welcomeMsg, 'bot');
         messagesHistory.push({
             role: 'assistant',
@@ -722,7 +1127,12 @@ document.addEventListener('DOMContentLoaded', async function () {
         debug: [
             'My pipeline pod is stuck in Pending',
             'ImagePullBackOff on a Notebook server',
-            'Explain this Katib trial error'
+            'Katib trial fails with admission webhook denied'
+        ],
+        research: [
+            'Is Katib admission webhook denial a known GitHub issue after upgrade?',
+            'Find Notebook PVC size / storageClass defaults in the repo YAML',
+            'Search the web for the Kubeflow Helm chart on Artifact Hub'
         ]
     };
     const SUGGESTION_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"/></svg>';
@@ -765,11 +1175,9 @@ document.addEventListener('DOMContentLoaded', async function () {
                 // This is a new chat, push to stack
                 chatsStack.push(currentChat);
                 currentChatIndex = chatsStack.length - 1;
-                console.log(`Auto-saved new chat: "${chatName}"`);
             } else {
                 // Update existing chat
                 chatsStack[currentChatIndex] = currentChat;
-                console.log(`Auto-saved existing chat: "${chatName}"`);
             }
 
             saveChatsToStorage();
@@ -866,7 +1274,10 @@ document.addEventListener('DOMContentLoaded', async function () {
             if (msg.role === 'user') {
                 addMessage(msg.content, 'user');
             } else if (msg.role === 'assistant') {
-                addMessage(msg.content, 'bot', msg.citations || []);
+                addMessage(msg.content, 'bot', msg.citations || [], msg.researchSteps || [], {
+                    thinking: msg.thinking,
+                    usage: msg.usage
+                });
                 attachFeedback(chatMessages && chatMessages.lastElementChild, msg.turn, msg);
             }
         });
@@ -874,13 +1285,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         // Update sidebar to show active chat
         updateSidebar();
 
-        console.log(`Switched to chat: ${selectedChat.name}`);
     }
 
     function deleteChat(chatIndex) {
         if (chatIndex < 0 || chatIndex >= chatsStack.length) return;
-
-        const chatToDelete = chatsStack[chatIndex];
 
         // Remove from stack
         chatsStack.splice(chatIndex, 1);
@@ -901,7 +1309,6 @@ document.addEventListener('DOMContentLoaded', async function () {
         saveChatsToStorage();
         updateSidebar();
 
-        console.log(`Deleted chat: ${chatToDelete.name}`);
     }
 
     // API Configuration — override for kubeflow.org, Vercel, or custom ingress:
@@ -924,15 +1331,21 @@ document.addEventListener('DOMContentLoaded', async function () {
         return 'https://agent.example.com/a2a/docs-agent/kubeflow-docs-agent';
     }
 
+    function usesResearchLane() {
+        return window.FLO_UI.researchEnabled === true && (currentPersona === 'research' || !!webPreferred);
+    }
+
     function getAPIUrl() {
         let agentName = 'kubeflow-docs-agent';
-        if (currentPersona === 'debug') {
+        if (usesResearchLane()) {
+            agentName = (window.FLO_UI && window.FLO_UI.researchAgent) || 'flo-research';
+        } else if (currentPersona === 'debug') {
             agentName = 'kubeflow-debug-agent';
         } else if (thinkingEnabled) {
             agentName = 'kubeflow-docs-agent-think';
         }
         const base = resolveAgentApiUrl();
-        const configuredAgent = base.match(/kubeflow-(?:docs|debug)-agent(?:-think)?\/?$/);
+        const configuredAgent = base.match(/(?:kubeflow-(?:docs|debug)-agent(?:-think)?|flo-research)\/?$/);
 
         if (configuredAgent) {
             return base.slice(0, configuredAgent.index) + agentName;
@@ -961,7 +1374,8 @@ document.addEventListener('DOMContentLoaded', async function () {
     const SESSION_RETRY_DELAYS_MS = [1000, 3000];
 
     function getSessionUrl() {
-        return new URL(SESSION_PATH, getAPIUrl()).toString();
+        // Always hit the agent gateway origin (/api/session), not a persona path.
+        return new URL(SESSION_PATH, resolveAgentApiUrl()).toString();
     }
 
     // Decode a JWT payload without verifying it. Safe here because we are not
@@ -1179,8 +1593,8 @@ document.addEventListener('DOMContentLoaded', async function () {
             sendButton.classList.add('stop-mode');
             sendButton.title = 'Stop generation';
             sendButton.innerHTML = `
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                    <rect x="6" y="6" width="12" height="12" rx="2" />
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="7" y="7" width="10" height="10" rx="1.5" />
                 </svg>
             `;
         } else {
@@ -1205,6 +1619,8 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
 
         currentTaskId = null;
+        // Finalize the live trail before the typing indicator / pending steps are cleared.
+        finalizeLiveResearchTrail();
         removeTypingIndicator();
         setStopButtonState(false);
         isTyping = false;
@@ -1221,6 +1637,8 @@ document.addEventListener('DOMContentLoaded', async function () {
                 if (pendingCitations.length > 0) {
                     renderCitationsOnDiv(currentMessageDiv, pendingCitations);
                 }
+                renderThinkingPanel(currentMessageDiv, currentThinkingText(), false);
+                renderTokenPanel(currentMessageDiv, pendingResearchSteps, pendingOrchUsage);
             }
             const historyEntry = {
                 role: 'assistant',
@@ -1229,15 +1647,28 @@ document.addEventListener('DOMContentLoaded', async function () {
             if (pendingCitations.length > 0) {
                 historyEntry.citations = cloneCitationsForHistory(pendingCitations);
             }
+            if (pendingResearchSteps.length > 0) {
+                historyEntry.researchSteps = pendingResearchSteps.slice();
+            }
+            const thinkingText = currentThinkingText();
+            if (thinkingText) historyEntry.thinking = thinkingText;
+            if (pendingOrchUsage) historyEntry.usage = { orchestrator: Object.assign({}, pendingOrchUsage) };
             messagesHistory.push(historyEntry);
+            if (currentTurn) {
+                currentTurn.entry = historyEntry;
+                currentTurn.host = currentMessageDiv;
+            }
         } else if (currentMessageDiv) {
             // Cancelled before any text tokens were generated
             currentMessageDiv.remove();
         }
+        currentTurn = null;
 
         currentMessageDiv = null;
         currentMessageContent = '';
         pendingCitations = [];
+        pendingResearchSteps = [];
+        resetTurnExtras();
         autoSaveCurrentChat();
         if (userInput) userInput.focus();
     }
@@ -1247,8 +1678,6 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Initialize API connection
     function initializeAPI() {
-        const apiUrl = getAPIUrl();
-        console.log('Initializing API connection to', apiUrl);
         isConnected = true;
         console.log('API connection ready');
     }
@@ -1300,37 +1729,53 @@ document.addEventListener('DOMContentLoaded', async function () {
             currentMessageDiv = null;
             currentMessageContent = '';
             pendingCitations = [];
+            pendingResearchSteps = [];
+            resetTurnExtras();
+            currentTurn = { steps: pendingResearchSteps, citations: pendingCitations, host: null, entry: null };
 
-            function extractCitationsFromData(dataObj) {
-                if (!dataObj) return [];
-                if (Array.isArray(dataObj)) return dataObj;
+            function extractCitationsFromData(dataObj, depth) {
+                depth = depth || 0;
+                if (dataObj == null || depth > 7) return [];
+                if (Array.isArray(dataObj)) {
+                    const out = [];
+                    dataObj.forEach((item) => {
+                        extractCitationsFromData(item, depth + 1).forEach((c) => out.push(c));
+                    });
+                    return out;
+                }
                 if (typeof dataObj === 'string') {
+                    const t = dataObj.trim();
+                    if (t[0] !== '{' && t[0] !== '[') return [];
                     try {
-                        return extractCitationsFromData(JSON.parse(dataObj));
-                    } catch (e) { return []; }
-                }
-                if (dataObj.citations && Array.isArray(dataObj.citations)) {
-                    return dataObj.citations;
-                }
-                if (dataObj.response) {
-                    const nested = extractCitationsFromData(dataObj.response);
-                    if (nested.length > 0) return nested;
-                }
-                if (dataObj.structuredContent) {
-                    const nested = extractCitationsFromData(dataObj.structuredContent);
-                    if (nested.length > 0) return nested;
-                }
-                if (dataObj.result) {
-                    const nested = extractCitationsFromData(dataObj.result);
-                    if (nested.length > 0) return nested;
-                }
-                if (dataObj.content && Array.isArray(dataObj.content)) {
-                    for (const item of dataObj.content) {
-                        const nested = extractCitationsFromData(item.text || item);
-                        if (nested.length > 0) return nested;
+                        return extractCitationsFromData(JSON.parse(t), depth + 1);
+                    } catch (e) {
+                        return [];
                     }
                 }
-                return [];
+                if (typeof dataObj !== 'object') return [];
+
+                // Scout/worker packet { citations: [{ url, title, span, corpus? }] }
+                const out = [];
+                if (Array.isArray(dataObj.citations)) {
+                    dataObj.citations.forEach((c) => {
+                        if (!c) return;
+                        if (typeof c === 'string') out.push({ url: c, corpus: dataObj.corpus });
+                        else out.push(dataObj.corpus && !c.corpus ? Object.assign({}, c, { corpus: dataObj.corpus }) : c);
+                    });
+                }
+                const nestKeys = ['packet', 'response', 'structuredContent', 'result', 'content', 'text', 'output', 'message'];
+                nestKeys.forEach((key) => {
+                    if (dataObj[key] === undefined) return;
+                    extractCitationsFromData(dataObj[key], depth + 1).forEach((c) => out.push(c));
+                });
+                return out;
+            }
+
+            function ingestToolCitations(dataObj) {
+                const found = extractCitationsFromData(dataObj);
+                if (!found.length) return;
+                handleAPIResponse({ type: 'citations', citations: found });
+                setToolStatus('Analyzing sources & writing response...', 'sparkle');
             }
 
             while (true) {
@@ -1387,6 +1832,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                                                 const toolName = dataObj.name || '';
                                                 // Tool invocation starting (has name/args, but no response yet)
                                                 if (toolName && !dataObj.response && !dataObj.structuredContent) {
+                                                    upsertResearchStep(toolName, 'running', dataObj.id);
                                                     if (toolName === 'search_github_issues') {
                                                         setToolStatus('Searching GitHub issues & discussions...', 'github');
                                                     } else if (toolName === 'search_kubeflow_code') {
@@ -1398,12 +1844,34 @@ document.addEventListener('DOMContentLoaded', async function () {
                                                     }
                                                 }
 
-                                                // Tool results with citations
-                                                const foundCitations = extractCitationsFromData(dataObj);
-                                                if (foundCitations && foundCitations.length > 0) {
-                                                    handleAPIResponse({ type: 'citations', citations: foundCitations });
-                                                    setToolStatus('Analyzing sources & writing response...', 'sparkle');
+                                                // Tool result returned -> mark the matching step done
+                                                if (toolName && (dataObj.response || dataObj.structuredContent)) {
+                                                    const packet = floExtractWorkerPacket(dataObj);
+                                                    const laneCorpus = floCorpusForTool(toolName);
+                                                    if (packet && laneCorpus !== 'other') {
+                                                        packet.citations.forEach((c) => { if (!c.corpus) c.corpus = laneCorpus; });
+                                                    }
+                                                    const stageUsage = floUsageFrom(
+                                                        dataObj.response && dataObj.response.kagent_usage_metadata
+                                                    );
+                                                    if (stageUsage) {
+                                                        pendingStageUsageKeys.push(
+                                                            `${stageUsage.prompt}|${stageUsage.completion}|${stageUsage.total}`
+                                                        );
+                                                    }
+                                                    const doneStep = upsertResearchStep(toolName, 'done', dataObj.id, packet, stageUsage);
+                                                    const subId = dataObj.response && dataObj.response.subagent_session_id;
+                                                    if (doneStep && subId) loadSubSession(doneStep, subId);
+                                                    if (packet && packet.citations && packet.citations.length) {
+                                                        ingestToolCitations({
+                                                            corpus: packet.corpus,
+                                                            citations: packet.citations
+                                                        });
+                                                    }
                                                 }
+
+                                                // Tool results with citations (MCP / agent-as-tool nesting)
+                                                ingestToolCitations(dataObj);
                                             }
                                         } catch (e) { /* ignore parse error */ }
                                     }
@@ -1415,6 +1883,15 @@ document.addEventListener('DOMContentLoaded', async function () {
                             if (toolCalls && Array.isArray(toolCalls)) {
                                 for (const tool of toolCalls) {
                                     const toolName = tool.name || (tool.function && tool.function.name) || '';
+                                    const legacyHasResult = !!(tool.function && tool.function.result);
+                                    if (toolName) {
+                                        upsertResearchStep(
+                                            toolName,
+                                            legacyHasResult ? 'done' : 'running',
+                                            tool.id,
+                                            legacyHasResult ? floExtractWorkerPacket(tool.function.result) : null
+                                        );
+                                    }
                                     if (toolName === 'search_github_issues') {
                                         setToolStatus('Searching GitHub issues & discussions...', 'github');
                                     } else if (toolName === 'search_kubeflow_code') {
@@ -1429,31 +1906,50 @@ document.addEventListener('DOMContentLoaded', async function () {
                                     if (rawResult) {
                                         try {
                                             const toolData = typeof rawResult === 'string' ? JSON.parse(rawResult) : rawResult;
-                                            const foundCitations = extractCitationsFromData(toolData);
-                                            if (foundCitations && foundCitations.length > 0) {
-                                                handleAPIResponse({ type: 'citations', citations: foundCitations });
-                                                setToolStatus('Analyzing sources & writing response...', 'sparkle');
-                                            }
+                                            ingestToolCitations(toolData);
                                         } catch (e) {}
                                     }
                                 }
                             }
                         }
 
+                        // Orchestrator's own LLM usage (event- or message-level metadata).
+                        recordOrchUsage(
+                            (result.metadata && result.metadata.kagent_usage_metadata) ||
+                            (msgForTools && msgForTools.metadata && msgForTools.metadata.kagent_usage_metadata) ||
+                            (result.artifact && result.artifact.metadata && result.artifact.metadata.kagent_usage_metadata)
+                        );
+
                         // Extract message whether it's direct in result or inside result.status
                         const messageObj = result.message || (result.status && result.status.message);
 
                         if (messageObj && messageObj.parts) {
                             const isUserMessage = messageObj.role === 'user';
-                            const isDuplicateFinal = messageObj.metadata && messageObj.metadata.kagent_adk_partial === false && currentMessageContent.length > 0;
+                            const isPartial = !(messageObj.metadata && messageObj.metadata.kagent_adk_partial === false);
+                            const isDuplicateFinal = !isPartial && currentMessageContent.length > 0;
 
-                            if (!isUserMessage && !isDuplicateFinal) {
+                            if (!isUserMessage) {
                                 for (const part of messageObj.parts) {
-                                    if (part.kind === 'text' && part.text) {
+                                    if (part.kind !== 'text' || !part.text) continue;
+                                    if (floIsThoughtPart(part, messageObj)) {
+                                        appendThought(part.text, isPartial);
+                                        continue;
+                                    }
+                                    if (!isDuplicateFinal) {
                                         handleAPIResponse({ type: 'content', content: part.text });
                                     }
                                 }
+                                // A non-partial event ends the LLM call; the next thought starts a new segment.
+                                if (!isPartial) thinkingSegmentOpen = false;
                             }
+                        }
+
+                        if (result.artifact && Array.isArray(result.artifact.parts)) {
+                            result.artifact.parts.forEach((part) => {
+                                if (part && part.kind === 'text' && part.text && floIsThoughtPart(part, result.artifact)) {
+                                    pendingArtifactThoughts.push(part.text);
+                                }
+                            });
                         }
 
                         // Detect KAgent end of stream signal
@@ -1470,7 +1966,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                 }
 
                 if (done) {
-                    if (currentMessageContent || pendingCitations.length > 0) {
+                    if (currentMessageContent || pendingCitations.length > 0 || pendingResearchSteps.length > 0) {
                         finalizeAssistantTurn(messagesHistory);
                     }
                     break;
@@ -1483,6 +1979,8 @@ document.addEventListener('DOMContentLoaded', async function () {
                 // Cleanup handled in stopGeneration()
             } else {
                 console.error('Error sending message to API:', error);
+                // Don't leave the trail stuck on "● LIVE" after a mid-stream failure.
+                finalizeLiveResearchTrail();
                 removeTypingIndicator();
                 removeToolStatus();
                 addMessage('Sorry, there was an error processing your request. Please try again.', 'bot');
@@ -1499,6 +1997,28 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     function setToolStatus(text, iconType = 'search') {
+        // Live research trail already shows scout actions — skip the duplicate
+        // "Consulting…" / "Searching…" pills (ugly double loaders). Keep only a
+        // light writing cue after scouts finish, and only if no live trail host.
+        const trailLive = !!(
+            window.FLO_UI &&
+            window.FLO_UI.researchTrail &&
+            pendingResearchSteps &&
+            pendingResearchSteps.length > 0
+        );
+        if (trailLive && iconType !== 'sparkle') {
+            syncLiveResearchTrail();
+            scrollToBottom();
+            return;
+        }
+        if (trailLive && iconType === 'sparkle') {
+            // Prefer updating the trail summary feel; no second purple pill.
+            removeToolStatus();
+            syncLiveResearchTrail();
+            scrollToBottom();
+            return;
+        }
+
         let iconSvg = '';
         if (iconType === 'github') {
             iconSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`;
@@ -1522,7 +2042,17 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (typingIndicator) {
             const contentDiv = typingIndicator.querySelector('.message-content');
             if (contentDiv) {
-                contentDiv.innerHTML = pillHtml;
+                // Preserve live trail if present; swap only the status pill.
+                let existingStatus = contentDiv.querySelector('#active-tool-status');
+                if (existingStatus) {
+                    existingStatus.outerHTML = pillHtml;
+                } else if (!contentDiv.querySelector('.flo-research, .flo-thinking')) {
+                    contentDiv.innerHTML = pillHtml;
+                } else {
+                    const temp = document.createElement('div');
+                    temp.innerHTML = pillHtml;
+                    contentDiv.appendChild(temp.firstElementChild);
+                }
             }
         } else if (currentMessageDiv) {
             const messageContent = currentMessageDiv.querySelector('.message-content');
@@ -1544,6 +2074,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                 if (c) c.innerHTML = pillHtml;
             }
         }
+        syncLiveResearchTrail();
         scrollToBottom();
     }
 
@@ -1552,10 +2083,685 @@ document.addEventListener('DOMContentLoaded', async function () {
         activeStatuses.forEach(el => el.remove());
     }
 
+    // Thin alias kept for any legacy call site: a bare tool mention means "done".
+    function recordResearchStep(toolName) {
+        upsertResearchStep(toolName, 'done');
+    }
+
+    // Host for the live trail: the in-flight bot bubble, or the typing indicator before first token.
+    function getLiveTrailHost() {
+        return currentMessageDiv || document.getElementById('typing-indicator');
+    }
+
+    function syncLiveResearchTrail() {
+        if (!pendingResearchSteps.length) return;
+        const host = getLiveTrailHost();
+        if (!host) return;
+        renderResearchTrail(host, pendingResearchSteps.slice(), { live: true });
+    }
+
+    // Short worker packet from a tool result: { query_used, findings, confidence, corpus }.
+    // Returns a trimmed copy (no raw MCP payload) or null when the result isn't packet-shaped.
+    function floExtractWorkerPacket(data, depth) {
+        depth = depth || 0;
+        if (data == null || depth > 5) return null;
+        if (typeof data === 'string') {
+            const t = data.trim();
+            if (t[0] !== '{' && t[0] !== '[') return null;
+            try { return floExtractWorkerPacket(JSON.parse(t), depth + 1); } catch (e) { return null; }
+        }
+        if (Array.isArray(data)) {
+            for (const item of data) {
+                const nested = floExtractWorkerPacket(item && item.text !== undefined ? item.text : item, depth + 1);
+                if (nested) return nested;
+            }
+            return null;
+        }
+        if (typeof data !== 'object') return null;
+        const hasPacketBody = data.findings !== undefined || data.confidence !== undefined || data.corpus !== undefined;
+        const looksLikePacket = hasPacketBody && (
+            data.query_used !== undefined ||
+            Array.isArray(data.citations) || Array.isArray(data.searched) || Array.isArray(data.trace)
+        );
+        if (looksLikePacket) {
+            const clip = floClip;
+            const rawFindings = Array.isArray(data.findings) ? data.findings : (data.findings ? [data.findings] : []);
+            const findings = rawFindings.slice(0, 3).map((f) => {
+                if (f && typeof f === 'object') return clip(f.text || f.summary || f.claim || f.title || '', 200);
+                return clip(f, 200);
+            }).filter(Boolean);
+            const rawCites = Array.isArray(data.citations) ? data.citations : [];
+            const citations = rawCites.slice(0, 6).map((c) => {
+                if (!c) return null;
+                if (typeof c === 'string') return { url: c, corpus: data.corpus || '' };
+                const url = c.url || c.link || c.href || '';
+                if (!url && !(c.file_path || c.file)) return null;
+                return {
+                    url: url,
+                    title: c.title || c.name || '',
+                    span: c.span || c.snippet || '',
+                    file_path: c.file_path || c.file || '',
+                    corpus: c.corpus || data.corpus || '',
+                    source: clip(c.source, 40),
+                    publisher: clip(c.publisher, 80)
+                };
+            }).filter(Boolean);
+            const searched = (Array.isArray(data.searched) ? data.searched : [])
+                .map((u) => (typeof u === 'string' ? u.trim() : ''))
+                .filter(floIsSourceUrl)
+                .filter((u, i, arr) => arr.indexOf(u) === i)
+                .slice(0, 40);
+            const trace = floNormalizeTrace(data.trace);
+            return {
+                query_used: clip(data.query_used, 200),
+                findings: findings,
+                confidence: data.confidence != null ? clip(data.confidence, 20) : '',
+                corpus: data.corpus != null ? clip(data.corpus, 40) : '',
+                citations: citations,
+                searched: searched,
+                trace: trace
+            };
+        }
+        for (const key of ['packet', 'response', 'structuredContent', 'result', 'content']) {
+            if (data[key] !== undefined) {
+                const nested = floExtractWorkerPacket(data[key], depth + 1);
+                if (nested) return nested;
+            }
+        }
+        return null;
+    }
+
+    function upsertResearchStep(toolName, status, callId, packet, usage) {
+        if (!window.FLO_UI || !window.FLO_UI.researchTrail) return;
+        // Live scout trail is Research persona only (Docs keeps citations).
+        if (typeof currentPersona !== 'undefined' && !usesResearchLane()) return;
+        const scout = floScoutForTool(toolName);
+        if (!scout) return;
+        const isRunning = status === 'running';
+        const summary = isRunning ? floRunningStatusForTool(toolName) : floStatusForTool(toolName);
+
+        // Match by call id when the stream provides one, else by the latest open step for this tool.
+        let existing = null;
+        for (let i = pendingResearchSteps.length - 1; i >= 0; i--) {
+            const s = pendingResearchSteps[i];
+            if (s.tool !== toolName || s.scout !== scout) continue;
+            if (callId && s.id) {
+                if (s.id === callId) { existing = s; break; }
+                continue;
+            }
+            if (s.status === 'running') { existing = s; break; }
+        }
+
+        let touched = existing;
+        if (existing) {
+            // Never regress a finished step back to running (repeated partial events).
+            if (existing.status === 'done' && isRunning) return existing;
+            existing.status = status;
+            existing.summary = summary;
+            if (packet && !isRunning) existing.packet = packet;
+            if (usage && !isRunning) existing.usage = usage;
+        } else {
+            const last = pendingResearchSteps[pendingResearchSteps.length - 1];
+            // Legacy dedupe: bare "done" for the same tool as the last step just confirms it.
+            if (!isRunning && last && last.tool === toolName && last.scout === scout && !callId) {
+                last.status = 'done';
+                last.summary = summary;
+                if (packet) last.packet = packet;
+                if (usage) last.usage = usage;
+                touched = last;
+            } else {
+                const step = {
+                    scout: scout,
+                    tool: toolName,
+                    id: callId || undefined,
+                    status: status,
+                    corpus: floCorpusForTool(toolName),
+                    summary: summary
+                };
+                if (packet && !isRunning) step.packet = packet;
+                if (usage && !isRunning) step.usage = usage;
+                pendingResearchSteps.push(step);
+                touched = step;
+            }
+        }
+        // Promote scout packet citations into Sources (trail chips ≠ citations).
+        if (!isRunning && packet && packet.citations && packet.citations.length) {
+            addCitations(packet.citations);
+            if (currentMessageDiv && pendingCitations.length > 0) {
+                renderCitationsOnDiv(currentMessageDiv, pendingCitations);
+            }
+        }
+        syncLiveResearchTrail();
+        return touched;
+    }
+
+    function subSessionUrl(sid) {
+        const ui = window.FLO_UI || {};
+        if (!ui.subSessions || !subSessionRouteOk) return '';
+        if (!/^[A-Za-z0-9-]{8,80}$/.test(String(sid || ''))) return '';
+        try {
+            const api = new URL(resolveAgentApiUrl(), window.location.href);
+            const base = new URL(ui.subSessionBase || '/kagent/sessions/', api.origin);
+            if (base.origin !== api.origin || base.username || base.password || base.search || base.hash) return '';
+            return base.href.replace(/\/?$/, '/') + encodeURIComponent(sid);
+        } catch (e) {
+            return '';
+        }
+    }
+
+    // Best effort: a missing route / CORS failure disables further fetches; the trail keeps packet data.
+    async function loadSubSession(step, sid) {
+        const url = subSessionUrl(sid);
+        if (!url) return;
+        const turn = currentTurn;
+        step.subSessionId = String(sid);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            let sub = null;
+            try {
+                const res = await fetch(url, { redirect: 'error', headers: { Accept: 'application/json' } });
+                const isJson = /json/i.test(res.headers.get('content-type') || '');
+                if (!isJson) {
+                    if (res.status === 404 || res.status === 405 || res.ok) subSessionRouteOk = false;
+                    return;
+                }
+                if (!res.ok) return;
+                sub = floParseSubSession(await res.json());
+            } catch (e) {
+                subSessionRouteOk = false;
+                return;
+            }
+            if (sub) {
+                applySubSession(turn, step, sub);
+                return;
+            }
+            // The scout's events can land a moment after its result; retry once.
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+    }
+
+    function applySubSession(turn, step, sub) {
+        step.sub = sub;
+        const citations = turn ? turn.citations : pendingCitations;
+        const byUrl = new Map(sub.rows.map((r) => [r.url, r]));
+        citations.forEach((c) => {
+            if (!c || typeof c !== 'object') return;
+            const r = byUrl.get(citationUrl(c));
+            if (r && !c.source && r.source) {
+                c.source = r.source;
+                if (!c.publisher) c.publisher = r.publisher;
+            }
+        });
+        // Scouts often drop URLs from their packets; then the tool's own results are the sources.
+        const packetHasUrls = ((step.packet && step.packet.citations) || []).some((c) => c && floIsHttpUrl(c.url));
+        if (!packetHasUrls && sub.rows.length) {
+            const corpus = step.corpus && step.corpus !== 'other' ? step.corpus : '';
+            addCitations(sub.rows.slice(0, 6).map((r) => ({
+                url: r.url, title: r.title, source: r.source, publisher: r.publisher, corpus: corpus
+            })), citations);
+        }
+
+        if (turn && turn.host) {
+            renderResearchTrail(turn.host, turn.steps.slice(), { live: false });
+            if (turn.citations.length) renderCitationsOnDiv(turn.host, turn.citations);
+            if (turn.entry) {
+                turn.entry.citations = cloneCitationsForHistory(turn.citations);
+                saveChatsToStorage();
+            }
+        } else if (turn === currentTurn) {
+            syncLiveResearchTrail();
+            if (currentMessageDiv && pendingCitations.length > 0) {
+                renderCitationsOnDiv(currentMessageDiv, pendingCitations);
+            }
+        }
+    }
+
+    function renderResearchTrail(messageDiv, steps, opts) {
+        if (!window.FLO_UI || !window.FLO_UI.researchTrail || !messageDiv || !steps || !steps.length) return;
+        const live = !!(opts && opts.live);
+        const contentDiv = messageDiv.querySelector('.message-content') || messageDiv;
+        let details = contentDiv.querySelector('.flo-research');
+        const created = !details;
+        if (!details) {
+            details = document.createElement('details');
+            details.className = 'flo-research';
+            // Live trails start open so progress is visible; later user toggles are respected.
+            details.open = live || !!window.FLO_UI.researchTrailDefaultOpen;
+            const citations = contentDiv.querySelector('.citations-container');
+            const toolPill = contentDiv.querySelector('#active-tool-status');
+            if (citations) contentDiv.insertBefore(details, citations);
+            else if (toolPill) contentDiv.insertBefore(details, toolPill);
+            else contentDiv.appendChild(details);
+        }
+        const wasLive = details.classList.contains('flo-research-live');
+        details.classList.toggle('flo-research-live', live);
+        if (!created && wasLive && !live) {
+            // Finalize: collapse to the configured default.
+            details.open = !!window.FLO_UI.researchTrailDefaultOpen;
+        }
+
+        let summary = details.querySelector('.flo-research-summary');
+        if (!summary) {
+            summary = document.createElement('summary');
+            summary.className = 'flo-research-summary';
+            details.insertBefore(summary, details.firstChild);
+        }
+        summary.textContent = '';
+        const label = document.createElement('span');
+        label.className = 'flo-research-summary-label';
+        const kinds = [];
+        steps.forEach((s) => {
+            const k = s.scout || '';
+            if (k && !kinds.includes(k)) kinds.push(k);
+        });
+        if (live) {
+            const active = steps.filter((s) => s.status === 'running').length;
+            label.textContent = "Flo's agents";
+            summary.appendChild(label);
+            kinds.forEach((k) => {
+                const chip = document.createElement('span');
+                const key = String(k).toLowerCase().replace(/[^a-z]/g, '') || 'other';
+                chip.className = `flo-research-scout flo-research-scout--${key}`;
+                chip.textContent = k;
+                summary.appendChild(chip);
+            });
+            const badge = document.createElement('span');
+            badge.className = 'flo-research-live-badge';
+            badge.textContent = active > 0 ? `● LIVE · ${active} active` : '● LIVE';
+            summary.appendChild(badge);
+        } else {
+            const siteHosts = [];
+            steps.forEach((s) => floSearchedHosts(s).forEach((h) => {
+                if (!siteHosts.includes(h.host)) siteHosts.push(h.host);
+            }));
+            label.textContent = `Flo's agents · ${steps.length} step${steps.length === 1 ? '' : 's'}` +
+                (siteHosts.length ? ` · ${siteHosts.length} site${siteHosts.length === 1 ? '' : 's'}` : '');
+            summary.appendChild(label);
+            kinds.forEach((k) => {
+                const chip = document.createElement('span');
+                const key = String(k).toLowerCase().replace(/[^a-z]/g, '') || 'other';
+                chip.className = `flo-research-scout flo-research-scout--${key}`;
+                chip.textContent = k;
+                summary.appendChild(chip);
+            });
+        }
+
+        let list = details.querySelector('.flo-research-list');
+        if (!list) {
+            list = document.createElement('ul');
+            list.className = 'flo-research-list';
+            details.appendChild(list);
+        }
+        list.textContent = '';
+        steps.forEach((step) => {
+            const li = document.createElement('li');
+            li.className = `flo-research-step flo-research-step--${step.status || 'done'}`;
+            // Cursor-like: spinner while running; action title; scout chip.
+            const row = document.createElement('div');
+            row.className = 'flo-research-step-main';
+            if (step.status === 'running') {
+                const spin = document.createElement('span');
+                spin.className = 'flo-research-spinner';
+                spin.setAttribute('aria-hidden', 'true');
+                row.appendChild(spin);
+            } else if (step.status === 'done') {
+                const check = document.createElement('span');
+                check.className = 'flo-research-check';
+                check.setAttribute('aria-hidden', 'true');
+                row.appendChild(check);
+            }
+            const title = document.createElement('span');
+            title.className = 'flo-research-title';
+            title.textContent = step.summary || step.tool || 'Working…';
+            const chip = document.createElement('span');
+            const scoutName = step.scout || 'Flo';
+            const scoutKey = String(scoutName).toLowerCase().replace(/[^a-z]/g, '');
+            chip.className = `flo-research-scout flo-research-scout--${scoutKey || 'other'}`;
+            chip.textContent = scoutName;
+            row.appendChild(title);
+            row.appendChild(chip);
+            li.appendChild(row);
+            if (step.usage) li.appendChild(renderStageTokens(step.usage));
+            const p = step.packet;
+            const sub = step.sub;
+            if (step.status === 'done' && sub && sub.tools && sub.tools.length) {
+                li.appendChild(renderToolQueries(sub.tools));
+            }
+            const hosts = step.status === 'done' ? floSearchedHosts(step) : [];
+            if (hosts.length) li.appendChild(renderSearchedSites(hosts, step));
+            const trace = (sub && sub.trace && sub.trace.length) ? sub.trace : ((p && p.trace) || []);
+            if (step.status === 'done' && trace.length) {
+                li.appendChild(renderEngineTrace(trace, step));
+            }
+            if (step.status === 'done' && p && (p.query_used || (p.findings && p.findings.length))) {
+                const pk = document.createElement('details');
+                pk.className = 'flo-research-packet';
+                // Live re-renders rebuild the list; remember the user's expand state.
+                pk.open = !!step.packetOpen;
+                pk.addEventListener('toggle', () => { step.packetOpen = pk.open; });
+                const pkSum = document.createElement('summary');
+                pkSum.textContent = 'Scout notes';
+                pk.appendChild(pkSum);
+                const addRow = (label, value) => {
+                    if (!value) return;
+                    const row = document.createElement('div');
+                    row.className = 'flo-research-packet-row';
+                    const k = document.createElement('strong');
+                    k.textContent = label + ': ';
+                    row.appendChild(k);
+                    row.appendChild(document.createTextNode(value));
+                    pk.appendChild(row);
+                };
+                addRow('Query', p.query_used);
+                addRow('Corpus', p.corpus);
+                addRow('Confidence', p.confidence);
+                if (p.findings && p.findings.length) {
+                    const ul = document.createElement('ul');
+                    ul.className = 'flo-research-packet-findings';
+                    p.findings.forEach((f) => {
+                        const fi = document.createElement('li');
+                        fi.textContent = f;
+                        ul.appendChild(fi);
+                    });
+                    pk.appendChild(ul);
+                }
+                li.appendChild(pk);
+            }
+            list.appendChild(li);
+        });
+    }
+
+    function renderStageTokens(usage) {
+        const div = document.createElement('div');
+        div.className = 'flo-research-tokens';
+        div.textContent = `Tokens: ${floFormatCount(usage.prompt)} prompt · ` +
+            `${floFormatCount(usage.completion)} completion · ${floFormatCount(usage.total)} total`;
+        return div;
+    }
+
+    function renderToolQueries(tools) {
+        const div = document.createElement('div');
+        div.className = 'flo-research-queries';
+        const k = document.createElement('span');
+        k.className = 'flo-research-queries-label';
+        k.textContent = 'Tool queries: ';
+        div.appendChild(k);
+        tools.forEach((t, i) => {
+            if (i) div.appendChild(document.createTextNode(' · '));
+            const name = document.createElement('code');
+            name.textContent = t.name;
+            div.appendChild(name);
+            if (t.query) div.appendChild(document.createTextNode(` “${t.query}”`));
+        });
+        return div;
+    }
+
+    function renderSearchedSites(hosts, step) {
+        const srow = document.createElement('div');
+        srow.className = 'flo-research-sites';
+        const lbl = document.createElement('span');
+        lbl.className = 'flo-research-sites-label';
+        lbl.textContent = `Sites searched (${hosts.length})`;
+        srow.appendChild(lbl);
+        const badge = (source, publisher) => {
+            const label = floProvenanceLabel(source, publisher);
+            if (!label) return null;
+            const b = document.createElement('span');
+            b.className = `citation-prov citation-prov--${floProvenanceKey(source)}`;
+            b.textContent = label;
+            return b;
+        };
+        const makeLink = (url, text, cls, prov) => {
+            const a = document.createElement('a');
+            a.href = url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            if (cls) a.className = cls;
+            a.appendChild(document.createTextNode(text));
+            const b = prov && badge(prov.source, prov.publisher);
+            if (b) a.appendChild(b);
+            a.title = prov && prov.source ? `${floProvenanceLabel(prov.source, prov.publisher)} · ${url}` : url;
+            return a;
+        };
+        hosts.forEach((h) => {
+            // One badge on the chip when every URL of the host carries the same provenance.
+            const first = h.urls[0];
+            const uniform = first.source && h.urls.every((u) => u.source === first.source && u.publisher === first.publisher);
+            const hostProv = uniform ? first : null;
+            const provClass = hostProv ? ` flo-site--${floProvenanceKey(hostProv.source)}` : '';
+            if (h.urls.length === 1) {
+                srow.appendChild(makeLink(first.url, h.host, 'flo-site' + provClass, hostProv));
+                return;
+            }
+            const d = document.createElement('details');
+            d.className = 'flo-site flo-site--multi' + provClass;
+            if (!step.openHosts) step.openHosts = [];
+            d.open = step.openHosts.includes(h.host);
+            d.addEventListener('toggle', () => {
+                step.openHosts = step.openHosts.filter((x) => x !== h.host);
+                if (d.open) step.openHosts.push(h.host);
+            });
+            const s = document.createElement('summary');
+            s.appendChild(document.createTextNode(`${h.host} · ${h.urls.length}`));
+            const hb = hostProv && badge(hostProv.source, hostProv.publisher);
+            if (hb) s.appendChild(hb);
+            d.appendChild(s);
+            const ul = document.createElement('ul');
+            ul.className = 'flo-site-urls';
+            h.urls.forEach((u) => {
+                const li = document.createElement('li');
+                li.appendChild(makeLink(u.url, u.url.replace(/^https?:\/\/[^/]+/i, '') || '/', '', hostProv ? null : u));
+                ul.appendChild(li);
+            });
+            d.appendChild(ul);
+            srow.appendChild(d);
+        });
+        return srow;
+    }
+
+    function renderEngineTrace(trace, step) {
+        const union = (key) => {
+            const out = [];
+            trace.forEach((t) => (t[key] || []).forEach((n) => { if (!out.includes(n)) out.push(n); }));
+            return out;
+        };
+        const hit = union('engines_hit');
+        const unresponsive = union('unresponsive');
+        const withCounts = trace.filter((t) => t.raw != null || t.kept != null);
+        const parts = [];
+        if (hit.length || unresponsive.length) parts.push(`${hit.length} answered`);
+        if (unresponsive.length) parts.push(`${unresponsive.length} unresponsive`);
+        if (withCounts.length) {
+            const raw = withCounts.reduce((n, t) => n + (t.raw || 0), 0);
+            const kept = withCounts.reduce((n, t) => n + (t.kept || 0), 0);
+            parts.push(`${floFormatCount(raw)} → ${floFormatCount(kept)} kept`);
+        }
+
+        const d = document.createElement('details');
+        d.className = 'flo-research-packet flo-research-engines';
+        d.open = !!step.enginesOpen;
+        d.addEventListener('toggle', () => { step.enginesOpen = d.open; });
+        const sum = document.createElement('summary');
+        sum.textContent = ['Engines'].concat(parts).join(' · ');
+        d.appendChild(sum);
+        const addRow = (parent, label, value) => {
+            if (!value) return;
+            const row = document.createElement('div');
+            row.className = 'flo-research-packet-row';
+            const k = document.createElement('strong');
+            k.textContent = label + ': ';
+            row.appendChild(k);
+            row.appendChild(document.createTextNode(value));
+            parent.appendChild(row);
+        };
+        trace.forEach((t, i) => {
+            let parent = d;
+            if (trace.length > 1) {
+                parent = document.createElement('div');
+                parent.className = 'flo-research-engines-round';
+                const h = document.createElement('div');
+                h.className = 'flo-research-engines-round-title';
+                h.textContent = `Round ${i + 1}`;
+                parent.appendChild(h);
+                d.appendChild(parent);
+            }
+            addRow(parent, 'Query', t.query);
+            addRow(parent, 'Engines', t.engines.join(', '));
+            addRow(parent, 'Answered', t.engines_hit.join(', '));
+            addRow(parent, 'Unresponsive', t.unresponsive.join(', '));
+            if (t.raw != null || t.kept != null) {
+                addRow(parent, 'Results', `${t.raw != null ? floFormatCount(t.raw) : '?'} raw → ` +
+                    `${t.kept != null ? floFormatCount(t.kept) : '?'} kept`);
+            }
+            addRow(parent, 'Dropped', t.dropped.map(([rule, n]) => `${rule}: ${n}`).join(', '));
+        });
+        return d;
+    }
+
+    function resetTurnExtras() {
+        pendingThinking = [];
+        thinkingSegmentOpen = false;
+        pendingArtifactThoughts = [];
+        pendingOrchUsage = null;
+        lastOrchUsageKey = '';
+        pendingStageUsageKeys = [];
+    }
+
+    function recordOrchUsage(raw) {
+        const u = floUsageFrom(raw);
+        if (!u) return;
+        const key = `${u.prompt}|${u.completion}|${u.total}`;
+        if (key === lastOrchUsageKey || pendingStageUsageKeys.includes(key)) return;
+        lastOrchUsageKey = key;
+        if (!pendingOrchUsage) pendingOrchUsage = { prompt: 0, completion: 0, total: 0, calls: 0 };
+        pendingOrchUsage.prompt += u.prompt;
+        pendingOrchUsage.completion += u.completion;
+        pendingOrchUsage.total += u.total;
+        pendingOrchUsage.calls += 1;
+    }
+
+    const FLO_THINKING_MAX_CHARS = 20000;
+
+    function currentThinkingText() {
+        let text = pendingThinking.filter(Boolean).join('\n\n');
+        if (!text && pendingArtifactThoughts.length) text = pendingArtifactThoughts.join('\n\n');
+        return text.slice(0, FLO_THINKING_MAX_CHARS);
+    }
+
+    // Partial chunks extend the open segment; the non-partial event that follows repeats the
+    // whole thought, so it replaces that segment instead of duplicating it.
+    function appendThought(text, isPartial) {
+        if (isPartial) {
+            if (!thinkingSegmentOpen) {
+                pendingThinking.push('');
+                thinkingSegmentOpen = true;
+            }
+            pendingThinking[pendingThinking.length - 1] += text;
+        } else if (thinkingSegmentOpen) {
+            pendingThinking[pendingThinking.length - 1] = text;
+            thinkingSegmentOpen = false;
+        } else {
+            pendingThinking.push(text);
+        }
+        renderThinkingPanel(getLiveTrailHost(), currentThinkingText(), true);
+        scrollToBottom();
+    }
+
+    function renderThinkingPanel(messageDiv, text, live) {
+        if (!messageDiv || !text) return;
+        const contentDiv = messageDiv.querySelector('.message-content') || messageDiv;
+        let d = contentDiv.querySelector('.flo-thinking');
+        if (!d) {
+            d = document.createElement('details');
+            d.className = 'flo-thinking';
+            const s = document.createElement('summary');
+            s.className = 'flo-thinking-summary';
+            d.appendChild(s);
+            const body = document.createElement('div');
+            body.className = 'flo-thinking-body';
+            d.appendChild(body);
+            contentDiv.insertBefore(d, contentDiv.firstChild);
+            if (live) d.open = true;
+        }
+        d.classList.toggle('flo-thinking-live', !!live);
+        d.querySelector('.flo-thinking-summary').textContent = live ? 'Thinking…' : 'Thinking';
+        d.querySelector('.flo-thinking-body').textContent = text;
+    }
+
+    function renderTokenPanel(messageDiv, steps, orch) {
+        if (!floDebugEnabled() || !messageDiv) return;
+        const zero = { prompt: 0, completion: 0, total: 0 };
+        const add = (a, r) => ({
+            prompt: a.prompt + (r.prompt || 0),
+            completion: a.completion + (r.completion || 0),
+            total: a.total + (r.total || 0)
+        });
+        const stages = [];
+        (steps || []).forEach((s) => {
+            if (!s || !s.usage) return;
+            const base = s.scout || s.tool || 'Stage';
+            const n = stages.filter((x) => x.base === base).length;
+            stages.push(Object.assign({ base: base, label: n ? `${base} #${n + 1}` : base }, s.usage));
+        });
+        if (!stages.length && !orch) return;
+        const rows = stages.map((s) => ({ label: s.label, u: s }));
+        if (orch) {
+            rows.push({ label: `Orchestrator (${orch.calls || 0} call${orch.calls === 1 ? '' : 's'})`, u: orch });
+        }
+        const grand = rows.reduce((a, r) => add(a, r.u), zero);
+
+        const contentDiv = messageDiv.querySelector('.message-content') || messageDiv;
+        const old = contentDiv.querySelector('.flo-debug');
+        if (old) old.remove();
+        const d = document.createElement('details');
+        d.className = 'flo-debug';
+        const s = document.createElement('summary');
+        s.textContent = `Debug / tokens · ${floFormatCount(grand.total)} total`;
+        d.appendChild(s);
+        const table = document.createElement('table');
+        const head = table.insertRow();
+        ['Stage', 'Prompt', 'Completion', 'Total'].forEach((h) => {
+            const th = document.createElement('th');
+            th.textContent = h;
+            head.appendChild(th);
+        });
+        rows.concat([{ label: 'Grand total', u: grand, total: true }]).forEach((r) => {
+            const tr = table.insertRow();
+            if (r.total) tr.className = 'flo-debug-total';
+            [r.label, floFormatCount(r.u.prompt), floFormatCount(r.u.completion), floFormatCount(r.u.total)]
+                .forEach((v) => { tr.insertCell().textContent = v; });
+        });
+        d.appendChild(table);
+        contentDiv.appendChild(d);
+    }
+
+    // End the live research trail (stop, error, or normal completion): running steps become done,
+    // the trail re-renders non-live (no "● LIVE" badge) and the live class is removed.
+    function finalizeLiveResearchTrail() {
+        pendingResearchSteps.forEach((s) => {
+            if (s.status === 'running') {
+                s.status = 'done';
+                s.summary = floStatusForTool(s.tool);
+            }
+        });
+        const host = getLiveTrailHost();
+        if (host && pendingResearchSteps.length > 0) {
+            renderResearchTrail(host, pendingResearchSteps.slice(), { live: false });
+            const trail = host.querySelector('.flo-research');
+            if (trail) trail.classList.remove('flo-research-live');
+        }
+    }
+
     function finalizeAssistantTurn(messagesHistory) {
         removeToolStatus();
+        // Anything still "running" at end of turn is finished from the user's point of view.
+        finalizeLiveResearchTrail();
         if (currentMessageDiv && pendingCitations.length > 0) {
             renderCitationsOnDiv(currentMessageDiv, pendingCitations);
+        }
+        const thinkingText = currentThinkingText();
+        if (currentMessageDiv) {
+            renderThinkingPanel(currentMessageDiv, thinkingText, false);
+            renderTokenPanel(currentMessageDiv, pendingResearchSteps, pendingOrchUsage);
         }
 
         const rawContent = currentMessageContent.trim();
@@ -1569,13 +2775,23 @@ document.addEventListener('DOMContentLoaded', async function () {
             if (pendingCitations.length > 0) {
                 historyEntry.citations = cloneCitationsForHistory(pendingCitations);
             }
+            if (pendingResearchSteps.length > 0) {
+                historyEntry.researchSteps = pendingResearchSteps.slice();
+            }
+            if (thinkingText) historyEntry.thinking = thinkingText;
+            if (pendingOrchUsage) historyEntry.usage = { orchestrator: Object.assign({}, pendingOrchUsage) };
             messagesHistory.push(historyEntry);
             attachFeedback(currentMessageDiv, historyEntry.turn, historyEntry);
+            if (currentTurn) currentTurn.entry = historyEntry;
         }
+        if (currentTurn) currentTurn.host = currentMessageDiv || null;
+        currentTurn = null;
 
         currentMessageDiv = null;
         currentMessageContent = '';
         pendingCitations = [];
+        pendingResearchSteps = [];
+        resetTurnExtras();
         autoSaveCurrentChat();
         removeTypingIndicator();
         setStopButtonState(false);
@@ -1611,7 +2827,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
                 const avatarContainer = document.createElement('div');
                 avatarContainer.className = 'flo-avatar-container';
-                avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
+                avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
 
                 const contentDiv = document.createElement('div');
                 contentDiv.className = 'message-content';
@@ -1623,6 +2839,11 @@ document.addEventListener('DOMContentLoaded', async function () {
 
                 chatMessages.appendChild(currentMessageDiv);
                 removeTypingIndicator();
+                // Carry the live research trail from the typing indicator into the bubble.
+                if (pendingResearchSteps.length > 0) {
+                    renderResearchTrail(currentMessageDiv, pendingResearchSteps.slice(), { live: true });
+                }
+                renderThinkingPanel(currentMessageDiv, currentThinkingText(), true);
             }
 
             // Append new content
@@ -1848,14 +3069,14 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Persona Switch Logic
     function selectPersona(persona) {
-        if (persona !== 'docs' && persona !== 'debug') return;
+        if (persona !== 'docs' && persona !== 'debug' && persona !== 'research') return;
         if (currentPersona === persona) return;
 
         currentPersona = persona;
         localStorage.setItem('chatbot_current_persona', persona);
 
         // Update pill-based selector active state
-        [personaOptionDocs, personaOptionDebug].forEach(el => {
+        [personaOptionDocs, personaOptionDebug, personaOptionResearch].forEach(el => {
             if (!el) return;
             const isActive = el.id === `persona-${persona}`;
             el.classList.toggle('active', isActive);
@@ -1866,7 +3087,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         // Swap mascot video source
         const mascotVid = document.getElementById('mascot-persona-video');
         if (mascotVid) {
-            mascotVid.src = persona === 'debug' ? 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo.webm';
+            mascotVid.src = persona === 'debug' ? 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo.webm';
             mascotVid.dataset.persona = persona;
             mascotVid.load();
             mascotVid.play().catch(() => { });
@@ -1875,7 +3096,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         // Swap launcher video source too
         const toggleVid = chatbotToggle ? chatbotToggle.querySelector('video') : null;
         if (toggleVid) {
-            toggleVid.src = persona === 'debug' ? 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo.webm';
+            toggleVid.src = persona === 'debug' ? 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo.webm';
             toggleVid.load();
             toggleVid.play().catch(() => { });
         }
@@ -1885,10 +3106,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (mascotLbl) {
             mascotLbl.innerHTML = persona === 'debug'
                 ? `<span class="mascot-badge debug-badge"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Flo Debugger</span>`
+                : persona === 'research'
+                ? `<span class="mascot-badge research-badge"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> Flo Research</span>`
                 : `<span class="mascot-badge docs-badge"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg> Flo AI Companion</span>`;
         }
-
-
 
         updateThinkToggle();
 
@@ -1898,35 +3119,54 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     function updateThinkToggle() {
-        if (!thinkToggle) return;
-        const available = currentPersona === 'docs';
-        const on = available && thinkingEnabled;
-        thinkToggle.classList.toggle('active', on);
-        thinkToggle.classList.toggle('disabled', !available);
-        thinkToggle.setAttribute('aria-checked', String(on));
-        thinkToggle.setAttribute('aria-disabled', String(!available));
-        const check = thinkToggle.querySelector('.persona-pill-check');
-        if (check) check.classList.toggle('visible', on);
+        const on = !!thinkingEnabled;
+        if (thinkToggle) {
+            thinkToggle.classList.toggle('active', on);
+            thinkToggle.setAttribute('aria-checked', String(on));
+            thinkToggle.title = on
+                ? 'Think deeper (on) · more careful, slower'
+                : 'Think deeper (off) · more careful, slower';
+        }
+    }
+
+    function updateWebToggle() {
+        const on = !!webPreferred;
+        if (webToggle) {
+            webToggle.classList.toggle('active', on);
+            webToggle.setAttribute('aria-checked', String(on));
+            webToggle.title = on
+                ? 'Web mandated · live web search for this chat'
+                : 'Mandate live web search (off) · only when you need fresh pages from the web';
+        }
+        if (userInput) {
+            userInput.placeholder = on ? 'Ask with live web…' : 'Message Flo...';
+        }
     }
 
     // Kagent sessions are per agent, so switching modes starts a new chat.
     function toggleThinking() {
-        if (currentPersona !== 'docs') return;
         thinkingEnabled = !thinkingEnabled;
         updateThinkToggle();
         startNewChat();
         console.log(`Thinking ${thinkingEnabled ? 'on' : 'off'}`);
     }
 
+    function toggleWebPreferred() {
+        webPreferred = !webPreferred;
+        updateWebToggle();
+        // Web chip uses the Research orch (flo-research) — new session when leaving docs/debug.
+        currentContextId = generateUUID();
+        console.log(`Web preferred ${webPreferred ? 'on' : 'off'}`);
+    }
+
     if (thinkToggle) {
         thinkToggle.addEventListener('click', toggleThinking);
-        thinkToggle.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                toggleThinking();
-            }
-        });
     }
+    if (webToggle) {
+        webToggle.addEventListener('click', toggleWebPreferred);
+    }
+    updateThinkToggle();
+    updateWebToggle();
 
     if (personaOptionDocs) {
         personaOptionDocs.addEventListener('click', function () {
@@ -1937,6 +3177,12 @@ document.addEventListener('DOMContentLoaded', async function () {
     if (personaOptionDebug) {
         personaOptionDebug.addEventListener('click', function () {
             selectPersona('debug');
+        });
+    }
+
+    if (personaOptionResearch) {
+        personaOptionResearch.addEventListener('click', function () {
+            selectPersona('research');
         });
     }
 
@@ -1983,34 +3229,34 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (!message || isTyping) return;
         removeSuggestions();
 
-        // Add user message to history
+        // Add user message to history / UI as typed (no hidden prompt pollution).
         messagesHistory.push({
             role: 'user',
             content: message
         });
-
-        // Add user message to UI
         addMessage(message, 'user');
         userInput.value = '';
         userInput.style.height = 'auto';
 
-        // Show typing indicator
+        // Web chip = hard mandate. Research alone stays docs-first for "what is…".
+        const apiMessage = webPreferred
+            ? `${message}\n\n[WEB_MANDATE] Use flo-web-worker first on allowlisted live web, then answer.`
+            : message;
+
         showTypingIndicator();
 
-        // Send message to API
         if (isConnected) {
-            sendMessageToAPI(message, messagesHistory);
+            sendMessageToAPI(apiMessage, messagesHistory);
         } else {
             console.error('API not connected');
             removeTypingIndicator();
             addMessage('Unable to connect to the server. Please try again later.', 'bot');
         }
 
-        // Auto-save after user message
         autoSaveCurrentChat();
     }
 
-    function addMessage(text, sender, citations = []) {
+    function addMessage(text, sender, citations = [], researchSteps = [], extras = {}) {
         if (!chatMessages) {
             console.error('Cannot add message: chat messages container not found');
             return;
@@ -2022,7 +3268,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (sender === 'bot') {
             const avatarContainer = document.createElement('div');
             avatarContainer.className = 'flo-avatar-container';
-            avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
+            avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
             messageDiv.appendChild(avatarContainer);
         }
 
@@ -2056,8 +3302,15 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         chatMessages.appendChild(messageDiv);
 
+        if (sender === 'bot' && researchSteps && researchSteps.length > 0) {
+            renderResearchTrail(messageDiv, researchSteps);
+        }
         if (sender === 'bot' && citations && citations.length > 0) {
             renderCitationsOnDiv(messageDiv, citations);
+        }
+        if (sender === 'bot' && extras) {
+            if (extras.thinking) renderThinkingPanel(messageDiv, String(extras.thinking), false);
+            renderTokenPanel(messageDiv, researchSteps, extras.usage && extras.usage.orchestrator);
         }
 
         scrollToBottom();
@@ -2068,6 +3321,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         let url = '';
         let rawFile = '';
         let title = '';
+        let span = '';
 
         if (typeof citation === 'string') {
             url = citation;
@@ -2075,6 +3329,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             url = citation.url || citation.link || citation.href || '';
             rawFile = citation.file_path || citation.file || citation.filepath || '';
             title = citation.title || citation.section || '';
+            span = citation.span || citation.snippet || '';
         }
 
         if (!url && !rawFile) return null;
@@ -2110,29 +3365,49 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
         } catch (e) {}
 
+        // Prefer scout-declared corpus (web/issues/code) over URL heuristics —
+        // kubeflow.org hits from the web scout should stay WEB, not flip to DOCS.
+        const declared = String(
+            (typeof citation === 'object' && (citation.corpus || citation.source || citation.source_type)) || ''
+        ).toLowerCase();
+        const declaredOk = ['docs', 'issues', 'code', 'web'].includes(declared);
+        const corpus = declaredOk ? declared : floCorpusForUrl(url);
+        const subtitle = domain;
+
         return {
             url: url || '#',
             title: title || 'Kubeflow Documentation',
-            domain: domain
+            domain: domain,
+            subtitle: subtitle,
+            corpus: corpus,
+            span: span,
+            provenance: (typeof citation === 'object' && citation && citation.source) || '',
+            publisher: (typeof citation === 'object' && citation && citation.publisher) || ''
         };
     }
 
-    function addCitations(citations) {
+    function addCitations(citations, target) {
         if (!citations || citations.length === 0) return;
+        const list = target || pendingCitations;
 
         // Add unique citations to pendingCitations buffer (mounted upon turn completion)
         citations.forEach(c => {
             if (!c) return;
             const url = typeof c === 'string' ? c : (c.url || c.link || c.href || '');
-            if (!url) return;
+            // Scout packets may cite file_path without url — still keep if path exists
+            const filePath = typeof c === 'object' ? (c.file_path || c.file || c.filepath || '') : '';
+            if (!url && !filePath) return;
 
-            const alreadyExists = pendingCitations.some(existing => {
+            const alreadyExists = list.some(existing => {
                 const existingUrl = typeof existing === 'string' ? existing : (existing.url || existing.link || existing.href || '');
-                return existingUrl === url;
+                const existingPath = typeof existing === 'object' ? (existing.file_path || existing.file || existing.filepath || '') : '';
+                if (url && existingUrl) return existingUrl === url;
+                if (filePath && existingPath) return existingPath === filePath;
+                return false;
             });
 
             if (!alreadyExists) {
-                pendingCitations.push(c);
+                list.push(c);
             }
         });
     }
@@ -2143,15 +3418,16 @@ document.addEventListener('DOMContentLoaded', async function () {
         const messageContent = botMessageDiv.querySelector('.message-content');
         if (!messageContent) return;
 
-        // Remove any existing citations container in this message to avoid duplicates
+        // Replace any existing citations container in place (late sub-session merges re-render it).
         const existingCitations = messageContent.querySelector('.citations-container');
+        const anchor = existingCitations ? existingCitations.nextSibling : messageContent.querySelector('.flo-debug');
         if (existingCitations) {
             existingCitations.remove();
         }
 
         const validCitations = citations
             .map(formatCitationInfo)
-            .filter(Boolean);
+            .filter((info) => info && floIsSourceUrl(info.url));
 
         if (validCitations.length === 0) {
             return;
@@ -2203,6 +3479,10 @@ document.addEventListener('DOMContentLoaded', async function () {
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
 
+            const provLabel = floProvenanceLabel(info.provenance, info.publisher);
+            const provBadge = provLabel
+                ? `<span class="citation-prov citation-prov--${floProvenanceKey(info.provenance)}">${escapeHtml(provLabel)}</span> `
+                : '';
             link.innerHTML = `
                 <div class="citation-pill-left">
                     <div class="citation-doc-icon">
@@ -2215,8 +3495,8 @@ document.addEventListener('DOMContentLoaded', async function () {
                         </svg>
                     </div>
                     <div class="citation-pill-text">
-                        <span class="citation-pill-title">${escapeHtml(info.title)}</span>
-                        <span class="citation-pill-sub">${escapeHtml(info.domain)}</span>
+                        <span class="citation-pill-title"><span class="citation-corpus citation-corpus--${info.corpus}">${escapeHtml(floCorpusLabel(info.corpus))}</span> ${provBadge}${escapeHtml(info.title)}</span>
+                        <span class="citation-pill-sub">${escapeHtml(info.subtitle || info.domain)}</span>
                     </div>
                 </div>
                 <span class="citation-external-icon">
@@ -2247,7 +3527,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         citationsDiv.appendChild(citationsHeader);
         citationsDiv.appendChild(citationsContent);
-        messageContent.appendChild(citationsDiv);
+        if (anchor && anchor.parentNode === messageContent) messageContent.insertBefore(citationsDiv, anchor);
+        else messageContent.appendChild(citationsDiv);
 
         scrollToBottom();
     }
@@ -2263,14 +3544,14 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         const avatarContainer = document.createElement('div');
         avatarContainer.className = 'flo-avatar-container';
-        avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
+        avatarContainer.innerHTML = '<img src="https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_avatar.png" class="flo-avatar-img" alt="Flo" />';
 
         const contentDiv = document.createElement('div');
         contentDiv.className = 'message-content';
 
         const typingAnimation = document.createElement('div');
         typingAnimation.className = 'typing-animation';
-        typingAnimation.innerHTML = '<video class="flo-loader-icon" src="https://cdn.jsdelivr.net/gh/SanthoshToorpu/docs-agent@main/assets/flo_loader.webm" autoplay loop muted playsinline disablePictureInPicture></video>';
+        typingAnimation.innerHTML = '<video class="flo-loader-icon" src="https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_loader.webm" autoplay loop muted playsinline disablePictureInPicture></video>';
 
         contentDiv.appendChild(typingAnimation);
         typingDiv.appendChild(avatarContainer);

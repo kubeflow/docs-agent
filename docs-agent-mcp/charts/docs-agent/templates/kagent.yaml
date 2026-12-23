@@ -1,4 +1,6 @@
 {{- if .Values.kagent.enabled }}
+{{- $research := .Values.research.enabled }}
+{{- $web := and $research .Values.kagent.webMcp.enabled }}
 {{- $secret := .Values.kagent.apiKeySecret }}
 {{- if $secret.create }}
 apiVersion: v1
@@ -13,7 +15,12 @@ stringData:
 ---
 {{- end }}
 {{- $modelNames := list }}
-{{- range .Values.kagent.models }}
+{{- $models := .Values.kagent.models }}
+{{- if $research }}
+{{- $models = append $models (dict "name" "flo-research-model" "model" "flo-llm" "baseUrl" "http://flo-proxy:8080/v1" "temperature" "0.4" "topP" "0.9" "maxTokens" 8192 "timeout" 300 "reasoningEffort" "low") }}
+{{- end }}
+{{- range $models }}
+{{- if and (eq .name "flo-worker") (not $research) }}{{ continue }}{{ end }}
 {{- $modelNames = append $modelNames .name }}
 apiVersion: kagent.dev/v1alpha2
 kind: ModelConfig
@@ -47,8 +54,26 @@ spec:
   description: MCP server for grounded Kubeflow documentation, issue, and code search
   url: http://{{ include "docs-agent.mcpName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.mcp.service.port }}/mcp
   timeout: {{ .Values.kagent.remoteMcp.timeout }}
+{{- if $web }}
+---
+apiVersion: kagent.dev/v1alpha2
+kind: RemoteMCPServer
+metadata:
+  name: {{ .Values.kagent.webMcp.name }}
+  labels:
+    {{- include "docs-agent.labels" . | nindent 4 }}
+spec:
+  description: Allowlisted Flo web scout MCP (SearXNG-backed)
+  url: http://flo-web-mcp.{{ .Release.Namespace }}.svc.cluster.local:8000/mcp
+  timeout: {{ .Values.kagent.webMcp.timeout }}
+{{- end }}
 {{- range $role, $agent := .Values.kagent.agents }}
+{{- if and (or (hasSuffix "Worker" $role) (eq $role "research")) (not $research) }}{{ continue }}{{ end }}
+{{- if and (eq $role "webWorker") (not $web) }}{{ continue }}{{ end }}
 {{- if $agent.enabled }}
+{{- if and (hasSuffix "Worker" $role) (ne $agent.modelConfig "flo-worker") }}
+{{- fail "Research workers must use the direct flo-worker model" }}
+{{- end }}
 {{- if not (has $agent.modelConfig $modelNames) }}
 {{- fail (printf "kagent.agents.%s.modelConfig %q is not in kagent.models" $role $agent.modelConfig) }}
 {{- end }}
@@ -66,14 +91,36 @@ spec:
     modelConfig: {{ $agent.modelConfig }}
     stream: true
     tools:
+      {{- /* Optional Agent-as-tool scouts (orch) */ -}}
+      {{- range $agent.agentTools }}
+      {{- if and (eq .name "flo-web-worker") (not $web) }}{{ continue }}{{ end }}
+      {{- $worker := .name }}
+      {{- $found := false }}
+      {{- range $key, $candidate := $.Values.kagent.agents }}
+      {{- if and (hasSuffix "Worker" $key) $candidate.enabled (eq $candidate.name $worker) }}{{ $found = true }}{{ end }}
+      {{- end }}
+      {{- if not $found }}{{ fail (printf "unknown or disabled Research worker %s" $worker) }}{{ end }}
+      - type: Agent
+        agent:
+          name: {{ .name }}
+          kind: Agent
+          apiGroup: kagent.dev
+          namespace: {{ $.Release.Namespace }}
+      {{- end }}
+      {{- /* Optional MCP tool groups */ -}}
+      {{- if $agent.toolNames }}
       - type: McpServer
         mcpServer:
-          name: {{ $.Values.kagent.remoteMcp.name }}
+          name: {{ default $.Values.kagent.remoteMcp.name $agent.mcpServerName }}
           kind: RemoteMCPServer
           toolNames:
             {{- toYaml $agent.toolNames | nindent 12 }}
+      {{- end }}
+      {{- if and (not $agent.toolNames) (not $agent.agentTools) }}
+      {{- fail (printf "kagent.agents.%s needs toolNames and/or agentTools" $role) }}
+      {{- end }}
     systemMessage: |-
-      {{- $.Files.Get $agent.systemMessageFile | nindent 6 }}
+      {{- required (printf "empty or missing prompt for %s" $role) ($.Files.Get $agent.systemMessageFile | trim) | nindent 6 }}
 {{- end }}
 {{- end }}
 {{- end }}
