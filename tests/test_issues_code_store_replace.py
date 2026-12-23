@@ -88,6 +88,9 @@ class FakeCollection:
         self.next_id = 1
         self.fail_insert_call = None
         self.drop_last_row_on_insert = False
+        self.err_count_on_insert = 0
+        self.fail_flush_call = None
+        self.flush_calls = 0
         self.fail_delete = False
         self.failing_delete_calls = 0
         self.insert_calls = 0
@@ -113,7 +116,9 @@ class FakeCollection:
         pass
 
     def flush(self):
-        pass
+        self.flush_calls += 1
+        if self.flush_calls == self.fail_flush_call:
+            raise RuntimeError("flush rejected")
 
     def has_index(self):
         return True
@@ -137,7 +142,9 @@ class FakeCollection:
             raise InsertFailed("insert batch rejected")
         if self.drop_last_row_on_insert:
             data = data[:-1]
-        return SimpleNamespace(primary_keys=[self._add(row) for row in data], insert_count=len(data))
+        return SimpleNamespace(
+            primary_keys=[self._add(row) for row in data], insert_count=len(data), err_count=self.err_count_on_insert
+        )
 
     def delete(self, expr):
         if self.fail_delete or self.failing_delete_calls:
@@ -290,3 +297,41 @@ def test_issues_cleanup_failure_names_the_issues_to_re_ingest(step, capsys):
     output = capsys.readouterr().out
     assert "after 3 attempts" in output
     assert f"updated_within_hours=0): {[DOC_A, DOC_B]}" in output
+
+
+def test_insert_with_err_count_keeps_previous_chunks_and_reports_it(step):
+    # Milvus returns a key for every row but still reports errors.
+    step.collection.err_count_on_insert = 1
+
+    with pytest.raises(RuntimeError, match=r"inserted 4 of 4 rows \(err_count=1\)"):
+        step.run(NEW)
+
+    assert step.collection.contents() == sorted(OLD)
+
+
+def test_flush_failure_is_reported_as_a_flush_failure(step, capsys):
+    step.collection.fail_flush_call = 1
+
+    with pytest.raises(RuntimeError, match="flush rejected"):
+        step.run(NEW)
+
+    output = capsys.readouterr().out
+    assert "Failure occurred during flush() after all batches were submitted" in output
+    assert "Failed insert batch" not in output
+    assert step.collection.contents() == sorted(OLD)
+
+
+def test_issues_rollback_failure_names_the_issues_to_re_ingest(step, capsys):
+    if step.name != "issues":
+        pytest.skip("the code pipeline crawls every file again on the next run")
+    step.collection.fail_insert_call = 2
+    step.collection.fail_delete = True
+
+    with pytest.raises(InsertFailed):
+        step.run(MANY_NEW)
+
+    output = capsys.readouterr().out
+    assert (
+        f"keep duplicate chunks until they are re-ingested (for example with updated_within_hours=0): {[DOC_A, DOC_B]}"
+        in output
+    )

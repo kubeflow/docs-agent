@@ -539,24 +539,35 @@ def store_code_milvus(
                 finally:
                     iterator.close()
 
-        # Insert new chunks (failure-aware)
+        # Insert new chunks (failure-aware: capture failing batch inside the loop)
         batch_size = 1000
         inserted = 0
         inserted_keys = []
+        current_batch = None
+        current_batch_start = 0
         try:
             for i in range(0, len(records), batch_size):
-                batch = records[i:i + batch_size]
-                result = collection.insert(batch)
+                current_batch_start = i
+                current_batch = records[i:i + batch_size]
+                result = collection.insert(current_batch)
                 inserted_keys.extend(result.primary_keys)
-                if len(result.primary_keys) != len(batch) or getattr(result, "err_count", 0):
+                err_count = getattr(result, "err_count", 0)
+                if len(result.primary_keys) != len(current_batch) or err_count:
                     # A partial insert must not retire the old chunks of the rows it dropped.
-                    raise RuntimeError(f"Milvus inserted {len(result.primary_keys)} of {len(batch)} rows")
-                inserted += len(batch)
+                    raise RuntimeError(
+                        f"Milvus inserted {len(result.primary_keys)} of {len(current_batch)} rows "
+                        f"(err_count={err_count})"
+                    )
+                inserted += len(current_batch)
+            current_batch = None  # successful insert phase
             collection.flush()
         except Exception as e:
-            print(f"ERROR during insert. Inserted={inserted}/{len(records)}. Error: {e}")
-            failed_ids = sorted(set(r["file_unique_id"] for r in records[i:i + batch_size]))
-            print(f"Failed batch starts at record {i}, file_unique_ids in failing batch: {failed_ids}")
+            print(f"ERROR during insert/flush. Inserted={inserted}/{len(records)}. Error: {e}")
+            if current_batch is not None:
+                failed_ids = sorted(set(r["file_unique_id"] for r in current_batch))
+                print(f"Failed insert batch starts at record {current_batch_start}, file_unique_ids: {failed_ids}")
+            else:
+                print("Failure occurred during flush() after all batches were submitted")
             try:
                 delete_primary_keys(inserted_keys)
                 print(f"Removed {len(inserted_keys)} chunks inserted by this run; previous chunks are unchanged")

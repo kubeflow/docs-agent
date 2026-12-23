@@ -615,9 +615,13 @@ def store_issues_milvus(
                 current_batch = records[i:i + batch_size]
                 result = collection.insert(current_batch)
                 inserted_keys.extend(result.primary_keys)
-                if len(result.primary_keys) != len(current_batch) or getattr(result, "err_count", 0):
+                err_count = getattr(result, "err_count", 0)
+                if len(result.primary_keys) != len(current_batch) or err_count:
                     # A partial insert must not retire the old chunks of the rows it dropped.
-                    raise RuntimeError(f"Milvus inserted {len(result.primary_keys)} of {len(current_batch)} rows")
+                    raise RuntimeError(
+                        f"Milvus inserted {len(result.primary_keys)} of {len(current_batch)} rows "
+                        f"(err_count={err_count})"
+                    )
                 inserted += len(current_batch)
             current_batch = None  # successful insert phase
             collection.flush()
@@ -632,8 +636,13 @@ def store_issues_milvus(
                 delete_primary_keys(inserted_keys)
                 print(f"Removed {len(inserted_keys)} chunks inserted by this run; previous chunks are unchanged")
             except Exception as cleanup_error:
-                # The previous chunks are still indexed; the next run deletes these duplicates.
+                # The previous chunks are still indexed. Like the replaced chunks below, these
+                # duplicates are only removed when a later run fetches these issues again.
                 print(f"Could not remove {len(inserted_keys)} partially inserted chunks: {cleanup_error}")
+                print(
+                    "These issues keep duplicate chunks until they are re-ingested "
+                    f"(for example with updated_within_hours=0): {unique_ids}"
+                )
             raise
 
         if previous_keys:
