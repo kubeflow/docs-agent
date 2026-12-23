@@ -203,9 +203,13 @@ def compare(base_rows: list[dict], pr_rows: list[dict]) -> dict:
 
 
 def unstable_cases(first_rows: list[dict], second_rows: list[dict]) -> set[str]:
-    """Cases that scored differently in two runs of the same commit."""
+    """Cases that scored differently in two runs of main. A failed call or judge is not a score."""
     diff = compare(first_rows, second_rows)
-    return set(diff["worse"] + diff["better"])
+
+    def scored(cid: str) -> bool:
+        return not any(s[cid]["error"] or s[cid]["grounded"] == "error" for s in (diff["base"], diff["pr"]))
+
+    return {cid for cid in diff["worse"] + diff["better"] if scored(cid)}
 
 
 def fmt(v, digits=2) -> str:
@@ -373,39 +377,38 @@ def langfuse_project_id() -> str:
 def repeat_main(base_rev: str, before: dict | None) -> dict | None:
     """A second run of main, or None. Nothing that happens here may cost the finished report.
 
-    It runs in a daemon thread, so a slow request cannot hold the report back, and SIGTERM
-    (the Job deadline) ends the wait instead of the eval. The result only counts when staging
-    is still the deployment the first run measured (before, from baseline_snapshot()).
+    All of it runs in a daemon thread. This one only waits, until the cutoff or until SIGTERM
+    (the Job deadline), which from here on sets a flag instead of raising: the report still has
+    to be posted. The result only counts when staging is still the deployment the first run
+    measured (before, from baseline_snapshot()).
     """
     if not REPEAT_MAIN:
         return None
     stop_at = STARTED + JOB_TIMEOUT - REPORT_RESERVE
-    result = {}
+    terminated, result = [], {}
+    signal.signal(signal.SIGTERM, lambda *_: terminated.append(True))
 
     def run():
         try:
-            result["run"] = se.evaluate(
-                BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main repeat ", stop_at=stop_at
-            )
+            if before is None or baseline_snapshot() != before:
+                print("warn: staging changed or is rolling out, main not repeated", file=sys.stderr)
+                return
+            second = se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main repeat ", stop_at=stop_at)
+            if baseline_snapshot() == before:
+                result["run"] = second
+            else:
+                print("warn: staging changed during the second run of main, not compared", file=sys.stderr)
         except Exception as e:
             print(f"warn: second run of main failed: {e}", file=sys.stderr)
 
     worker = threading.Thread(target=run, daemon=True)
-    try:
-        if before is None or baseline_snapshot() != before:
-            print("warn: staging changed or is rolling out, main not repeated", file=sys.stderr)
-            return None
+    if time.time() < stop_at:
         worker.start()
-        worker.join(max(0, stop_at - time.time()))
-        if "run" not in result:
-            print("warn: no second run of main to compare", file=sys.stderr)
-        elif baseline_snapshot() != before:
-            print("warn: staging changed during the second run of main, not compared", file=sys.stderr)
-        else:
-            return result["run"]
-    except (Exception, SystemExit) as e:
-        print(f"warn: second run of main dropped: {e}", file=sys.stderr)
-    return None
+    while worker.is_alive() and not terminated and time.time() < stop_at:
+        worker.join(1)
+    if "run" not in result:
+        print("warn: no second run of main to compare", file=sys.stderr)
+    return result.get("run")
 
 
 # ----- Main ----------------------------------------------------------------------------

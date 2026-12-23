@@ -264,6 +264,31 @@ def test_report_survives_the_job_deadline_during_the_staging_check(monkeypatch):
     assert "main vs main" not in text
 
 
+def test_report_survives_the_job_deadline_after_the_second_run(monkeypatch):
+    render = pr_eval.render
+
+    def killed_while_rendering(*args):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return render(*args)
+
+    monkeypatch.setattr(pr_eval, "render", killed_while_rendering)
+    text, _ = run_main(monkeypatch, second_run)
+    assert "**main vs main:** 1 case(s) changed" in text
+
+
+def test_no_second_run_past_the_cutoff(monkeypatch):
+    monkeypatch.setattr(pr_eval, "JOB_TIMEOUT", pr_eval.REPORT_RESERVE - 1)
+    text, order = run_main(monkeypatch, second_run)
+    assert "main vs main" not in text and len(order) == 2
+
+
+def test_failed_measurements_are_not_unstable():
+    first = [row("a"), row("b"), row("c")]
+    second = [row("a", error="timeout"), row("b", grounded="error"), row("c", grounded="partial")]
+    assert pr_eval.unstable_cases(first, second) == {"c"}
+    assert pr_eval.unstable_cases(second, first) == {"c"}
+
+
 def test_report_does_not_wait_for_a_stuck_request(monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(pr_eval, "JOB_TIMEOUT", pr_eval.REPORT_RESERVE + 1)
