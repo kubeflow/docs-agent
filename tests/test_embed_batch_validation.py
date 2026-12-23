@@ -124,20 +124,25 @@ def _run_component(kind, monkeypatch, tmp_path, payload):
     return out_path
 
 
+EXPECTED_DIM = 768
+VEC_A = [0.1] * EXPECTED_DIM
+VEC_B = [0.2] * EXPECTED_DIM
+
+
 @pytest.mark.parametrize("kind", ["issues", "code"])
 def test_matching_vectors_write_embedded_jsonl(kind, monkeypatch, tmp_path):
-    out_path = _run_component(kind, monkeypatch, tmp_path, [[0.1, 0.2], [0.3, 0.4]])
+    out_path = _run_component(kind, monkeypatch, tmp_path, [VEC_A, VEC_B])
 
     rows = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
-    assert [row["embedding"] for row in rows] == [[0.1, 0.2], [0.3, 0.4]]
+    assert [row["embedding"] for row in rows] == [VEC_A, VEC_B]
 
 
 @pytest.mark.parametrize("kind", ["issues", "code"])
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
-        ([[0.1, 0.2]], "batch size 2: got 1"),
-        ([[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]], "batch size 2: got 3"),
+        ([VEC_A], "batch size 2: got 1"),
+        ([VEC_A, VEC_B, [0.3] * EXPECTED_DIM], "batch size 2: got 3"),
         ({"error": "overloaded"}, "batch size 2: got dict"),
     ],
 )
@@ -153,14 +158,30 @@ def test_unexpected_payload_raises_without_writing_output(kind, payload, expecte
 @pytest.mark.parametrize(
     "payload",
     [
-        [[0.1, 0.2], []],
-        [[0.1, 0.2], None],
+        [VEC_A, []],
+        [VEC_A, None],
         [0.1, 0.2],
     ],
 )
 def test_invalid_vector_element_raises_without_writing_output(kind, payload, monkeypatch, tmp_path):
     out_path = tmp_path / "embedded.jsonl"
     with pytest.raises(RuntimeError, match="invalid vector"):
+        _run_component(kind, monkeypatch, tmp_path, payload)
+
+    assert not out_path.exists()
+
+
+@pytest.mark.parametrize("kind", ["issues", "code"])
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ([[0.1] * 384, [0.2] * 384], "384-dim vector at index 0; expected 768"),
+        ([VEC_A, [0.2] * 384], "384-dim vector at index 1; expected 768"),
+    ],
+)
+def test_wrong_embedding_dim_raises_without_writing_output(kind, payload, expected, monkeypatch, tmp_path):
+    out_path = tmp_path / "embedded.jsonl"
+    with pytest.raises(RuntimeError, match=expected):
         _run_component(kind, monkeypatch, tmp_path, payload)
 
     assert not out_path.exists()
