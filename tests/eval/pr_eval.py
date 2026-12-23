@@ -149,14 +149,15 @@ def baseline_revision() -> str:
 
 
 def baseline_snapshot() -> dict | None:
-    """What staging runs (generation and image per Deployment), or None if that is not settled."""
+    """What staging runs (uid, generation and image per Deployment), or None if that is not settled."""
     try:
         items = kube_get(f"/apis/apps/v1/namespaces/{BASELINE_NS}/deployments")["items"]
         by_name = {d["metadata"]["name"]: d for d in items}
         deployments = [by_name[name] for name in (MCP_DEPLOYMENT, *se.AGENTS.values())]
         if not all(rolled_out(d) for d in deployments):
             return None
-        return {d["metadata"]["name"]: (d["metadata"]["generation"], image_tag(d)) for d in deployments}
+        meta = [d["metadata"] for d in deployments]
+        return {m["name"]: (m["uid"], m["generation"], image_tag(d)) for m, d in zip(meta, deployments, strict=True)}
     except Exception as e:  # only the optional second run needs this
         print(f"warn: cannot read the staging Deployments: {e}", file=sys.stderr)
         return None
@@ -203,11 +204,13 @@ def compare(base_rows: list[dict], pr_rows: list[dict]) -> dict:
 
 
 def unstable_cases(first_rows: list[dict], second_rows: list[dict]) -> set[str]:
-    """Cases that scored differently in two runs of main. A failed call or judge is not a score."""
+    """Cases that scored differently in two runs of main. Without an answer or a valid verdict there is no score."""
     diff = compare(first_rows, second_rows)
 
     def scored(cid: str) -> bool:
-        return not any(s[cid]["error"] or s[cid]["grounded"] == "error" for s in (diff["base"], diff["pr"]))
+        states = (diff["base"][cid], diff["pr"][cid])
+        # None: a case the judge does not grade, compared on routing only.
+        return all(not s["error"] and s["grounded"] in (None, *GROUNDED_RANK) for s in states)
 
     return {cid for cid in diff["worse"] + diff["better"] if scored(cid)}
 

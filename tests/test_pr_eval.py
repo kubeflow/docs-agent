@@ -20,7 +20,7 @@ def row(cid, routing=True, grounded="yes", error=None, tools=("search_kubeflow_d
         "case": {"id": cid},
         "routing": routing,
         "fidelity": fidelity,
-        "judge": {"grounded": grounded, "answers": "yes", "reason": reason} if grounded else None,
+        "judge": {"grounded": grounded, "answers": "yes", "reason": reason} if grounded is not None else None,
         "out": {"error": error, "calls": [{"name": t, "args": {}} for t in tools]},
     }
 
@@ -42,9 +42,9 @@ def summary(**overrides):
     return base | overrides
 
 
-def deployment(name, tag="pr-7-abcdef12", replicas=1, available=1, updated=1, generation=2, observed=2):
+def deployment(name, tag="pr-7-abcdef12", replicas=1, available=1, updated=1, generation=2, observed=2, uid="u1"):
     return {
-        "metadata": {"name": name, "generation": generation},
+        "metadata": {"name": name, "uid": uid, "generation": generation},
         "spec": {
             "replicas": replicas,
             "template": {"spec": {"containers": [{"image": f"ghcr.io/kubeflow/{name}:{tag}"}]}},
@@ -217,6 +217,14 @@ def run_main(monkeypatch, repeat, snapshots=("s", "s", "s")):
     return posted[0], order
 
 
+def join_workers():
+    """A released second run must end before the next test patches the module again."""
+    for thread in threading.enumerate():
+        if thread.daemon and thread is not threading.current_thread():
+            thread.join(10)
+            assert not thread.is_alive()
+
+
 def second_run():
     return {"summary": summary(), "rows": [row("a", grounded="partial")], "recorded": {}}
 
@@ -251,6 +259,7 @@ def test_report_survives_the_job_deadline(monkeypatch):
         text, _ = run_main(monkeypatch, killed)
     finally:
         release.set()
+        join_workers()
     assert "main vs main" not in text and time.time() - start < 10
 
 
@@ -283,10 +292,16 @@ def test_no_second_run_past_the_cutoff(monkeypatch):
 
 
 def test_failed_measurements_are_not_unstable():
-    first = [row("a"), row("b"), row("c")]
-    second = [row("a", error="timeout"), row("b", grounded="error"), row("c", grounded="partial")]
-    assert pr_eval.unstable_cases(first, second) == {"c"}
-    assert pr_eval.unstable_cases(second, first) == {"c"}
+    first = [row("a"), row("b"), row("c"), row("d"), row("e", grounded=None)]
+    second = [
+        row("a", error="timeout"),
+        row("b", grounded="error"),
+        row("c", grounded=""),  # the judge did not answer with JSON
+        row("d", grounded="partial"),
+        row("e", grounded=None, routing=False),
+    ]
+    assert pr_eval.unstable_cases(first, second) == {"d", "e"}
+    assert pr_eval.unstable_cases(second, first) == {"d", "e"}
 
 
 def test_report_does_not_wait_for_a_stuck_request(monkeypatch):
@@ -297,6 +312,7 @@ def test_report_does_not_wait_for_a_stuck_request(monkeypatch):
         text, _ = run_main(monkeypatch, lambda: release.wait(30) and second_run())
     finally:
         release.set()
+        join_workers()
     assert "main vs main" not in text and time.time() - start < 10
 
 
@@ -312,6 +328,8 @@ def test_baseline_snapshot_needs_a_settled_staging(monkeypatch):
     first = pr_eval.baseline_snapshot()
     assert first == pr_eval.baseline_snapshot() and len(first) == 3
     deps[1] = deployment("kubeflow-docs-agent", tag="0.7", generation=3, observed=3)
+    assert pr_eval.baseline_snapshot() not in (None, first)
+    deps[1] = deployment("kubeflow-docs-agent", tag="0.7", uid="recreated")
     assert pr_eval.baseline_snapshot() not in (None, first)
     deps[1] = deployment("kubeflow-docs-agent", tag="0.7", observed=1)
     assert pr_eval.baseline_snapshot() is None
