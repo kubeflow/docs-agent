@@ -654,6 +654,9 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // TODO 3: New chat functionality ✅
     function startNewChat() {
+        // Finish any streaming answer in the chat it belongs to.
+        if (isTyping) stopGeneration();
+
         // Save current chat to stack if it has messages
         if (messagesHistory.length > 1) { // More than just welcome message
             const chatName = generateChatName(messagesHistory);
@@ -850,6 +853,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     function switchToChat(chatIndex) {
         if (chatIndex < 0 || chatIndex >= chatsStack.length) return;
+        if (isTyping && chatIndex === currentChatIndex) return; // already on screen
+        if (isTyping) stopGeneration();
 
         // Save current chat if it has changes
         autoSaveCurrentChat();
@@ -879,6 +884,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     function deleteChat(chatIndex) {
         if (chatIndex < 0 || chatIndex >= chatsStack.length) return;
+
+        if (isTyping && chatIndex === currentChatIndex) stopGeneration();
 
         const chatToDelete = chatsStack[chatIndex];
 
@@ -1198,14 +1205,13 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
 
         if (currentReader) {
-            try {
-                await currentReader.cancel();
-            } catch (e) {}
+            currentReader.cancel().catch(() => {});
             currentReader = null;
         }
 
         currentTaskId = null;
         removeTypingIndicator();
+        removeToolStatus();
         setStopButtonState(false);
         isTyping = false;
 
@@ -1255,10 +1261,17 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Send message to API
     async function sendMessageToAPI(message, messagesHistory) {
-        currentAbortController = new AbortController();
+        const controller = new AbortController();
+        currentAbortController = controller;
+        // False once this request is stopped; it must then leave the shared chat state alone.
+        const isCurrent = () => currentAbortController === controller;
         currentTaskId = null;
         setStopButtonState(true);
         isTyping = true;
+        // Drop anything a failed request left behind before this one can be stopped.
+        currentMessageDiv = null;
+        currentMessageContent = '';
+        pendingCitations = [];
 
         try {
             const messageId = generateUUID();
@@ -1281,7 +1294,8 @@ document.addEventListener('DOMContentLoaded', async function () {
                 id: rpcId
             };
 
-            const response = await postToAgent(payload, { signal: currentAbortController.signal });
+            const response = await postToAgent(payload, { signal: controller.signal });
+            if (!isCurrent()) return;
 
             if (response.status === 429) {
                 throw new Error('Rate limit reached — please wait a moment and try again.');
@@ -1295,11 +1309,6 @@ document.addEventListener('DOMContentLoaded', async function () {
             currentReader = reader;
             const decoder = new TextDecoder();
             const frameParser = createSSEFrameParser();
-
-            // Reset current message state
-            currentMessageDiv = null;
-            currentMessageContent = '';
-            pendingCitations = [];
 
             function extractCitationsFromData(dataObj) {
                 if (!dataObj) return [];
@@ -1334,13 +1343,13 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
 
             while (true) {
-                if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                if (!isTyping || !isCurrent()) {
                     break;
                 }
 
                 const { done, value } = await reader.read();
 
-                if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                if (!isTyping || !isCurrent()) {
                     break;
                 }
 
@@ -1349,7 +1358,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                     : frameParser.push(decoder.decode(value, { stream: true }));
 
                 for (const dataStr of eventPayloads) {
-                    if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                    if (!isTyping || !isCurrent()) {
                         break;
                     }
 
@@ -1478,6 +1487,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
 
         } catch (error) {
+            if (!isCurrent()) return;
             if (error.name === 'AbortError') {
                 console.log('Stream aborted by user');
                 // Cleanup handled in stopGeneration()
@@ -1488,13 +1498,15 @@ document.addEventListener('DOMContentLoaded', async function () {
                 addMessage('Sorry, there was an error processing your request. Please try again.', 'bot');
             }
         } finally {
-            currentAbortController = null;
-            currentReader = null;
-            currentTaskId = null;
-            isTyping = false;
-            setStopButtonState(false);
-            removeTypingIndicator();
-            removeToolStatus();
+            if (isCurrent()) {
+                currentAbortController = null;
+                currentReader = null;
+                currentTaskId = null;
+                isTyping = false;
+                setStopButtonState(false);
+                removeTypingIndicator();
+                removeToolStatus();
+            }
         }
     }
 
