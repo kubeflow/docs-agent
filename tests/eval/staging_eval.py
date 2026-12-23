@@ -480,7 +480,7 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "", stop_at: float
     """Run every case against the agents in namespace; return the summary, rows and Langfuse ids.
 
     stop_at (time.time() value) is for optional runs: no case starts after it, a run cut
-    short raises TimeoutError, and nothing is recorded in Langfuse.
+    short raises TimeoutError, and no Langfuse experiment or scores are recorded.
     """
     cases = load_cases()
     git = git_context(revision)

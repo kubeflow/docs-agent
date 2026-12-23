@@ -1,6 +1,10 @@
 """Deterministic tests for the pre-merge PR eval (comparison, readiness, report)."""
 
+import os
+import signal
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -178,52 +182,118 @@ def test_report_marks_cases_that_are_unstable_on_main():
     assert "main vs main" not in pr_eval.render("7", "abcdef12", "1234567", base, cand, "")
 
 
-def test_main_runs_twice_only_when_asked(monkeypatch, capsys):
-    calls = []
-    monkeypatch.setattr(
-        pr_eval.se, "evaluate", lambda ns, rev, **kw: calls.append((ns, rev, kw["stop_at"])) or {"rows": []}
-    )
-    monkeypatch.setattr(pr_eval, "STARTED", 1000)
-    monkeypatch.setattr(pr_eval, "JOB_TIMEOUT", 5400)
-    monkeypatch.setattr(pr_eval, "REPEAT_MAIN", False)
-    assert pr_eval.repeat_main("1234567") is None and calls == []
-    monkeypatch.setattr(pr_eval, "REPEAT_MAIN", True)
-    assert pr_eval.repeat_main("1234567") == {"rows": []}
-    assert calls == [(pr_eval.BASELINE_NS, "1234567", 1000 + 5400 - pr_eval.REPORT_RESERVE)]
-
-    def broken(*_args, **_kwargs):
-        raise OSError("langfuse down")
-
-    monkeypatch.setattr(pr_eval.se, "evaluate", broken)
-    assert pr_eval.repeat_main("1234567") is None  # the report is still posted
-    assert "second run of main dropped" in capsys.readouterr().err
-
-
-def test_pr_is_evaluated_before_main_is_repeated(monkeypatch):
-    order = []
+def run_main(monkeypatch, repeat, snapshots=("s", "s", "s")):
+    """main() with a fake cluster; returns the posted comments and the namespaces evaluated."""
+    order, posted, snaps = [], [], iter(snapshots)
 
     def evaluate(ns, _rev, run_prefix="", stop_at=None):
         order.append(ns)
         if stop_at is not None:
-            raise TimeoutError("out of time")
+            return repeat()
         return {"summary": summary(), "rows": [row("a")], "recorded": {}}
 
-    posted = []
-    monkeypatch.setattr(pr_eval, "PR_NUMBER", "7")
-    monkeypatch.setattr(pr_eval, "HEAD_SHA", "abcdef12")
-    monkeypatch.setattr(pr_eval, "REPEAT_MAIN", True)
-    monkeypatch.setattr(pr_eval.signal, "signal", lambda *_: None)
-    monkeypatch.setattr(pr_eval, "wait_for_preview", lambda: None)
-    monkeypatch.setattr(pr_eval, "baseline_revision", lambda: "1234567")
-    monkeypatch.setattr(pr_eval, "langfuse_project_id", lambda: "")
-    monkeypatch.setattr(pr_eval, "release_preview", lambda: None)
-    monkeypatch.setattr(pr_eval, "comment", posted.append)
+    for name, value in {
+        "PR_NUMBER": "7",
+        "HEAD_SHA": "abcdef12",
+        "REPEAT_MAIN": repeat is not None,
+        "STARTED": time.time(),
+        "wait_for_preview": lambda: None,
+        "baseline_revision": lambda: "1234567",
+        "baseline_snapshot": lambda: next(snaps),
+        "langfuse_project_id": lambda: "",
+        "release_preview": lambda: None,
+        "comment": posted.append,
+    }.items():
+        monkeypatch.setattr(pr_eval, name, value)
     monkeypatch.setattr(pr_eval.se, "ENVIRONMENT", "staging")
     monkeypatch.setattr(pr_eval.se, "PUBLIC_TRACES", False)
     monkeypatch.setattr(pr_eval.se, "evaluate", evaluate)
-    assert pr_eval.main() == 0
+    handler = signal.getsignal(signal.SIGTERM)
+    try:
+        assert pr_eval.main() == 0
+    finally:
+        signal.signal(signal.SIGTERM, handler)
+    assert len(posted) == 1 and "### Flo eval: #7" in posted[0]
+    return posted[0], order
+
+
+def second_run():
+    return {"summary": summary(), "rows": [row("a", grounded="partial")], "recorded": {}}
+
+
+def test_main_is_repeated_last_and_only_when_asked(monkeypatch):
+    text, order = run_main(monkeypatch, second_run)
     assert order == [pr_eval.BASELINE_NS, pr_eval.PREVIEW_NS, pr_eval.BASELINE_NS]
-    assert "### Flo eval: #7" in posted[0] and "main vs main" not in posted[0]
+    assert "**main vs main:** 1 case(s) changed" in text
+    text, order = run_main(monkeypatch, None)
+    assert order == [pr_eval.BASELINE_NS, pr_eval.PREVIEW_NS]
+    assert "main vs main" not in text
+
+
+def test_report_survives_a_failed_second_run(monkeypatch):
+    def broken():
+        raise OSError("agents down")
+
+    text, _ = run_main(monkeypatch, broken)
+    assert "main vs main" not in text
+
+
+def test_report_survives_the_job_deadline(monkeypatch):
+    release = threading.Event()
+
+    def killed():  # Kubernetes sends SIGTERM while a request is in flight
+        os.kill(os.getpid(), signal.SIGTERM)
+        release.wait(30)
+        return second_run()
+
+    start = time.time()
+    try:
+        text, _ = run_main(monkeypatch, killed)
+    finally:
+        release.set()
+    assert "main vs main" not in text and time.time() - start < 10
+
+
+def test_report_survives_the_job_deadline_during_the_staging_check(monkeypatch):
+    def snapshots():
+        yield "s"
+        os.kill(os.getpid(), signal.SIGTERM)
+        yield "s"
+
+    text, _ = run_main(monkeypatch, second_run, snapshots())
+    assert "main vs main" not in text
+
+
+def test_report_does_not_wait_for_a_stuck_request(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(pr_eval, "JOB_TIMEOUT", pr_eval.REPORT_RESERVE + 1)
+    start = time.time()
+    try:
+        text, _ = run_main(monkeypatch, lambda: release.wait(30) and second_run())
+    finally:
+        release.set()
+    assert "main vs main" not in text and time.time() - start < 10
+
+
+@pytest.mark.parametrize("snapshots, runs", [((None,), 2), (("s", "new"), 2), (("s", "s", "new"), 3)])
+def test_runs_of_different_deployments_are_not_compared(monkeypatch, snapshots, runs):
+    text, order = run_main(monkeypatch, second_run, snapshots)
+    assert "main vs main" not in text and len(order) == runs
+
+
+def test_baseline_snapshot_needs_a_settled_staging(monkeypatch):
+    deps = ready_preview()
+    monkeypatch.setattr(pr_eval, "kube_get", lambda _path: {"items": deps})
+    first = pr_eval.baseline_snapshot()
+    assert first == pr_eval.baseline_snapshot() and len(first) == 3
+    deps[1] = deployment("kubeflow-docs-agent", tag="0.7", generation=3, observed=3)
+    assert pr_eval.baseline_snapshot() not in (None, first)
+    deps[1] = deployment("kubeflow-docs-agent", tag="0.7", observed=1)
+    assert pr_eval.baseline_snapshot() is None
+    del deps[1]
+    assert pr_eval.baseline_snapshot() is None
+    monkeypatch.setattr(pr_eval, "kube_get", lambda _path: None)
+    assert pr_eval.baseline_snapshot() is None
 
 
 def test_optional_run_stops_starting_cases_and_records_nothing(monkeypatch):
