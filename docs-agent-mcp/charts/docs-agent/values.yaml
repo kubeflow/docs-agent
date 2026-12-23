@@ -195,7 +195,7 @@ kagent:
       enabled: true
       description: Flo Research orchestrator
       modelConfig: flo-research-model
-      systemMessageFile: files/flo-orch-system-message.txt
+      systemMessageFile: files/research-orchestrator-system-message.txt
       agentTools:
         - name: flo-docs-worker
         - name: flo-issues-worker

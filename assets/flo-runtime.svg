@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 510" role="img" aria-labelledby="title desc">
+  <title id="title">Flo request paths</title>
+  <desc id="desc">The gateway sends the widget request to kagent. Docs and Debug use the generator directly. Research uses the proxy, optional CPU router and generator. kagent dispatches permitted scouts to retrieve evidence.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#081742"/><stop offset="1" stop-color="#113c69"/></linearGradient>
+    <marker id="tip" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto"><path d="M0 0L6 3L0 6" fill="#84e0ee"/></marker>
+    <style>
+      text{font-family:Arial,sans-serif;fill:#fff;font-size:21px;font-weight:bold}
+      .note{font-size:17px;fill:#c2d9fa;font-weight:normal}
+      .tag{font-size:15px;letter-spacing:2px;fill:#84e0ee}
+      .box{fill:#183967;stroke:#537cb4;stroke-width:1.5}
+      .link{stroke:#84e0ee;stroke-width:2.5;fill:none;marker-end:url(#tip)}
+    </style>
+  </defs>
+  <rect width="1100" height="510" rx="24" fill="url(#bg)"/>
+  <text x="38" y="46" class="tag">FLO   /   REQUEST PATHS</text>
+  <text x="1060" y="46" text-anchor="end" class="note">Kubernetes · kagent</text>
+  <g class="box">
+    <rect x="36" y="142" width="172" height="108" rx="16"/>
+    <rect x="259" y="142" width="204" height="108" rx="16"/>
+    <rect x="527" y="77" width="225" height="80" rx="14"/>
+    <rect x="527" y="204" width="225" height="93" rx="14" fill="#204bb3" stroke="#6fafff"/>
+    <rect x="835" y="112" width="226" height="108" rx="16"/>
+    <rect x="835" y="252" width="226" height="78" rx="14" stroke-dasharray="6 5"/>
+    <rect x="259" y="376" width="493" height="94" rx="16" fill="#10475d" stroke="#43a7b2"/>
+    <rect x="835" y="376" width="226" height="94" rx="16"/>
+  </g>
+  <g class="link">
+    <path d="M208 196H259"/><path d="M463 173H492V117H527"/><path d="M463 219H492V250H527"/>
+    <path d="M752 117H793V144H835"/><path d="M752 228H793V190H835"/>
+    <path d="M752 276H800V291H835" stroke-dasharray="6 5"/>
+    <path d="M361 250V376"/><path d="M752 423H835"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="122" y="183">Widget</text><text x="122" y="215" class="note">Gateway · JWT</text>
+    <text x="361" y="183">kagent</text><text x="361" y="215" class="note">Session + tools</text>
+    <text x="639" y="110">Docs / Debug</text><text x="639" y="136" class="note">Direct model call</text>
+    <text x="639" y="241">Research proxy</text><text x="639" y="271" class="note">Checks tool access</text>
+    <text x="948" y="156">Generator</text><text x="948" y="187" class="note">flo-llm · KServe</text>
+    <text x="948" y="285">CPU router</text><text x="948" y="311" class="note">Optional · flo-decision</text>
+    <text x="505" y="415">Docs  ·  Code  ·  Issues  ·  Web</text><text x="505" y="445" class="note">Research scouts · Web requires opt-in</text>
+    <text x="948" y="415">MCP tools</text><text x="948" y="445" class="note">Index or web search</text>
+  </g>
+  <text x="380" y="343" class="note">Dispatch approved scouts</text>
+</svg>

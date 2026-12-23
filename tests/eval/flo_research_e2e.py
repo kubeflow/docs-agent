@@ -1,9 +1,9 @@
-"""Demo E2E suite over the live Research/Decision path (Hugo CORS proxy :18090 -> kagent -> flo-research).
+"""Flo Research end-to-end suite over the live Research/Decision path (Hugo CORS proxy :18090 -> kagent -> flo-research).
 
 Per query: scouts run and finish, answer text is clean (no Sources/URLs/scout names), scout packets
 carry citations (sites) and token usage, official sources come first, third-party is labelled,
 plus a per-query fact check. Read-only.
-    python tests/eval/demo_e2e_suite.py [--only N]
+    python tests/eval/flo_research_e2e.py [--only N]
 """
 
 from __future__ import annotations
@@ -356,7 +356,7 @@ def run(case: dict) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", nargs="*", default=None)
-    ap.add_argument("--out", default="tests/eval/demo_e2e_results.json")
+    ap.add_argument("--out", default="tests/eval/flo_research_e2e_results.json")
     args = ap.parse_args()
     cases = [c for c in CASES if not args.only or c["id"] in args.only]
     with ThreadPoolExecutor(max_workers=3) as ex:

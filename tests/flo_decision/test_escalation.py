@@ -1,7 +1,7 @@
 import json
 
-import flo_mandate_proxy as p
-from flo_decision.strip import strip_sources
+import flo_runtime_proxy as p
+from flo_decision.source_filter import strip_sources
 
 FN = {lane: f"docs_agent__NS__flo_{lane}_worker" for lane in ("docs", "issues", "code", "web")}
 

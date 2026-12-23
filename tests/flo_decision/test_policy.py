@@ -6,19 +6,21 @@ import json
 
 import pytest
 
-from flo_decision.compose import build_mandate, parse_answers
+from flo_decision.client import scores_to_answers
 from flo_decision.hints import lane_hints
-from flo_decision.questions import NOUL_KEYS, build_questions
+from flo_decision.model import classify
+from flo_decision.routing_policy import build_mandate, parse_answers
+from flo_decision.routing_signals import SIGNAL_KEYS
 from flo_decision.turn import deterministic_request, entities, neutralize, render, split_web_chip, synth_pins
 
 FN = {lane: f"docs_agent__NS__flo_{lane}_worker" for lane in ("docs", "issues", "code", "web")}
 
 
-def router_body(category: str = "docs", probs: dict | None = None, **noul: float) -> dict:
-    base = {k: 0.1 for k in NOUL_KEYS}
+def router_body(category: str = "docs", probs: dict | None = None, **scores: float) -> dict:
+    base = {k: 0.1 for k in SIGNAL_KEYS}
     base.update({"needs_retrieval": 0.95, "docs_fully_answers": 0.8})
-    base.update(noul)
-    answers = {k: {"noul": v} for k, v in base.items()}
+    base.update(scores)
+    answers = {k: {"score": v} for k, v in base.items()}
     answers["category"] = {"choice": category, "probabilities": probs or {category: 0.9}}
     return {"answers": answers}
 
@@ -95,11 +97,24 @@ def test_cap_three_required():
     assert len(m["required"]) == 3 and m["required"][-1] == "web"
 
 
-def test_questions_shape():
-    q = build_questions()
-    assert q["category"]["type"] == "choice" and "tool" not in q
-    assert set(NOUL_KEYS) <= set(q)
-    assert "tool" in build_questions(include_tool=True)
+@pytest.mark.parametrize(
+    "query,chip,expected",
+    [
+        ("How do I install the SDK?", False, "docs"),
+        ("My service returns 403 Forbidden", False, "issues"),
+        ("Show the manifest", False, "code"),
+        ("Search the web for release announcements", True, "web"),
+    ],
+)
+def test_cpu_scores_reach_scout_policy(query, chip, expected):
+    scores = classify(query)
+    body = scores_to_answers(scores)
+    parsed = parse_answers(body)
+    for lane, score in scores.items():
+        assert parsed["signal_scores"]["need_" + lane] == score
+    policy = build_mandate(parsed, lane_hints(query, web_chip=chip))
+    assert policy["primary"] == expected
+    assert policy["required"][0] == expected
 
 
 # --------------------------------------------------------------------------- turn rendering

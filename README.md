@@ -4,7 +4,9 @@
 
 [![KEP-867](https://img.shields.io/badge/KEP-867-Documentation%20AI%20Assistant-blue)](https://github.com/kubeflow/community/issues/867)
 
-The official LLM implementation of the Kubeflow Documentation Assistant powered by Retrieval-Augmented Generation (RAG). This repository provides a comprehensive solution for Kubeflow users to search across documentation and get accurate, contextual answers to their queries.
+Flo helps Kubeflow users answer questions about documentation, code and reported issues. The docs widget sends requests through the gateway to kagent. Docs and Debug are the default paths. The optional **Research runtime** can ask several specialized agents for evidence before answering.
+
+[Runtime architecture](#architecture) · [Deployment and rollback](docs/flo-research.md) · [Retrieval internals](docs/RAG_V4_ARCHITECTURE.md)
 
 ## Table of Contents
 
@@ -27,40 +29,65 @@ The official LLM implementation of the Kubeflow Documentation Assistant powered 
 |------|---------|
 | `docs-agent-mcp/` | MCP server, Kagent manifests, RAG pipelines, and Terraform platform stack |
 | `docs/agents/` | Issue-triage instruction Markdown, labels (`area/mcp`, …), architecture map |
+| `deploy/platform/flo-proxy/` | Research proxy, tool validation and answer recovery |
+| `flo_decision/` | CPU classifier, routing policy and permissions |
+| `tests/flo_decision/` | Proxy, policy and chart regression tests |
 | `legacy/` | Historical FastAPI servers, older manifests, and Feast-era pipeline copies |
 | `frontend/` | Docs site chatbot assets (`docs_scripts/`, `docs_styles/`) |
 | `.github/workflows/` | CI/CD (`oke-cicd.yaml` builds MCP, runs tests, deploys to OKE) |
 
 ## Overview
 
-### Why This Project Exists
-
-Kubeflow users often struggle to find relevant information across the extensive documentation scattered across different services, components, and repositories. The traditional search approach lacks context and often returns irrelevant results. This documentation assistant addresses these challenges by:
-
-- **Semantic Search**: Understanding the intent behind queries rather than just keyword matching
-- **Contextual Responses**: Providing answers based on the most relevant documentation chunks
-- **Real-time Processing**: Enabling instant responses through streaming APIs
-- **Scalable Architecture**: Leveraging Kubernetes for automatic scaling and resource management
-
-### Key Features
-
-- 🔍 **Intelligent Search**: Semantic search across Kubeflow documentation
-- 🤖 **AI-Powered Responses**: Contextual answers using Llama 3.1-8B model
-- ⚡ **Real-time Streaming**: WebSocket and HTTP streaming support
-- 🔧 **Tool Calling**: Automatic documentation lookup when needed
-- 📊 **Vector Database**: Milvus for efficient similarity search
-- 🚀 **Kubernetes Native**: Built for cloud-native environments
-- 🔄 **Automated ETL**: Kubeflow Pipelines for data processing
+A question about configuring a Katib trial usually needs documentation. A controller returning a 403 may also need a related issue. Research uses a *scout* for each permitted source. A scout is a kagent worker with its own prompt and limited search tools.
 
 ## Architecture
 
-### High-Level Architecture
+![Flo request paths through kagent, the Research proxy, generator and scouts](assets/flo-runtime.svg)
 
-![High-Level Architecture](assets/indexing.svg)
+The [gateway](docs-agent-mcp/charts/gateway-guardrails/templates/virtualservice.yaml) checks session tokens and limits public A2A routes to the widget agents. kagent manages sessions and executes tools. Only the Research orchestrator sends model calls through the proxy. Its scouts use the generator directly, avoiding a recursive trip through the orchestrator.
 
-### Data Flow
+### How a Research turn chooses tools
 
-![Data Flow](assets/querying.svg)
+```mermaid
+flowchart TD
+    A[Research turn] --> B[Filter advertised tools by permission]
+    B --> C{CPU routing enabled?}
+    C -->|Yes| D{Usable decision?}
+    C -->|No| E[Generator selects permitted tools]
+    D -->|No or timeout| E
+    D -->|Yes| F[Apply routing policy]
+    E --> G[Validate proposed calls]
+    F --> G
+    G -->|Approved| H[kagent runs scoped scouts]
+    H --> I[Generate answer from evidence]
+    G -->|No retrieval needed| J[Answer directly]
+    I --> K{Visible answer?}
+    K -->|Yes| L[Return answer and available citations]
+    K -->|Empty eligible response| M[Retry once without tools]
+    M --> N[Return answer or explicit failure]
+```
+
+The CPU router is a self-hosted lexical classifier. It scores source choices. The proxy enforces permissions even when the classifier abstains or times out. Web access also requires a configured Web worker and an explicit request.
+
+| What to review | Start here |
+| --- | --- |
+| Which tools can run? | [Permissions](flo_decision/permissions.py) and [routing policy](flo_decision/routing_policy.py) |
+| What happens if a model returns no answer? | [Proxy](deploy/platform/flo-proxy/flo_runtime_proxy.py) and [regression tests](tests/flo_decision/test_proxy.py) |
+| Which components get deployed? | [Helm values](docs-agent-mcp/charts/docs-agent/values.yaml) and [controller installation](docs-agent-mcp/terraform/kagent.tf) |
+
+### How the index stays separate from serving
+
+```mermaid
+flowchart LR
+    A[Docs, code and issues] --> B[Kubeflow Pipelines]
+    B --> C[Parse and embed]
+    C --> D[(Milvus)]
+    E[MCP search] --> F[TEI query embedding]
+    F --> D
+    D --> G[Ranked passages and citations]
+```
+
+Updating routing rules does not require rebuilding the index. For a local check, run `python tests/eval/flo_routing.py --details`. This checks first-tool selection. Use the [runtime guide](docs/flo-research.md) for answer verification and rollback.
 
 ## RAG v4
 
@@ -80,6 +107,8 @@ Full architecture, eval numbers, and artifact trail:
 | Milvus infra | `docs-agent-mcp/terraform/milvus.tf` |
 
 ## Prerequisites
+
+> For the current kagent installation, follow the [runtime guide](docs/flo-research.md). The standalone servers and installation examples below describe the legacy deployment.
 
 - Kubernetes cluster (1.20+)
 - Helm 3.x

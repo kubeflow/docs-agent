@@ -86,6 +86,7 @@ resource "kubernetes_secret" "session_issuer_key" {
 resource "helm_release" "gateway_guardrails" {
   name      = "gateway-guardrails"
   chart     = "${path.module}/../charts/gateway-guardrails"
+  version   = yamldecode(file("${path.module}/../charts/gateway-guardrails/Chart.yaml")).version
   namespace = var.namespace_docs_agent
 
   values = [

@@ -31,7 +31,7 @@ Token in the title maps to one `area/*` label. Aliases live in
 | `mcp` | `area/mcp` | `docs-agent-mcp/mcp-server/server.py` |
 | `pipelines` | `area/pipelines` | `docs-agent-mcp/pipelines/` |
 | `frontend` | `area/frontend` | `frontend/docs_scripts/chatbot.js` |
-| `kagent` | `area/kagent` | `docs-agent-mcp/manifests/kagent/setup.yaml` |
+| `kagent` | `area/kagent` | `docs-agent-mcp/charts/docs-agent/templates/kagent.yaml` |
 | `gateway` | `area/gateway` | `docs-agent-mcp/charts/gateway-guardrails/` |
 | `terraform` | `area/terraform` | `docs-agent-mcp/terraform/` |
 | `embeddings` | `area/embeddings` | `docs-agent-mcp/mcp-server/embeddings_client.py` |

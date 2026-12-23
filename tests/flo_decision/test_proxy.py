@@ -1,4 +1,4 @@
-"""flo_mandate_proxy against a fake streaming upstream and a fake Decision, via the OpenAI client.
+"""flo_runtime_proxy against a fake streaming upstream and a fake Decision, via the OpenAI client.
 
 Mirrors what kagent/ADK sends: full history every call, stream=True, tool_choice auto,
 four Agent-as-tool scouts plus ask_user.
@@ -148,12 +148,12 @@ class FakeRouter:
         return DecisionResult(True, 120.0, 200, self.body)
 
 
-def router_answers(category="docs", **noul):
-    from flo_decision.questions import NOUL_KEYS
+def router_answers(category="docs", **scores):
+    from flo_decision.routing_signals import SIGNAL_KEYS
 
-    base = {k: 0.1 for k in NOUL_KEYS}
-    base.update({"needs_retrieval": 0.95, "docs_fully_answers": 0.8}, **noul)
-    answers = {k: {"noul": v} for k, v in base.items()}
+    base = {k: 0.1 for k in SIGNAL_KEYS}
+    base.update({"needs_retrieval": 0.95, "docs_fully_answers": 0.8}, **scores)
+    answers = {k: {"score": v} for k, v in base.items()}
     answers["category"] = {"choice": category, "probabilities": {category: 0.9}}
     return {"answers": answers}
 
@@ -164,7 +164,7 @@ def env(monkeypatch):
     monkeypatch.setenv("UPSTREAM", up.url)
     monkeypatch.setenv("ENABLE_DECISIONS", "true")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
-    proxy = importlib.reload(importlib.import_module("flo_mandate_proxy"))
+    proxy = importlib.reload(importlib.import_module("flo_runtime_proxy"))
     router = FakeRouter()
     proxy._router = router
     srv = ThreadingHTTPServer(("127.0.0.1", 0), proxy.Handler)
@@ -205,7 +205,7 @@ SYSTEM = {"role": "system", "content": "short orch system"}
 
 
 def test_upstream_required_and_absent_from_startup_logs(monkeypatch, capsys):
-    proxy = importlib.import_module("flo_mandate_proxy")
+    proxy = importlib.import_module("flo_runtime_proxy")
     monkeypatch.setattr(proxy, "UPSTREAM", "")
     with pytest.raises(SystemExit, match="UPSTREAM must be configured"):
         proxy.main()
@@ -451,7 +451,7 @@ def test_denied_output_never_becomes_a_tool(env):
 
 
 def test_mixed_evidence():
-    from flo_mandate_proxy import lane_packets, is_weak
+    from flo_runtime_proxy import lane_packets, is_weak
 
     messages = [
         {"role": "user", "content": "help"},

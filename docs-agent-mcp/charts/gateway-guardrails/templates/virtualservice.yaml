@@ -46,18 +46,20 @@ spec:
               number: 8000
     {{- end }}
     {{- end }}
-    # A2A streaming only. kagent-ui also serves its admin API (/api/agents,
-    # /api/sessions, ...) without auth, so there is deliberately no catch-all:
-    # any other path gets a 404 from the gateway. A regex rather than a prefix:
-    # Envoy routes on the raw path, and kagent-ui decodes %2F after routing, so
-    # /a2a/..%2fapi/sessions would otherwise escape to the admin API. Envoy
-    # resolves plain ../ before matching. The deadline covers the whole
-    # streamed generation.
+    # kagent-ui serves all namespaces, internal scouts and admin endpoints.
+    # Keep matches exact so a session cannot address other agents or pass
+    # arbitrary suffixes to a backend that decodes the path after routing.
     - name: agent-stream
       match:
+        {{- range $agent := list "kubeflow-docs-agent" "kubeflow-docs-agent-think" "kubeflow-debug-agent" "flo-research" }}
+        {{- range $prefix := list "/a2a" "/api/a2a" }}
+        {{- range $suffix := list "" "/" "/.well-known/agent.json" "/.well-known/agent-card.json" }}
         - uri:
-            regex: "/(api/)?a2a/[A-Za-z0-9._~/-]+"
-          {{- with include "gateway-guardrails.tlsPortMatch" . }}{{ . | nindent 10 }}{{- end }}
+            exact: {{ printf "%s/%s/%s%s" $prefix $.Values.namespaces.docsAgent $agent $suffix | quote }}
+          {{- with include "gateway-guardrails.tlsPortMatch" $ }}{{ . | nindent 10 }}{{- end }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
       {{- include "gateway-guardrails.corsPolicy" . | nindent 6 }}
       # kagent-ui answers with `access-control-allow-origin: *`. Drop its CORS
       # headers so only corsPolicy (the allowed origins) decides.

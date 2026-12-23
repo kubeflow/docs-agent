@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
-from flo_decision.questions import LANES
+from flo_decision.routing_signals import LANES
 
 
 def flag(name: str, default: str = "false") -> bool:
@@ -39,7 +39,7 @@ def scores_to_answers(scores):
     if not math.isclose(sum(scores.values()), 1.0, abs_tol=1e-5):
         raise ValueError("invalid total")
     answers = {"category": {"choice": max(scores, key=scores.get), "probabilities": scores}}
-    answers.update({"need_" + lane: {"noul": score} for lane, score in scores.items()})
+    answers.update({"need_" + lane: {"score": score} for lane, score in scores.items()})
     return {"answers": answers}
 
 

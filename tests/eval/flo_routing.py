@@ -8,7 +8,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from flo_decision.client import scores_to_answers  # noqa: E402
-from flo_decision.compose import build_mandate, parse_answers  # noqa: E402
+from flo_decision.routing_policy import build_mandate, parse_answers  # noqa: E402
 from flo_decision.hints import lane_hints  # noqa: E402
 from flo_decision.model import classify  # noqa: E402
 

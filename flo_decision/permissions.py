@@ -4,7 +4,7 @@ import os
 import re
 
 from flo_decision.client import flag
-from flo_decision.questions import LANES
+from flo_decision.routing_signals import LANES
 
 NAMESPACE = os.getenv("POD_NAMESPACE", "docs-agent").replace("-", "_")
 LANE_FN_RE = re.compile(rf"^(?:{re.escape(NAMESPACE)}__NS__)?flo_(docs|issues|code|web)_worker$")

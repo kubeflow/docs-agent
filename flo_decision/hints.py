@@ -1,7 +1,6 @@
 """Deterministic lane hints from the user text (stdlib only).
 
-Explicit corpus mentions and pasted incidents are cheap to detect exactly; Decision Nouls miss
-some of them (e.g. "After checking GitHub issues ..." scored need_issues 0.18 on hard-08).
+Explicit source names and incident descriptions supplement the router scores.
 """
 
 from __future__ import annotations

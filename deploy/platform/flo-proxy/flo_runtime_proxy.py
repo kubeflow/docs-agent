@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Flo mandate proxy: optional CPU model selects scouts; Gemma (think-on) fills params and answers.
+"""Flo runtime proxy: optional CPU model selects scouts; the generator fills parameters and answers.
 
-Sits on the `flo-research-model` ModelConfig baseUrl in front of the Gemma endpoint. kagent/ADK
+Sits on the `flo-research-model` ModelConfig baseUrl in front of the generator endpoint. kagent/ADK
 replays the whole session on every model call and always streams, so the mandate is re-applied
 on every call of a turn from a cache keyed by the turn prefix. Stdlib only.
 """
@@ -27,10 +27,10 @@ sys.path.insert(0, os.environ.get("FLO_DECISION_PATH", "/app"))
 
 from flo_decision.client import DecisionsClient, flag
 from flo_decision.permissions import LANE_FN_RE, permitted_tools  # noqa: E402
-from flo_decision.compose import build_mandate, parse_answers  # noqa: E402
+from flo_decision.routing_policy import build_mandate, parse_answers  # noqa: E402
 from flo_decision.hints import lane_hints  # noqa: E402
-from flo_decision.strip import SourceStripper, strip_sources  # noqa: E402
-from flo_decision.questions import LANES  # noqa: E402
+from flo_decision.source_filter import SourceStripper, strip_sources  # noqa: E402
+from flo_decision.routing_signals import LANES  # noqa: E402
 from flo_decision.turn import deterministic_request, entities, render, split_web_chip, synth_pins  # noqa: E402
 
 UPSTREAM = os.environ.get("UPSTREAM", "").strip().rstrip("/")
@@ -56,7 +56,7 @@ def log(event: str, **fields: Any) -> None:
     print(json.dumps({"ts": round(time.time(), 3), "event": event, **fields}), flush=True)
 
 
-def ns_ms(start: int, end: int) -> float:
+def elapsed_ms(start: int, end: int) -> float:
     return round((end - start) / 1e6, 1)
 
 
@@ -82,8 +82,8 @@ class Tracer:
         body = {
             "resourceSpans": [
                 {
-                    "resource": {"attributes": [_attr("service.name", "flo-mandate-proxy")]},
-                    "scopeSpans": [{"scope": {"name": "flo-mandate-proxy"}, "spans": spans}],
+                    "resource": {"attributes": [_attr("service.name", "flo-runtime-proxy")]},
+                    "scopeSpans": [{"scope": {"name": "flo-runtime-proxy"}, "spans": spans}],
                 }
             ]
         }
@@ -158,7 +158,7 @@ def last_user_index(messages: list[dict[str, Any]]) -> int:
     return -1
 
 
-def lane_fn_map(tools: list[dict[str, Any]]) -> dict[str, str]:
+def tool_names_by_lane(tools: list[dict[str, Any]]) -> dict[str, str]:
     out: dict[str, str] = {}
     for t in tools or []:
         name = (t.get("function") or {}).get("name", "")
@@ -263,14 +263,14 @@ def is_weak(packet: dict[str, Any]) -> bool:
     return not packet.get("findings") or conf == "low" or (conf != "high" and bool(packet.get("gaps")))
 
 
-def should_escalate_web(messages: list[dict[str, Any]], uidx: int, fn: dict[str, str], called: list[str],
+def should_escalate_web(messages: list[dict[str, Any]], user_message_index: int, fn: dict[str, str], called: list[str],
                         rounds: int, mandate: dict[str, Any]) -> bool:
     """Every local lane came back weak and web has not run: one web round before answering."""
     if not ESCALATE_WEB or "web" not in fn or "web" in called or rounds >= MAX_ACT_ROUNDS:
         return False
     if not mandate.get("required"):
         return False
-    packets = lane_packets(messages, uidx)
+    packets = lane_packets(messages, user_message_index)
     return bool(packets) and all(is_weak(pk) for pk in packets.values())
 
 
@@ -294,12 +294,12 @@ def turn_key(messages: list[dict[str, Any]], user_idx: int) -> str:
 # --------------------------------------------------------------------------- decision
 
 
-def decide(user_text: str, chip: bool, prev_q: str | None, prev_lanes: list[str], trace: tuple[str, str | None]) -> dict[str, Any]:
+def decide(user_text: str, chip: bool, previous_query: str | None, previous_lanes: list[str], trace: tuple[str, str | None]) -> dict[str, Any]:
     state: dict[str, Any] = {"user_query": user_text}
-    if prev_q:
-        state["previous_user_query"] = prev_q
-    if prev_lanes:
-        state["previous_lanes"] = prev_lanes
+    if previous_query:
+        state["previous_user_query"] = previous_query
+    if previous_lanes:
+        state["previous_lanes"] = previous_lanes
     t0 = time.time_ns()
     if _router is None:
         res_ok, ms, status, body, err = False, 0.0, None, None, "no_client"
@@ -319,18 +319,18 @@ def decide(user_text: str, chip: bool, prev_q: str | None, prev_lanes: list[str]
         make_span(
             trace[0], trace[1], "flo.router.decide", t0, t1,
             {
-                "flo.router.follow_up": bool(prev_q),
+                "flo.router.follow_up": bool(previous_query),
                 "flo.router.error": err,
                 "flo.router.latency_ms": round(ms, 1),
                 "flo.router.status": status if status is not None else -1,
                 "flo.router.model": _router.model if _router else None,
                 "flo.router.category": (parsed or {}).get("pred_category"),
-                "flo.router.composed": (parsed or {}).get("pred_cats_noul"),
+                "flo.router.composed": (parsed or {}).get("selected_categories"),
                 "flo.mandate.required": mandate["required"],
                 "flo.mandate.optional": mandate["optional"],
                 "flo.mandate.source": mandate["source"],
 
-                "flo.router.signals": (parsed or {}).get("noul_raw"),
+                "flo.router.signals": (parsed or {}).get("signal_scores"),
             },
             error=not res_ok,
         )
@@ -340,14 +340,14 @@ def decide(user_text: str, chip: bool, prev_q: str | None, prev_lanes: list[str]
     return mandate
 
 
-def get_mandate(key: str, user_text: str, chip: bool, prev_q: str | None, prev_lanes: list[str],
+def get_mandate(key: str, user_text: str, chip: bool, previous_query: str | None, previous_lanes: list[str],
                 called: list[str], trace: tuple[str, str | None]) -> dict[str, Any]:
     with _cache_lock:
         m = _cache.get(key)
         if called and m is not None and time.monotonic() < m[0]:
             _cache.move_to_end(key)
             return m[1]
-    m = decide(user_text, chip, prev_q, prev_lanes, trace)
+    m = decide(user_text, chip, previous_query, previous_lanes, trace)
     if called and m["source"] != "fallback":
         # Cache miss mid-turn (restart / other replica): never re-call or drop lanes already run.
         m = dict(m, required=list(dict.fromkeys(called + m["required"])))
@@ -525,7 +525,7 @@ def stream_act(
     remaining: list[str],
     fn: dict[str, str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """Live-forward Gemma reasoning/content; buffer tool_calls; validate/fill only after [DONE]."""
+    """Stream generator reasoning and content; buffer tool_calls; validate/fill only after [DONE]."""
     meta: dict[str, Any] = {}
     handler.start_sse()
     base = _sse_base(meta)
@@ -701,13 +701,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             try:
-                self.send_json(502, {"error": {"message": f"flo-mandate-proxy: {type(exc).__name__}"}})
+                self.send_json(502, {"error": {"message": f"flo-runtime-proxy: {type(exc).__name__}"}})
             except Exception:  # noqa: BLE001
                 pass
 
     # -- plain forwarding --------------------------------------------------
 
-    def fwd_headers(self) -> dict[str, str]:
+    def forwarded_headers(self) -> dict[str, str]:
         out = {}
         for h in ("Authorization", "traceparent", "tracestate"):
             if self.headers.get(h):
@@ -750,7 +750,7 @@ class Handler(BaseHTTPRequestHandler):
             ),
         }]
         try:
-            with upstream_call(self.path, retry, self.fwd_headers(), timeout=30) as response:
+            with upstream_call(self.path, retry, self.forwarded_headers(), timeout=30) as response:
                 result = collect_json(response)
             choice = result["raw"]["choices"][0]
             content = strip_sources(result["content"]) if choice.get("finish_reason") == "stop" else ""
@@ -767,7 +767,7 @@ class Handler(BaseHTTPRequestHandler):
     def forward_answer(self, body, allowed=None, called=None, user_text=""):
         """Forward a text-producing round with source/citation markup removed from content."""
         try:
-            resp = upstream_call(self.path, body, self.fwd_headers())
+            resp = upstream_call(self.path, body, self.forwarded_headers())
         except urllib.error.HTTPError as e:
             self.stream_back(e, e.code)
             return
@@ -867,38 +867,38 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_chat(self, body: dict[str, Any]) -> None:
         messages = body.get("messages") or []
-        uidx = last_user_index(messages)
-        if uidx < 0:
+        user_message_index = last_user_index(messages)
+        if user_message_index < 0:
             return self.send_json(400, {"error": "missing user message"})
         for key in ("functions", "function_call", "tools_choice", "tool_choice"):
             body.pop(key, None)
         trace = Tracer.parent(self.headers.get("traceparent"))
         t_start = time.time_ns()
-        raw_user = text_of(messages[uidx].get("content"))
+        raw_user = text_of(messages[user_message_index].get("content"))
         user_text, chip = split_web_chip(raw_user)
-        called = called_lanes(messages, uidx)
-        prev_q, prev_lanes = previous_turn(messages, uidx)
+        called = called_lanes(messages, user_message_index)
+        previous_query, previous_lanes = previous_turn(messages, user_message_index)
         tools = permitted_tools(body.get("tools") or [], chip)
-        fn = lane_fn_map(tools)
+        fn = tool_names_by_lane(tools)
         body["tools"] = tools
-        key = turn_key(messages, uidx)
+        key = turn_key(messages, user_message_index)
         if not ENABLE_DECISIONS or not fn:
-            return self.llm_select(body, fn, called, user_text, act_rounds(messages, uidx))
+            return self.select_tools_with_llm(body, fn, called, user_text, act_rounds(messages, user_message_index))
 
         if CHITCHAT_RE.match(user_text) and not chip:
             mandate = {"required": [], "optional": [], "primary": "none", "web_reason": None,
                        "signals": {}, "source": "chitchat_rule"}
         else:
-            mandate = get_mandate(key, user_text, chip, prev_q, prev_lanes, called, trace)
+            mandate = get_mandate(key, user_text, chip, previous_query, previous_lanes, called, trace)
 
         if mandate["source"] == "fallback":
-            return self.llm_select(body, fn, called, user_text, act_rounds(messages, uidx))
+            return self.select_tools_with_llm(body, fn, called, user_text, act_rounds(messages, user_message_index))
 
         mandate = dict(mandate, required=[x for x in mandate["required"] if x in fn],
                        optional=[x for x in mandate["optional"] if x in fn])
         if not mandate["required"] and mandate["primary"] != "none":
-            return self.llm_select(body, fn, called, user_text, act_rounds(messages, uidx))
-        rounds = act_rounds(messages, uidx)
+            return self.select_tools_with_llm(body, fn, called, user_text, act_rounds(messages, user_message_index))
+        rounds = act_rounds(messages, user_message_index)
         remaining = [lane for lane in mandate["required"] if lane not in called and lane in fn]
         if not mandate["required"]:
             phase = "none" if not called else "synth"
@@ -907,13 +907,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             phase = "synth"
         escalated = False
-        if phase == "synth" and should_escalate_web(messages, uidx, fn, called, rounds, mandate):
+        if phase == "synth" and should_escalate_web(messages, user_message_index, fn, called, rounds, mandate):
             mandate = dict(mandate, required=list(called) + ["web"], optional=[], web_reason="weak_evidence")
             remaining, phase, escalated = ["web"], "act", True
 
-        pins = synth_pins(lane_packets(messages, uidx)) if phase == "synth" else ""
+        pins = synth_pins(lane_packets(messages, user_message_index)) if phase == "synth" else ""
         new_messages = list(messages)
-        new_messages[uidx] = dict(messages[uidx], content=render(user_text, mandate, fn, called, phase, pins))
+        new_messages[user_message_index] = dict(messages[user_message_index], content=render(user_text, mandate, fn, called, phase, pins))
         out = dict(body, messages=new_messages)
 
         span_attrs = {
@@ -930,7 +930,7 @@ class Handler(BaseHTTPRequestHandler):
             t_fwd = time.time_ns()
             self.forward_answer(out, called=called)
             log("mandate_phase", phase=phase, called=called, required=mandate["required"],
-                pre_ms=ns_ms(t_start, t_fwd), synth_ms=ns_ms(t_fwd, time.time_ns()))
+                pre_ms=elapsed_ms(t_start, t_fwd), synth_ms=elapsed_ms(t_fwd, time.time_ns()))
             return
 
         allowed_lanes = remaining + [lane for lane in mandate["optional"] if lane not in called and lane in fn]
@@ -940,7 +940,7 @@ class Handler(BaseHTTPRequestHandler):
         want_stream = bool(body.get("stream"))
 
         t_pre = time.time_ns()
-        resp = upstream_call(self.path, out, self.fwd_headers())
+        resp = upstream_call(self.path, out, self.forwarded_headers())
         t_ttfb = time.time_ns()
 
         if want_stream:
@@ -959,10 +959,10 @@ class Handler(BaseHTTPRequestHandler):
             t_first = extra.get("t_first_thought")
             t_done = extra.get("t_done") or time.time_ns()
             t_val = extra.get("t_val") or time.time_ns()
-            first_thought_ms = ns_ms(t_ttfb, t_first) if t_first else None
+            first_thought_ms = elapsed_ms(t_ttfb, t_first) if t_first else None
             drain_ms = 0.0
-            gemma_ms = ns_ms(t_pre, t_done)
-            validate_ms = ns_ms(t_done, t_val)
+            generator_ms = elapsed_ms(t_pre, t_done)
+            validate_ms = elapsed_ms(t_done, t_val)
         else:
             collected = collect_json(resp)
             t_drain = time.time_ns()
@@ -981,9 +981,9 @@ class Handler(BaseHTTPRequestHandler):
             t_val = time.time_ns()
             json_tool_calls(self, meta, collected, kept)
             first_thought_ms = None
-            drain_ms = ns_ms(t_ttfb, t_drain)
-            gemma_ms = ns_ms(t_pre, t_drain)
-            validate_ms = ns_ms(t_drain, t_val)
+            drain_ms = elapsed_ms(t_ttfb, t_drain)
+            generator_ms = elapsed_ms(t_pre, t_drain)
+            validate_ms = elapsed_ms(t_drain, t_val)
 
         model_lanes = [k["lane"] for k in kept if k["lane"] not in filled]
         optional_taken = [lane for lane in model_lanes if lane in mandate["optional"]]
@@ -995,8 +995,8 @@ class Handler(BaseHTTPRequestHandler):
             "flo.mandate.model_lanes": model_lanes,
             "flo.mandate.optional_taken": optional_taken,
             "flo.mandate.text_before_calls": bool((collected.get("content") or "").strip()),
-            "flo.mandate.pre_ms": ns_ms(t_start, t_pre),
-            "flo.mandate.ttfb_ms": ns_ms(t_pre, t_ttfb),
+            "flo.mandate.pre_ms": elapsed_ms(t_start, t_pre),
+            "flo.mandate.ttfb_ms": elapsed_ms(t_pre, t_ttfb),
             "flo.mandate.drain_ms": drain_ms,
             "flo.mandate.validate_ms": validate_ms,
             "flo.mandate.first_thought_ms": first_thought_ms,
@@ -1006,12 +1006,12 @@ class Handler(BaseHTTPRequestHandler):
         t_emit = time.time_ns()
         log("mandate_act", kept=[k["lane"] for k in kept], filled=filled,
             optional_taken=optional_taken, problems=problems, escalated=escalated,
-            pre_ms=ns_ms(t_start, t_pre), ttfb_ms=ns_ms(t_pre, t_ttfb),
-            drain_ms=drain_ms, gemma_ms=gemma_ms, first_thought_ms=first_thought_ms,
-            validate_ms=validate_ms, emit_ms=ns_ms(t_val, t_emit),
-            act_ms=ns_ms(t_start, t_emit))
+            pre_ms=elapsed_ms(t_start, t_pre), ttfb_ms=elapsed_ms(t_pre, t_ttfb),
+            drain_ms=drain_ms, generator_ms=generator_ms, first_thought_ms=first_thought_ms,
+            validate_ms=validate_ms, emit_ms=elapsed_ms(t_val, t_emit),
+            act_ms=elapsed_ms(t_start, t_emit))
 
-    def llm_select(self, body, fn, called, user_text, rounds):
+    def select_tools_with_llm(self, body, fn, called, user_text, rounds):
         """Keep the system prompt. Restrict both offered and returned tools."""
         allowed = {lane: name for lane, name in fn.items() if lane not in called and rounds < MAX_ACT_ROUNDS}
         if allowed:

@@ -7,12 +7,79 @@ returns them to kagent. kagent runs the workers and supplies their evidence on t
 next model call. Workers call the generator directly. Docs and Debug keep their
 original routes. No session database or queue is required.
 
+## Request and failure boundaries
+
+![Request paths for Docs, Debug and Research](../assets/flo-runtime.svg)
+
+```mermaid
+sequenceDiagram
+    participant K as kagent
+    participant P as Runtime proxy
+    participant C as CPU router
+    participant G as Generator
+    participant S as Scout
+    K->>P: Research turn and advertised tools
+    P->>P: Restrict tools to the permitted set
+    opt Decisions enabled
+        P->>C: Query and previous local scout names
+        C-->>P: Scores or abstention
+    end
+    P->>G: Supply allowed tools and applicable policy
+    G-->>P: Proposed calls
+    P-->>K: Validated calls
+    K->>S: Run permitted worker
+    S-->>K: Evidence, citations and gaps
+    K->>P: Continue the same turn with evidence
+    P->>G: Synthesize answer
+    G-->>P: Model output
+    opt Eligible empty synthesis
+        P->>G: One retry with tools removed
+        G-->>P: Final response
+    end
+    P-->>K: Visible text or explicit failure
+```
+
+This example follows one scout. A turn can also finish without retrieval.
+The proxy checks the current tool list again on each model call. Web access
+requires an advertised Web scout, server permission and a request signal.
+Treat the widget signal as untrusted. It cannot grant server permission.
+
+| Symptom | First check | Expected behavior |
+| --- | --- | --- |
+| Router is unavailable | Decision status and latency | Generator chooses among permitted tools only |
+| A scout has no useful results | Returned evidence and gaps | Use supported findings and explain missing evidence |
+| A completed turn has no visible text | Final artifact and synthesis retry | One eligible retry without tools, then an explicit failure. The staging gate rejects missing text and the failure response |
+| A follow-up uses the wrong source | Previous tool names and current intent | Explicit incidents and source requests take precedence over short follow-up hints |
+
+## Deployment ownership
+
+Terraform installs the controller and CRDs at the same configured version.
+The [application chart](../docs-agent-mcp/charts/docs-agent/templates/research.yaml)
+owns the proxy and optional services. The [agent template](../docs-agent-mcp/charts/docs-agent/templates/kagent.yaml)
+connects the orchestrator to `flo-research-model` and scouts to `flo-worker`.
+Keep the direct worker model separate from the proxy to prevent recursion.
+
+The [gateway chart](../docs-agent-mcp/charts/gateway-guardrails/templates/virtualservice.yaml)
+matches only Docs, Docs with thinking, Debug and Research in the configured
+namespace. The public route accepts their A2A request and discovery paths.
+Scouts stay internal. Before upgrading, inventory any custom public agents and
+paths. Add each intended public route explicitly and test it. Apply the gateway
+restriction before exposing Research in an existing installation.
+
+The gateway and application charts install independently. The gateway accepts
+the `flo-research` name even if this release has Research disabled. Check who
+owns any existing agent with that name before applying the gateway chart.
+In a default-deny mesh, verify the orchestrator can reach the proxy, the proxy
+can reach the generator and optional decision service, and the Web scout can
+reach Web MCP when enabled. Keep those services internal. Check a real session
+through ingress before switching on the widget.
+
 ## Local verification
 
 Run from the repository root with Python 3.11 or 3.12, Helm 3, Terraform and Docker.
 
     python -m pip install -r requirements-test.txt
-    python -m pytest -q tests/flo_decision tests/test_citations.py tests/test_widget_markdown.py
+    python -m pytest -q tests/flo_decision tests/test_citations.py tests/test_widget_markdown.py tests/test_gateway_routes.py tests/eval/test_research_answer_stream.py
     python tests/eval/flo_routing.py --details
     python tests/eval/flo_routing.py --query-only
     terraform -chdir=docs-agent-mcp/terraform fmt -check -recursive
@@ -77,8 +144,7 @@ one failed scout and a request with no evidence. Compare permitted tool names,
 URLs, citations, answer quality and latency with identical inputs in both modes.
 Verify that the web-disabled path makes no web requests and a missing classifier
 logs a fallback without losing the system prompt. Confirm traces omit sensitive
-data throughout the actual collector pipeline. Run the maintainer evaluation
-with a judge from a different family. No re-ingest is required by this change.
+data throughout the actual collector pipeline. Use a private evaluation with a judge from a different family. The repository PR evaluation publishes traces, so keep it disabled for private runs. No re-ingest is required by this change.
 
 ## Add or change a scout
 

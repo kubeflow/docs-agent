@@ -1,4 +1,4 @@
-name: Flo Research checks
+name: Flo Research runtime checks
 on:
   pull_request:
     paths:
@@ -6,9 +6,13 @@ on:
       - "flo_decision/**"
       - "docs-agent-mcp/charts/docs-agent/**"
       - "docs-agent-mcp/terraform/**"
+      - "docs-agent-mcp/charts/gateway-guardrails/**"
+      - "tests/test_gateway_routes.py"
+      - "tests/eval/test_research_answer_stream.py"
+      - "tests/eval/flo_research_e2e.py"
       - "tests/flo_decision/**"
       - "tests/eval/flo_routing.py"
-      - ".github/workflows/flo-v1.yaml"
+      - ".github/workflows/flo-runtime.yaml"
 permissions:
   contents: read
 jobs:
@@ -26,13 +30,13 @@ jobs:
       - name: Test routing, proxy and release combinations
         run: |
           python -m pip install -r requirements-test.txt
-          python -m pytest -q tests/flo_decision
+          python -m pytest -q tests/flo_decision tests/test_gateway_routes.py tests/eval/test_research_answer_stream.py
           python tests/eval/flo_routing.py
       - name: Build local images without publishing
         run: |
           docker build -t flo-runtime:check -f deploy/platform/flo-proxy/Dockerfile .
           docker build -t flo-web:check -f deploy/platform/flo-web-mcp/Dockerfile .
-          docker run --rm --network none flo-runtime:check python -c 'import flo_mandate_proxy, flo_decision.model'
+          docker run --rm --network none flo-runtime:check python -c 'import flo_runtime_proxy, flo_decision.model'
           docker run --rm --network none flo-web:check python -c 'import server'
   terraform:
     runs-on: ubuntu-latest

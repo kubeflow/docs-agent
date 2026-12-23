@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from demo_e2e_suite import is_thought_part  # noqa: E402
+from flo_research_e2e import is_thought_part  # noqa: E402
 
 
 def test_thought_flag_on_part():
@@ -24,7 +24,7 @@ def test_answer_text_is_not_thought():
 
 
 def test_visible_answer_skips_thoughts_and_duplicate_final():
-    from demo_e2e_suite import artifact_answer_delta, visible_answer_delta
+    from flo_research_e2e import artifact_answer_delta, visible_answer_delta
 
     thought_ev = {
         "kind": "status-update",

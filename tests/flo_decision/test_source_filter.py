@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from flo_decision.strip import SourceStripper, strip_sources
+from flo_decision.source_filter import SourceStripper, strip_sources
 
 ANSWER = (
     "Based on the scout results, no matching GitHub issue was found.\n"

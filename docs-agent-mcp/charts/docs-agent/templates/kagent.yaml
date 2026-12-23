@@ -21,6 +21,10 @@ stringData:
 {{- end }}
 {{- range $models }}
 {{- if and (eq .name "flo-worker") (not $research) }}{{ continue }}{{ end }}
+{{- if has .name $modelNames }}{{ fail (printf "duplicate model configuration %s" .name) }}{{ end }}
+{{- if and (eq .name "flo-worker") (regexMatch `(?i)^https?://flo-proxy([.:/]|$)` (.baseUrl | trim)) }}
+{{- fail "flo-worker must connect directly to the generator" }}
+{{- end }}
 {{- $modelNames = append $modelNames .name }}
 apiVersion: kagent.dev/v1alpha2
 kind: ModelConfig
@@ -70,7 +74,11 @@ spec:
 {{- range $role, $agent := .Values.kagent.agents }}
 {{- if and (or (hasSuffix "Worker" $role) (eq $role "research")) (not $research) }}{{ continue }}{{ end }}
 {{- if and (eq $role "webWorker") (not $web) }}{{ continue }}{{ end }}
+{{- if not (kindIs "bool" $agent.enabled) }}{{ fail (printf "kagent.agents.%s.enabled must be boolean" $role) }}{{ end }}
 {{- if $agent.enabled }}
+{{- if and (eq $role "research") (ne $agent.modelConfig "flo-research-model") }}
+{{- fail "Research must use flo-research-model through the proxy" }}
+{{- end }}
 {{- if and (hasSuffix "Worker" $role) (ne $agent.modelConfig "flo-worker") }}
 {{- fail "Research workers must use the direct flo-worker model" }}
 {{- end }}
