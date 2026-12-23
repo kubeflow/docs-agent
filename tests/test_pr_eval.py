@@ -3,6 +3,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 EVAL_DIR = Path(__file__).parent / "eval"
 sys.path.insert(0, str(EVAL_DIR))
 
@@ -178,16 +180,64 @@ def test_report_marks_cases_that_are_unstable_on_main():
 
 def test_main_runs_twice_only_when_asked(monkeypatch, capsys):
     calls = []
-    monkeypatch.setattr(pr_eval.se, "evaluate", lambda ns, rev, run_prefix: calls.append((ns, rev)) or {"rows": []})
+    monkeypatch.setattr(
+        pr_eval.se, "evaluate", lambda ns, rev, **kw: calls.append((ns, rev, kw["stop_at"])) or {"rows": []}
+    )
+    monkeypatch.setattr(pr_eval, "STARTED", 1000)
+    monkeypatch.setattr(pr_eval, "JOB_TIMEOUT", 5400)
     monkeypatch.setattr(pr_eval, "REPEAT_MAIN", False)
     assert pr_eval.repeat_main("1234567") is None and calls == []
     monkeypatch.setattr(pr_eval, "REPEAT_MAIN", True)
     assert pr_eval.repeat_main("1234567") == {"rows": []}
-    assert calls == [(pr_eval.BASELINE_NS, "1234567")]
+    assert calls == [(pr_eval.BASELINE_NS, "1234567", 1000 + 5400 - pr_eval.REPORT_RESERVE)]
 
     def broken(*_args, **_kwargs):
         raise OSError("langfuse down")
 
     monkeypatch.setattr(pr_eval.se, "evaluate", broken)
     assert pr_eval.repeat_main("1234567") is None  # the report is still posted
-    assert "second run of main failed" in capsys.readouterr().err
+    assert "second run of main dropped" in capsys.readouterr().err
+
+
+def test_pr_is_evaluated_before_main_is_repeated(monkeypatch):
+    order = []
+
+    def evaluate(ns, _rev, run_prefix="", stop_at=None):
+        order.append(ns)
+        if stop_at is not None:
+            raise TimeoutError("out of time")
+        return {"summary": summary(), "rows": [row("a")], "recorded": {}}
+
+    posted = []
+    monkeypatch.setattr(pr_eval, "PR_NUMBER", "7")
+    monkeypatch.setattr(pr_eval, "HEAD_SHA", "abcdef12")
+    monkeypatch.setattr(pr_eval, "REPEAT_MAIN", True)
+    monkeypatch.setattr(pr_eval.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(pr_eval, "wait_for_preview", lambda: None)
+    monkeypatch.setattr(pr_eval, "baseline_revision", lambda: "1234567")
+    monkeypatch.setattr(pr_eval, "langfuse_project_id", lambda: "")
+    monkeypatch.setattr(pr_eval, "release_preview", lambda: None)
+    monkeypatch.setattr(pr_eval, "comment", posted.append)
+    monkeypatch.setattr(pr_eval.se, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(pr_eval.se, "PUBLIC_TRACES", False)
+    monkeypatch.setattr(pr_eval.se, "evaluate", evaluate)
+    assert pr_eval.main() == 0
+    assert order == [pr_eval.BASELINE_NS, pr_eval.PREVIEW_NS, pr_eval.BASELINE_NS]
+    assert "### Flo eval: #7" in posted[0] and "main vs main" not in posted[0]
+
+
+def test_optional_run_stops_starting_cases_and_records_nothing(monkeypatch):
+    asked, recorded = [], []
+    case = {"id": "a", "agent": "docs", "q": "hi", "group": "g", "expect": {"type": "no_call"}}
+    out = {"error": None, "calls": [], "context": "", "answer": "hi", "latency": 1.0}
+    monkeypatch.setattr(pr_eval.se, "load_cases", lambda: [case | {"id": c} for c in "abcdef"])
+    monkeypatch.setattr(pr_eval.se, "git_context", lambda _r: {"sha": "1", "pr": None, "author": None, "url": None})
+    monkeypatch.setattr(pr_eval.se, "ask", lambda c, *_: asked.append(c["id"]) or out)
+    monkeypatch.setattr(pr_eval.se, "record", lambda *_: recorded.append(1) or {})
+    with pytest.raises(TimeoutError):
+        pr_eval.se.evaluate("ns", "1", stop_at=pr_eval.time.time() - 1)
+    assert asked == []
+    assert len(pr_eval.se.evaluate("ns", "1", stop_at=pr_eval.time.time() + 60)["rows"]) == 6
+    assert recorded == []
+    pr_eval.se.evaluate("ns", "1")
+    assert recorded == [1]

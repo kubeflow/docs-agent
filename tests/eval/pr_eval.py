@@ -32,8 +32,10 @@ Environment (besides staging_eval's):
                              the labels then stay until removed by hand or by the
                              /eval workflow after 3 hours.
   EVAL_LABEL                 default eval
-  REPEAT_MAIN                "1" runs main a second time and marks the cases whose verdict
-                             changed between the two runs of main (default off)
+  REPEAT_MAIN                "1" runs main a second time, after the PR, and marks the cases
+                             whose verdict changed between the two runs of main (default off)
+  JOB_TIMEOUT                the Job's activeDeadlineSeconds (default 5400); the second run
+                             of main is dropped when it would not leave time to report
   LANGFUSE_UI_URL            public Langfuse URL used in links
 """
 
@@ -64,6 +66,10 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 EVAL_LABEL = os.getenv("EVAL_LABEL", "eval")
 LANGFUSE_UI = os.getenv("LANGFUSE_UI_URL", "").rstrip("/")
 REPEAT_MAIN = os.getenv("REPEAT_MAIN", "") == "1"
+JOB_TIMEOUT = int(os.getenv("JOB_TIMEOUT", "5400"))
+# Kept free at the end of the Job: a case already running can take 300 s (agent) + 120 s (judge).
+REPORT_RESERVE = 900
+STARTED = time.time()
 MARKER = "<!-- flo-pr-eval -->"
 
 GROUNDED_RANK = {"yes": 2, "partial": 1, "no": 0}
@@ -348,13 +354,14 @@ def langfuse_project_id() -> str:
 
 
 def repeat_main(base_rev: str) -> dict | None:
-    """A second run of main. Optional, so a failure here must not lose the report."""
+    """A second run of main. Optional, so failing or running out of time must not lose the report."""
     if not REPEAT_MAIN:
         return None
+    stop_at = STARTED + JOB_TIMEOUT - REPORT_RESERVE
     try:
-        return se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main repeat ")
+        return se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main repeat ", stop_at=stop_at)
     except Exception as e:
-        print(f"warn: second run of main failed: {e}", file=sys.stderr)
+        print(f"warn: second run of main dropped: {e}", file=sys.stderr)
         return None
 
 
@@ -374,8 +381,8 @@ def main() -> int:
         # Recorded apart from the post-merge staging runs that promotions are judged on.
         se.ENVIRONMENT, se.PUBLIC_TRACES = "pr-eval", True
         base = se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main ")
-        repeat = repeat_main(base_rev)
         cand = se.evaluate(PREVIEW_NS, HEAD_SHA, run_prefix=f"pr-{PR_NUMBER} ")
+        repeat = repeat_main(base_rev)  # last, so it cannot take time from the required runs
         comment(render(PR_NUMBER, HEAD_SHA, base_rev, base, cand, langfuse_project_id(), repeat))
         return 0
     except (Exception, SystemExit) as e:
