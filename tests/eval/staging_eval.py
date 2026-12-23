@@ -33,6 +33,8 @@ Environment (defaults suit the in-cluster PostSync Job in docs-agent-staging):
                       judge input limits for the tool text and the answer (defaults 12000 and
                       4000 characters). The grounded judge sees longer inputs cut; the
                       faithfulness call gives them no score instead.
+  JUDGE_LOG           file to append every raw judge reply to, one JSON object per line, with
+                      what the judge was shown (default off; tests/eval/judge_check.py reads it)
   CONCURRENCY, LIMIT, DATASET_FILE
   ENVIRONMENT         Langfuse environment of the recorded runs (default staging)
   PUBLIC_TRACES       "1" marks the recorded traces public, so they open without a login
@@ -50,6 +52,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -73,6 +76,7 @@ FAITHFULNESS = os.getenv("FAITHFULNESS", "1") != "0"
 MAX_CLAIMS = 10
 JUDGE_CONTEXT_CHARS = int(os.getenv("JUDGE_CONTEXT_CHARS", "12000"))
 JUDGE_ANSWER_CHARS = int(os.getenv("JUDGE_ANSWER_CHARS", "4000"))
+JUDGE_LOG = os.getenv("JUDGE_LOG", "")
 CONCURRENCY = int(os.getenv("CONCURRENCY", "2"))
 LIMIT = int(os.getenv("LIMIT", "0"))
 DATASET_FILE = os.getenv("DATASET_FILE", str(Path(__file__).with_name("flo_eval_dataset.json")))
@@ -223,14 +227,25 @@ Rate strictly:
 Reply with JSON only: {{"grounded": "...", "answers": "...", "reason": "<one sentence>"}}"""
 
 
-def judge(case: dict, out: dict) -> dict | None:
-    if case["expect"]["type"] != "call" or not out["answer"]:
-        return None
-    prompt = JUDGE_PROMPT.format(
-        q=case["q"],
-        context=out["context"][:JUDGE_CONTEXT_CHARS] or "(nothing)",
-        answer=out["answer"][:JUDGE_ANSWER_CHARS],
-    )
+_judge_log_lock = threading.Lock()
+
+
+def log_judge(entry: dict) -> None:
+    """Append one judge call to JUDGE_LOG. A log that cannot be written must not fail the eval."""
+    if not JUDGE_LOG:
+        return
+    try:
+        with _judge_log_lock, open(JUDGE_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"warn: judge log {JUDGE_LOG}: {e}", file=sys.stderr)
+
+
+def ask_judge(name: str, template: str, case: dict, context: str, answer: str, max_tokens: int, timeout: int) -> str:
+    """One call to the judge model: its raw reply. Raises when the call fails."""
+    prompt = template.format(q=case["q"], context=context or "(nothing)", answer=answer, max_claims=MAX_CLAIMS)
+    entry = {"judge": name, "model": JUDGE_MODEL, "case": case["id"], "q": case["q"]}
+    entry |= {"context": context, "answer": answer}
     try:
         r = http(
             "POST",
@@ -238,15 +253,33 @@ def judge(case: dict, out: dict) -> dict | None:
             {
                 "model": JUDGE_MODEL,
                 "temperature": 0,
-                "max_tokens": 200,
+                "max_tokens": max_tokens,
                 "messages": [{"role": "user", "content": prompt}],
             },
-            timeout=120,
+            timeout=timeout,
         )
-        text = r["choices"][0]["message"]["content"]
-        m = re.search(r"\{.*\}", text, re.S)
-        v = json.loads(m.group(0)) if m else {}
-        return {k: str(v.get(k, "")).lower() for k in ("grounded", "answers")} | {"reason": v.get("reason", "")}
+        entry["reply"] = r["choices"][0]["message"]["content"]
+        return entry["reply"]
+    except Exception as e:
+        entry["error"] = str(e)[:200]
+        raise
+    finally:
+        log_judge(entry)
+
+
+def parse_verdict(text: str) -> dict:
+    """The grounded judge's verdict; empty strings when the reply has no JSON object."""
+    m = re.search(r"\{.*\}", text, re.S)
+    v = json.loads(m.group(0)) if m else {}
+    return {k: str(v.get(k, "")).lower() for k in ("grounded", "answers")} | {"reason": v.get("reason", "")}
+
+
+def judge(case: dict, out: dict) -> dict | None:
+    if case["expect"]["type"] != "call" or not out["answer"]:
+        return None
+    try:
+        context, answer = out["context"][:JUDGE_CONTEXT_CHARS], out["answer"][:JUDGE_ANSWER_CHARS]
+        return parse_verdict(ask_judge("grounded", JUDGE_PROMPT, case, context, answer, max_tokens=200, timeout=120))
     except Exception as e:  # judge trouble must not hide agent results
         return {"grounded": "error", "answers": "error", "reason": str(e)[:200]}
 
@@ -318,25 +351,11 @@ def faithfulness(case: dict, out: dict) -> dict | None:
         return None
     if len(out["context"]) > JUDGE_CONTEXT_CHARS or len(out["answer"]) > JUDGE_ANSWER_CHARS:
         return {"score": None, "truncated": True}
-    prompt = FAITHFULNESS_PROMPT.format(
-        q=case["q"],
-        context=out["context"] or "(nothing)",
-        answer=out["answer"],
-        max_claims=MAX_CLAIMS,
-    )
     try:
-        r = http(
-            "POST",
-            JUDGE_URL,
-            {
-                "model": JUDGE_MODEL,
-                "temperature": 0,
-                "max_tokens": 800,
-                "messages": [{"role": "user", "content": prompt}],
-            },
-            timeout=180,
+        reply = ask_judge(
+            "faithfulness", FAITHFULNESS_PROMPT, case, out["context"], out["answer"], max_tokens=800, timeout=180
         )
-        claims = parse_claims(r["choices"][0]["message"]["content"])
+        claims = parse_claims(reply)
     except Exception as e:  # judge trouble must not hide agent results
         return {"error": str(e)[:200]}
     unsupported = [c["claim"] for c in claims if not c["supported"]]
