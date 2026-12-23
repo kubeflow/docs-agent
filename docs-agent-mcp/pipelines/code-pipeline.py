@@ -584,8 +584,9 @@ def store_code_milvus(
                     break
                 except Exception as e:
                     if attempt == CLEANUP_ATTEMPTS:
-                        # The new chunks are indexed. Every run crawls the configured
-                        # directories again, so the next run deletes the leftover old ones.
+                        # The new chunks are indexed. The next run deletes the leftover old ones
+                        # for every file it still crawls; chunks of files that were since removed
+                        # or renamed stay, as they did before this change.
                         print(f"ERROR deleting {len(previous_keys)} replaced chunks after {attempt} attempts: {e}")
                         raise
                     print(f"Deleting replaced chunks failed (attempt {attempt}/{CLEANUP_ATTEMPTS}), retrying: {e}")

@@ -641,7 +641,8 @@ def store_issues_milvus(
                 print(f"Could not remove {len(inserted_keys)} partially inserted chunks: {cleanup_error}")
                 print(
                     "These issues keep duplicate chunks until they are re-ingested "
-                    f"(for example with updated_within_hours=0): {unique_ids}"
+                    "(for example with updated_within_hours=0 and a max_issues_per_repo high "
+                    f"enough to include them): {unique_ids}"
                 )
             raise
 
@@ -659,7 +660,8 @@ def store_issues_milvus(
                         print(f"ERROR deleting {len(previous_keys)} replaced chunks after {attempt} attempts: {e}")
                         print(
                             "These issues keep their previous chunks until they are re-ingested "
-                            f"(for example with updated_within_hours=0): {unique_ids}"
+                            "(for example with updated_within_hours=0 and a max_issues_per_repo high "
+                            f"enough to include them): {unique_ids}"
                         )
                         raise
                     print(f"Deleting replaced chunks failed (attempt {attempt}/{CLEANUP_ATTEMPTS}), retrying: {e}")

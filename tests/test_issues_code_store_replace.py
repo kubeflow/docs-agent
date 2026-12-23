@@ -296,7 +296,7 @@ def test_issues_cleanup_failure_names_the_issues_to_re_ingest(step, capsys):
 
     output = capsys.readouterr().out
     assert "after 3 attempts" in output
-    assert f"updated_within_hours=0): {[DOC_A, DOC_B]}" in output
+    assert f"high enough to include them): {[DOC_A, DOC_B]}" in output
 
 
 def test_insert_with_err_count_keeps_previous_chunks_and_reports_it(step):
@@ -332,6 +332,6 @@ def test_issues_rollback_failure_names_the_issues_to_re_ingest(step, capsys):
 
     output = capsys.readouterr().out
     assert (
-        f"keep duplicate chunks until they are re-ingested (for example with updated_within_hours=0): {[DOC_A, DOC_B]}"
+        f"keep duplicate chunks until they are re-ingested (for example with updated_within_hours=0 and a max_issues_per_repo high enough to include them): {[DOC_A, DOC_B]}"
         in output
     )
