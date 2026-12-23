@@ -1,0 +1,150 @@
+"""Turns that end without an answer are reported as that, not as a missing verdict (no network, no judge)."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+EVAL_DIR = Path(__file__).parent / "eval"
+sys.path.insert(0, str(EVAL_DIR))
+
+import pr_eval  # noqa: E402
+import staging_eval as se  # noqa: E402
+
+QUESTION = "What version of the Kubeflow Pipelines SDK (`kfp`) are you using?"
+ASK_ARGS = {"questions": [{"question": QUESTION, "choices": ["< 2.0", "2.0 - 2.14.x", ">= 2.15.x", "Other"]}]}
+SEARCH = {"name": "search_github_issues", "args": {"query": "kfp.dsl ContainerOp"}}
+ASK = {"name": "ask_user", "args": ASK_ARGS}
+
+
+def out(*calls, answer="", error=None):
+    return {"calls": list(calls), "answer": answer, "context": "text", "error": error, "latency": 1.0}
+
+
+def part(kind, data):
+    return {"kind": "data", "data": data, "metadata": {"kagent_type": kind}}
+
+
+def paused_task():
+    """The task kagent 0.9 returns when the agent calls ask_user, trimmed to the fields the eval reads."""
+    issues = {"content": [{"type": "text", "text": "### Issue 1"}], "isError": False}
+    confirm = {"name": "adk_request_confirmation", "args": {"originalFunctionCall": ASK}}
+    return {
+        "result": {
+            "status": {
+                "state": "input-required",
+                "message": {"role": "agent", "parts": [part("function_call", confirm)]},
+            },
+            "history": [
+                {"role": "user", "parts": [{"kind": "text", "text": "q"}]},
+                {"role": "agent", "parts": [part("function_call", SEARCH)]},
+                {"role": "agent", "parts": [part("function_response", {"name": SEARCH["name"], "response": issues})]},
+                {"role": "agent", "parts": [part("function_call", ASK)]},
+                {"role": "agent", "parts": [part("function_call", confirm)]},
+            ],
+        }
+    }
+
+
+def case(cid="dbg-containerop", tools=("search_github_issues",)):
+    expect = {"type": "call", "tools": list(tools)} if tools else {"type": "no_call"}
+    return {"id": cid, "agent": "debug", "group": "g", "q": "q", "expect": expect}
+
+
+def test_asked_question_reads_the_turn_kagent_returns(monkeypatch):
+    monkeypatch.setattr(se, "http", lambda *_args, **_kwargs: paused_task())
+    result = se.ask(case(), "ctx")
+    assert result["answer"] == "" and se.routing_ok(case(), result)
+    assert se.asked_question(result) == QUESTION
+    assert se.judge(case(), result) is None
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        out(SEARCH, answer="Use a container component."),
+        out(SEARCH),  # empty answer, but it never asked
+        out(ASK, SEARCH, answer="ContainerOp was removed in KFP v2."),  # asked, then answered: judged as usual
+        out(error="connection refused"),
+    ],
+)
+def test_other_turns_did_not_ask(turn):
+    assert se.asked_question(turn) is None
+
+
+@pytest.mark.parametrize("args", [None, {}, {"questions": None}, {"questions": []}, {"questions": [{"question": " "}]}])
+def test_a_malformed_ask_still_counts(args):
+    assert se.asked_question(out({"name": "ask_user", "args": args})) == "(no question text)"
+
+
+def test_several_questions_are_joined():
+    args = {"questions": [{"question": "Which\n version?"}, "Which cluster?"]}
+    assert se.asked_question(out({"name": "ask_user", "args": args})) == "Which version? / Which cluster?"
+
+
+def test_evaluate_counts_unanswered_turns_and_leaves_the_gates_alone(monkeypatch, capsys):
+    turns = {
+        "asked": out(SEARCH, ASK),
+        "answered": out(SEARCH, answer="ContainerOp was removed in KFP v2."),
+        "greeting": out(ASK),
+        "empty": out(SEARCH, SEARCH),
+        "blank-greeting": out(),
+        "failed": out(error="connection refused"),
+    }
+    cases = [case(c) for c in ("asked", "answered", "empty", "failed")]
+    cases += [case(c, tools=()) for c in ("greeting", "blank-greeting")]
+    recorded = {}
+    monkeypatch.setattr(se, "load_cases", lambda: cases)
+    monkeypatch.setattr(se, "git_context", lambda _rev: {"sha": "abc1234", "pr": None, "author": None, "url": None})
+    monkeypatch.setattr(se, "ask", lambda c, *_args: turns[c["id"]])
+    verdict = json.dumps({"grounded": "yes", "answers": "yes", "claims": []})
+    monkeypatch.setattr(se, "http", lambda *_args, **_kwargs: {"choices": [{"message": {"content": verdict}}]})
+    monkeypatch.setattr(se, "record", lambda _name, _meta, rows, *_args: recorded.update(rows=rows) or {})
+    monkeypatch.setattr(se, "MIN_ROUTING", 0.5)
+
+    summary = se.evaluate("ns", "abc1234")["summary"]
+    # A failed request is an error, not an empty answer.
+    assert (summary["asked_user"], summary["empty_answers"], summary["errors"]) == (2, 2, 1)
+    # Only the turn with an answer is judged, as before.
+    assert summary["judged"] == 1 and summary["grounded"] == 1.0
+    # Asking on a case that expects a plain reply is still a routing miss.
+    assert summary["routing"] == round(4 / 6, 3)
+    assert summary["gates"] == {
+        "min_routing": 0.5,
+        "min_grounded": 0.65,
+        "routing": True,
+        "grounded": True,
+        "errors": False,
+    }
+    assert {r["case"]["id"] for r in recorded["rows"] if r["asked"]} == {"asked", "greeting"}
+    log = capsys.readouterr().out
+    assert f"asked the user instead of answering: {QUESTION}" in log
+    assert re.search(r"^ +empty +ended without an answer$", log, re.M)
+
+
+def test_report_says_why_there_was_no_answer_instead_of_showing_a_dash():
+    def row(cid, asked=None, empty=False):
+        judge = None if asked or empty else {"grounded": "yes", "answers": "yes", "reason": ""}
+        turn = {"case": {"id": cid}, "routing": True, "fidelity": True, "judge": judge, "asked": asked, "empty": empty}
+        return turn | {"out": out(SEARCH)}
+
+    def side(*rows):
+        keys = ("routing", "query_fidelity", "grounded", "answers", "latency_p50_s", "latency_p95_s")
+        gates = {"min_routing": 0.85, "min_grounded": 0.65}
+        summary = dict.fromkeys(keys, 1.0) | {"run": "r", "cases": 2, "errors": 0, "passed": True, "gates": gates}
+        summary |= {"asked_user": sum(bool(r["asked"]) for r in rows), "empty_answers": sum(r["empty"] for r in rows)}
+        return {"summary": summary, "rows": rows, "recorded": {}}
+
+    main = side(row("dbg-containerop"), row("dbg-deploymentmode"))
+    cand = side(row("dbg-containerop", asked="Which `kfp` version, @team?"), row("dbg-deploymentmode", empty=True))
+    text = pr_eval.render("304", "5556b5f1", "b506c14", main, cand, "")
+    assert "| Asked the user instead of answering | 0 | 1 | +1.00 |" in text
+    assert "| Ended without an answer | 0 | 1 | +1.00 |" in text
+    assert "routing ok, grounded – (ended without an answer)" in text
+    line = next(x for x in text.splitlines() if x.startswith("| `dbg-containerop`"))
+    assert "routing ok, grounded – (asked the user instead of answering)" in line
+    # The question is model text: same escaping as the judge's reasons.
+    assert "asked: Which 'kfp' version, @\u200bteam?" in line
+    assert "2 case(s) got worse" in text

@@ -175,6 +175,25 @@ def fidelity_ok(case: dict, out: dict) -> bool | None:
     return all(k.lower() in queries for k in keep)
 
 
+def asked_question(out: dict) -> str | None:
+    """The question a turn ended on when the agent called ask_user instead of answering.
+
+    kagent pauses the task there (state input-required) without any answer text, so there is
+    nothing to judge. None when the agent answered or never asked.
+    """
+    asked = [c["args"] for c in out["calls"] if c["name"] == "ask_user"]
+    if not asked or out["answer"]:
+        return None
+    questions = []
+    for args in asked:
+        items = args.get("questions") if isinstance(args, dict) else None
+        for item in items if isinstance(items, list) else []:
+            text = item.get("question") if isinstance(item, dict) else item
+            if isinstance(text, str) and text.strip():
+                questions.append(" ".join(text.split()))
+    return " / ".join(questions) or "(no question text)"
+
+
 JUDGE_PROMPT = """You grade an assistant's answer about Kubeflow.
 
 Question:
@@ -409,6 +428,7 @@ def record(run_name: str, run_meta: dict, rows: list[dict], since: str, experime
                         "langfuse.observation.input": {"q": c["q"], "agent": c["agent"]},
                         "langfuse.observation.output": {
                             "answer": out["answer"],
+                            "asked_user": r["asked"],
                             "tools": [x["name"] for x in out["calls"]],
                             "queries": [x["args"] for x in out["calls"]],
                         },
@@ -501,12 +521,20 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
             "out": out,
             "routing": routing_ok(case, out),
             "fidelity": fidelity_ok(case, out),
+            "asked": asked_question(out),
         }
+        row["empty"] = not (out["answer"] or row["asked"] or out.get("error"))
         row["judge"] = judge(case, out)
         return row
 
     with cf.ThreadPoolExecutor(CONCURRENCY) as pool:
         rows = list(pool.map(one, cases))
+
+    for r in rows:
+        if r["asked"]:
+            print(f"  {r['case']['id']:<28} asked the user instead of answering: {r['asked'][:200]}")
+        elif r["empty"]:
+            print(f"  {r['case']['id']:<28} ended without an answer")
 
     n = len(rows)
     routing = sum(r["routing"] for r in rows) / n
@@ -523,6 +551,9 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
         "author": git["author"],
         "cases": n,
         "errors": errors,
+        # Turns with no answer to judge: grounded and answers leave them out.
+        "asked_user": sum(bool(r["asked"]) for r in rows),
+        "empty_answers": sum(r["empty"] for r in rows),
         "routing": round(routing, 3),
         "query_fidelity": round(sum(fid) / len(fid), 3) if fid else None,
         "grounded": round(grounded, 3),
