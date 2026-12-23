@@ -81,6 +81,10 @@ spec:
               value: {{ .Values.concurrency | quote }}
             - name: LIMIT
               value: {{ .Values.limit | quote }}
+            - name: REPEAT_MAIN
+              value: {{ .Values.repeatMain | quote }}
+            - name: JOB_TIMEOUT
+              value: {{ .Values.timeoutSeconds | quote }}
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {memory: 512Mi}

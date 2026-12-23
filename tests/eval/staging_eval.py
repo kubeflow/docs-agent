@@ -476,8 +476,12 @@ def record(run_name: str, run_meta: dict, rows: list[dict], since: str, experime
 # ----- Main ----------------------------------------------------------------------------
 
 
-def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
-    """Run every case against the agents in namespace; return the summary, rows and Langfuse ids."""
+def evaluate(namespace: str, revision: str, run_prefix: str = "", stop_at: float | None = None) -> dict:
+    """Run every case against the agents in namespace; return the summary, rows and Langfuse ids.
+
+    stop_at (time.time() value) is for optional runs: no case starts after it, a run cut
+    short raises TimeoutError, and no Langfuse experiment or scores are recorded.
+    """
     cases = load_cases()
     git = git_context(revision)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -493,6 +497,8 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
     print(f"run {run_name}: {len(cases)} cases against {namespace}, judge {JUDGE_MODEL}")
 
     def one(case):
+        if stop_at is not None and time.time() >= stop_at:
+            raise TimeoutError("out of time")
         session = f"eval-{sha7}-{stamp}-{case['id']}"
         out = ask(case, session, namespace)
         row = {
@@ -543,6 +549,8 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
                 f"grounded={(r['judge'] or {}).get('grounded', '-')} {r['out'].get('error') or ''}"
             )
 
+    if stop_at is not None:
+        return {"summary": summary, "rows": rows, "recorded": {}}
     recorded = record(
         run_name,
         {

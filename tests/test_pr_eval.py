@@ -1,7 +1,13 @@
 """Deterministic tests for the pre-merge PR eval (comparison, readiness, report)."""
 
+import os
+import signal
 import sys
+import threading
+import time
 from pathlib import Path
+
+import pytest
 
 EVAL_DIR = Path(__file__).parent / "eval"
 sys.path.insert(0, str(EVAL_DIR))
@@ -14,7 +20,7 @@ def row(cid, routing=True, grounded="yes", error=None, tools=("search_kubeflow_d
         "case": {"id": cid},
         "routing": routing,
         "fidelity": fidelity,
-        "judge": {"grounded": grounded, "answers": "yes", "reason": reason} if grounded else None,
+        "judge": {"grounded": grounded, "answers": "yes", "reason": reason} if grounded is not None else None,
         "out": {"error": error, "calls": [{"name": t, "args": {}} for t in tools]},
     }
 
@@ -36,9 +42,9 @@ def summary(**overrides):
     return base | overrides
 
 
-def deployment(name, tag="pr-7-abcdef12", replicas=1, available=1, updated=1, generation=2, observed=2):
+def deployment(name, tag="pr-7-abcdef12", replicas=1, available=1, updated=1, generation=2, observed=2, uid="u1"):
     return {
-        "metadata": {"name": name, "generation": generation},
+        "metadata": {"name": name, "uid": uid, "generation": generation},
         "spec": {
             "replicas": replicas,
             "template": {"spec": {"containers": [{"image": f"ghcr.io/kubeflow/{name}:{tag}"}]}},
@@ -163,3 +169,188 @@ def test_report_lists_only_changed_cases_with_both_traces(monkeypatch):
     # Unchanged cases are not listed.
     assert "`b`" not in text and "b-pr" not in text
     assert "weak evidence" in text
+
+
+def test_report_marks_cases_that_are_unstable_on_main():
+    base = {"summary": summary(), "rows": [row("a"), row("b"), row("c")]}
+    repeat = {"summary": summary(grounded=0.67), "rows": [row("a", grounded="partial"), row("b"), row("c")]}
+    cand = {"summary": summary(), "rows": [row("a", grounded="no"), row("b", grounded="no"), row("c")]}
+    text = pr_eval.render("7", "abcdef12", "1234567", base, cand, "", repeat)
+    assert "**main vs main:** 1 case(s) changed between two runs of main (grounded 1.00 and 0.67)" in text
+    assert "| `a` ⚠️ |" in text
+    assert "| `b` |" in text
+    assert "main vs main" not in pr_eval.render("7", "abcdef12", "1234567", base, cand, "")
+
+
+def run_main(monkeypatch, repeat, snapshots=("s", "s", "s")):
+    """main() with a fake cluster; returns the posted comments and the namespaces evaluated."""
+    order, posted, snaps = [], [], iter(snapshots)
+
+    def evaluate(ns, _rev, run_prefix="", stop_at=None):
+        order.append(ns)
+        if stop_at is not None:
+            return repeat()
+        return {"summary": summary(), "rows": [row("a")], "recorded": {}}
+
+    for name, value in {
+        "PR_NUMBER": "7",
+        "HEAD_SHA": "abcdef12",
+        "REPEAT_MAIN": repeat is not None,
+        "STARTED": time.time(),
+        "wait_for_preview": lambda: None,
+        "baseline_revision": lambda: "1234567",
+        "baseline_snapshot": lambda: next(snaps),
+        "langfuse_project_id": lambda: "",
+        "release_preview": lambda: None,
+        "comment": posted.append,
+    }.items():
+        monkeypatch.setattr(pr_eval, name, value)
+    monkeypatch.setattr(pr_eval.se, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(pr_eval.se, "PUBLIC_TRACES", False)
+    monkeypatch.setattr(pr_eval.se, "evaluate", evaluate)
+    handler = signal.getsignal(signal.SIGTERM)
+    try:
+        assert pr_eval.main() == 0
+    finally:
+        signal.signal(signal.SIGTERM, handler)
+    assert len(posted) == 1 and "### Flo eval: #7" in posted[0]
+    return posted[0], order
+
+
+def join_workers():
+    """A released second run must end before the next test patches the module again."""
+    for thread in threading.enumerate():
+        if thread.daemon and thread is not threading.current_thread():
+            thread.join(10)
+            assert not thread.is_alive()
+
+
+def second_run():
+    return {"summary": summary(), "rows": [row("a", grounded="partial")], "recorded": {}}
+
+
+def test_main_is_repeated_last_and_only_when_asked(monkeypatch):
+    text, order = run_main(monkeypatch, second_run)
+    assert order == [pr_eval.BASELINE_NS, pr_eval.PREVIEW_NS, pr_eval.BASELINE_NS]
+    assert "**main vs main:** 1 case(s) changed" in text
+    text, order = run_main(monkeypatch, None)
+    assert order == [pr_eval.BASELINE_NS, pr_eval.PREVIEW_NS]
+    assert "main vs main" not in text
+
+
+def test_report_survives_a_failed_second_run(monkeypatch):
+    def broken():
+        raise OSError("agents down")
+
+    text, _ = run_main(monkeypatch, broken)
+    assert "main vs main" not in text
+
+
+def test_report_survives_the_job_deadline(monkeypatch):
+    release = threading.Event()
+
+    def killed():  # Kubernetes sends SIGTERM while a request is in flight
+        os.kill(os.getpid(), signal.SIGTERM)
+        release.wait(30)
+        return second_run()
+
+    start = time.time()
+    try:
+        text, _ = run_main(monkeypatch, killed)
+    finally:
+        release.set()
+        join_workers()
+    assert "main vs main" not in text and time.time() - start < 10
+
+
+def test_report_survives_the_job_deadline_during_the_staging_check(monkeypatch):
+    def snapshots():
+        yield "s"
+        os.kill(os.getpid(), signal.SIGTERM)
+        yield "s"
+
+    text, _ = run_main(monkeypatch, second_run, snapshots())
+    assert "main vs main" not in text
+
+
+def test_report_survives_the_job_deadline_after_the_second_run(monkeypatch):
+    render = pr_eval.render
+
+    def killed_while_rendering(*args):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return render(*args)
+
+    monkeypatch.setattr(pr_eval, "render", killed_while_rendering)
+    text, _ = run_main(monkeypatch, second_run)
+    assert "**main vs main:** 1 case(s) changed" in text
+
+
+def test_no_second_run_past_the_cutoff(monkeypatch):
+    monkeypatch.setattr(pr_eval, "JOB_TIMEOUT", pr_eval.REPORT_RESERVE - 1)
+    text, order = run_main(monkeypatch, second_run)
+    assert "main vs main" not in text and len(order) == 2
+
+
+def test_failed_measurements_are_not_unstable():
+    first = [row("a"), row("b"), row("c"), row("d"), row("e", grounded=None)]
+    second = [
+        row("a", error="timeout"),
+        row("b", grounded="error"),
+        row("c", grounded=""),  # the judge did not answer with JSON
+        row("d", grounded="partial"),
+        row("e", grounded=None, routing=False),
+    ]
+    assert pr_eval.unstable_cases(first, second) == {"d", "e"}
+    assert pr_eval.unstable_cases(second, first) == {"d", "e"}
+
+
+def test_report_does_not_wait_for_a_stuck_request(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(pr_eval, "JOB_TIMEOUT", pr_eval.REPORT_RESERVE + 1)
+    start = time.time()
+    try:
+        text, _ = run_main(monkeypatch, lambda: release.wait(30) and second_run())
+    finally:
+        release.set()
+        join_workers()
+    assert "main vs main" not in text and time.time() - start < 10
+
+
+@pytest.mark.parametrize("snapshots, runs", [((None,), 2), (("s", "new"), 2), (("s", "s", "new"), 3)])
+def test_runs_of_different_deployments_are_not_compared(monkeypatch, snapshots, runs):
+    text, order = run_main(monkeypatch, second_run, snapshots)
+    assert "main vs main" not in text and len(order) == runs
+
+
+def test_baseline_snapshot_needs_a_settled_staging(monkeypatch):
+    deps = ready_preview()
+    monkeypatch.setattr(pr_eval, "kube_get", lambda _path: {"items": deps})
+    first = pr_eval.baseline_snapshot()
+    assert first == pr_eval.baseline_snapshot() and len(first) == 3
+    deps[1] = deployment("kubeflow-docs-agent", tag="0.7", generation=3, observed=3)
+    assert pr_eval.baseline_snapshot() not in (None, first)
+    deps[1] = deployment("kubeflow-docs-agent", tag="0.7", uid="recreated")
+    assert pr_eval.baseline_snapshot() not in (None, first)
+    deps[1] = deployment("kubeflow-docs-agent", tag="0.7", observed=1)
+    assert pr_eval.baseline_snapshot() is None
+    del deps[1]
+    assert pr_eval.baseline_snapshot() is None
+    monkeypatch.setattr(pr_eval, "kube_get", lambda _path: None)
+    assert pr_eval.baseline_snapshot() is None
+
+
+def test_optional_run_stops_starting_cases_and_records_nothing(monkeypatch):
+    asked, recorded = [], []
+    case = {"id": "a", "agent": "docs", "q": "hi", "group": "g", "expect": {"type": "no_call"}}
+    out = {"error": None, "calls": [], "context": "", "answer": "hi", "latency": 1.0}
+    monkeypatch.setattr(pr_eval.se, "load_cases", lambda: [case | {"id": c} for c in "abcdef"])
+    monkeypatch.setattr(pr_eval.se, "git_context", lambda _r: {"sha": "1", "pr": None, "author": None, "url": None})
+    monkeypatch.setattr(pr_eval.se, "ask", lambda c, *_: asked.append(c["id"]) or out)
+    monkeypatch.setattr(pr_eval.se, "record", lambda *_: recorded.append(1) or {})
+    with pytest.raises(TimeoutError):
+        pr_eval.se.evaluate("ns", "1", stop_at=pr_eval.time.time() - 1)
+    assert asked == []
+    assert len(pr_eval.se.evaluate("ns", "1", stop_at=pr_eval.time.time() + 60)["rows"]) == 6
+    assert recorded == []
+    pr_eval.se.evaluate("ns", "1")
+    assert recorded == [1]

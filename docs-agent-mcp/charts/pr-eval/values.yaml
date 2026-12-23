@@ -36,5 +36,7 @@ minRouting: "0.85"
 minGrounded: "0.65"
 concurrency: "3"
 limit: "0"
+# "1" evaluates main twice and marks cases whose verdict changed between the two runs.
+repeatMain: "0"
 readyTimeoutSeconds: 1200
 timeoutSeconds: 5400

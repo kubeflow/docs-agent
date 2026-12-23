@@ -66,6 +66,9 @@ admin/maintainer) asks.
    staging (`main`), and comments the comparison on the PR: the metrics side by side,
    the cases that got worse or better, the judge's reasons and a public Langfuse trace
    per case, so contributors can see where an answer went wrong without an account.
+   With `repeatMain: "1"` it then runs `main` once more and marks the cases whose
+   verdict changed between the two runs of `main`; that run never delays the report
+   past the Job's deadline and is dropped if staging changed in between.
 4. The Job's comment (report or "could not run" notice, both starting with
    `<!-- flo-pr-eval -->`) triggers the workflow's `release` job, which removes the
    labels with the workflow's own token. Argo CD then deletes both Applications and
