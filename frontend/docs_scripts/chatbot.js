@@ -890,6 +890,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             // If we're deleting the current chat, start a new one
             currentChatIndex = -1;
             messagesHistory = [];
+            currentContextId = generateUUID(); // don't reuse the deleted chat's agent session
             clearChatUI();
             addWelcomeMessage();
         } else if (currentChatIndex > chatIndex) {
