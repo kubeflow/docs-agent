@@ -163,3 +163,31 @@ def test_report_lists_only_changed_cases_with_both_traces(monkeypatch):
     # Unchanged cases are not listed.
     assert "`b`" not in text and "b-pr" not in text
     assert "weak evidence" in text
+
+
+def test_report_marks_cases_that_are_unstable_on_main():
+    base = {"summary": summary(), "rows": [row("a"), row("b"), row("c")]}
+    repeat = {"summary": summary(grounded=0.67), "rows": [row("a", grounded="partial"), row("b"), row("c")]}
+    cand = {"summary": summary(), "rows": [row("a", grounded="no"), row("b", grounded="no"), row("c")]}
+    text = pr_eval.render("7", "abcdef12", "1234567", base, cand, "", repeat)
+    assert "**main vs main:** 1 case(s) changed between two runs of main (grounded 1.00 and 0.67)" in text
+    assert "| `a` ⚠️ |" in text
+    assert "| `b` |" in text
+    assert "main vs main" not in pr_eval.render("7", "abcdef12", "1234567", base, cand, "")
+
+
+def test_main_runs_twice_only_when_asked(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(pr_eval.se, "evaluate", lambda ns, rev, run_prefix: calls.append((ns, rev)) or {"rows": []})
+    monkeypatch.setattr(pr_eval, "REPEAT_MAIN", False)
+    assert pr_eval.repeat_main("1234567") is None and calls == []
+    monkeypatch.setattr(pr_eval, "REPEAT_MAIN", True)
+    assert pr_eval.repeat_main("1234567") == {"rows": []}
+    assert calls == [(pr_eval.BASELINE_NS, "1234567")]
+
+    def broken(*_args, **_kwargs):
+        raise OSError("langfuse down")
+
+    monkeypatch.setattr(pr_eval.se, "evaluate", broken)
+    assert pr_eval.repeat_main("1234567") is None  # the report is still posted
+    assert "second run of main failed" in capsys.readouterr().err

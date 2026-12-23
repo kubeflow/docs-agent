@@ -32,6 +32,8 @@ Environment (besides staging_eval's):
                              the labels then stay until removed by hand or by the
                              /eval workflow after 3 hours.
   EVAL_LABEL                 default eval
+  REPEAT_MAIN                "1" runs main a second time and marks the cases whose verdict
+                             changed between the two runs of main (default off)
   LANGFUSE_UI_URL            public Langfuse URL used in links
 """
 
@@ -61,6 +63,7 @@ READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "1200"))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 EVAL_LABEL = os.getenv("EVAL_LABEL", "eval")
 LANGFUSE_UI = os.getenv("LANGFUSE_UI_URL", "").rstrip("/")
+REPEAT_MAIN = os.getenv("REPEAT_MAIN", "") == "1"
 MARKER = "<!-- flo-pr-eval -->"
 
 GROUNDED_RANK = {"yes": 2, "partial": 1, "no": 0}
@@ -176,6 +179,12 @@ def compare(base_rows: list[dict], pr_rows: list[dict]) -> dict:
     return {"base": base, "pr": pr, "worse": worse, "better": better}
 
 
+def unstable_cases(first_rows: list[dict], second_rows: list[dict]) -> set[str]:
+    """Cases that scored differently in two runs of the same commit."""
+    diff = compare(first_rows, second_rows)
+    return set(diff["worse"] + diff["better"])
+
+
 def fmt(v, digits=2) -> str:
     return "–" if v is None else f"{v:.{digits}f}" if isinstance(v, float) else str(v)
 
@@ -212,9 +221,12 @@ def trace_link(recorded: dict, cid: str, project_id: str, label: str = "trace") 
     return f"[{label}]({LANGFUSE_UI}/project/{project_id}/traces/{trace})"
 
 
-def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id: str) -> str:
+def render(
+    pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id: str, repeat: dict | None = None
+) -> str:
     bs, ps = base["summary"], cand["summary"]
     diff = compare(base["rows"], cand["rows"])
+    unstable = unstable_cases(base["rows"], repeat["rows"]) if repeat else set()
     metrics = [
         ("Tool routing", "routing"),
         ("Query fidelity", "query_fidelity"),
@@ -248,6 +260,13 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
             else ""
         ),
     ]
+    if repeat:
+        rs = repeat["summary"]
+        lines += [
+            "",
+            f"**main vs main:** {len(unstable)} case(s) changed between two runs of main"
+            f" (grounded {fmt(bs.get('grounded'))} and {fmt(rs.get('grounded'))}). They are marked ⚠️ if listed below.",
+        ]
     for title, ids in (("Got worse", diff["worse"]), ("Got better", diff["better"])):
         if not ids:
             continue
@@ -269,7 +288,8 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
                 )
                 if t
             )
-            lines.append(f"| `{cid}` | {describe(b)} | {describe(p)} | {reason} | {traces} |")
+            mark = " ⚠️" if cid in unstable else ""
+            lines.append(f"| `{cid}`{mark} | {describe(b)} | {describe(p)} | {reason} | {traces} |")
         lines += ["", "</details>"]
     links = []
     if LANGFUSE_UI and project_id and (cand.get("recorded") or {}).get("dataset_id"):
@@ -327,6 +347,17 @@ def langfuse_project_id() -> str:
         return ""
 
 
+def repeat_main(base_rev: str) -> dict | None:
+    """A second run of main. Optional, so a failure here must not lose the report."""
+    if not REPEAT_MAIN:
+        return None
+    try:
+        return se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main repeat ")
+    except Exception as e:
+        print(f"warn: second run of main failed: {e}", file=sys.stderr)
+        return None
+
+
 # ----- Main ----------------------------------------------------------------------------
 
 
@@ -343,8 +374,9 @@ def main() -> int:
         # Recorded apart from the post-merge staging runs that promotions are judged on.
         se.ENVIRONMENT, se.PUBLIC_TRACES = "pr-eval", True
         base = se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main ")
+        repeat = repeat_main(base_rev)
         cand = se.evaluate(PREVIEW_NS, HEAD_SHA, run_prefix=f"pr-{PR_NUMBER} ")
-        comment(render(PR_NUMBER, HEAD_SHA, base_rev, base, cand, langfuse_project_id()))
+        comment(render(PR_NUMBER, HEAD_SHA, base_rev, base, cand, langfuse_project_id(), repeat))
         return 0
     except (Exception, SystemExit) as e:
         traceback.print_exc()
