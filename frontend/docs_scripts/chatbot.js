@@ -654,6 +654,9 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // TODO 3: New chat functionality ✅
     function startNewChat() {
+        // Finish any streaming answer in the chat it belongs to.
+        if (isTyping) stopGeneration();
+
         // Save current chat to stack if it has messages
         if (messagesHistory.length > 1) { // More than just welcome message
             const chatName = generateChatName(messagesHistory);
@@ -850,6 +853,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     function switchToChat(chatIndex) {
         if (chatIndex < 0 || chatIndex >= chatsStack.length) return;
+        if (isTyping && chatIndex === currentChatIndex) return; // already on screen
+        if (isTyping) stopGeneration();
 
         // Save current chat if it has changes
         autoSaveCurrentChat();
@@ -879,6 +884,8 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     function deleteChat(chatIndex) {
         if (chatIndex < 0 || chatIndex >= chatsStack.length) return;
+
+        if (isTyping && chatIndex === currentChatIndex) stopGeneration();
 
         const chatToDelete = chatsStack[chatIndex];
 
@@ -1198,9 +1205,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
 
         if (currentReader) {
-            try {
-                await currentReader.cancel();
-            } catch (e) {}
+            currentReader.cancel().catch(() => {});
             currentReader = null;
         }
 
