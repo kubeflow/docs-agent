@@ -572,7 +572,8 @@ def store_code_milvus(
                 delete_primary_keys(inserted_keys)
                 print(f"Removed {len(inserted_keys)} chunks inserted by this run; previous chunks are unchanged")
             except Exception as cleanup_error:
-                # The previous chunks are still indexed; the next run deletes these duplicates.
+                # The previous chunks are still indexed. The next run deletes these duplicates
+                # for every file it still crawls.
                 print(f"Could not remove {len(inserted_keys)} partially inserted chunks: {cleanup_error}")
             raise
 
