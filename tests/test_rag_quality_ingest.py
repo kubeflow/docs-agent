@@ -318,20 +318,81 @@ def test_register_creates_new_recurring_runs_before_removing_old_ones(tmp_path, 
     client.get_pipeline_id.return_value = "pipe"
     client.upload_pipeline_version.return_value = SimpleNamespace(pipeline_version_id="ver")
     client.list_recurring_runs.return_value = SimpleNamespace(
-        recurring_runs=[SimpleNamespace(recurring_run_id="old", display_name="docs-website")],
+        recurring_runs=[
+            SimpleNamespace(recurring_run_id="unrelated", display_name="other"),
+            SimpleNamespace(
+                recurring_run_id="old",
+                display_name="docs-website",
+                description="flo ingest (legacy)",
+                mode="ENABLE",
+                pipeline_version_reference=SimpleNamespace(pipeline_id="pipe"),
+            ),
+        ],
         next_page_token="",
     )
-    client.create_recurring_run.side_effect = lambda **kw: events.append(("create", kw["job_name"]))
+
+    def create(**kw):
+        assert kw["enabled"] is False
+        events.append(("create", kw["job_name"]))
+        return SimpleNamespace(recurring_run_id=kw["job_name"])
+
+    client.create_recurring_run.side_effect = create
+    client.disable_recurring_run.side_effect = lambda rid: events.append(("disable", rid))
+    client.enable_recurring_run.side_effect = lambda rid: events.append(("enable", rid))
     client.delete_recurring_run.side_effect = lambda run_id: events.append(("delete", run_id))
 
     ingest_schedule.register(client, config, "abc1234-1")
 
-    assert events == [("create", "docs-website"), ("create", "docs-distribution"), ("delete", "old")]
+    assert events == [
+        ("create", "docs-website"),
+        ("create", "docs-distribution"),
+        ("disable", "old"),
+        ("enable", "docs-website"),
+        ("enable", "docs-distribution"),
+        ("delete", "old"),
+    ]
     client.upload_pipeline_version.assert_called_once()  # both schedules share the docs pipeline
     created = client.create_recurring_run.call_args_list[1].kwargs
     assert created["params"] == {"doc_type": "distribution"}
     assert created["max_concurrency"] == 1 and created["no_catchup"] is True
     assert (created["pipeline_id"], created["version_id"]) == ("pipe", "ver")
+
+    client.list_recurring_runs.return_value.recurring_runs[1].description = "operator managed"
+    with pytest.raises(ValueError, match="unverified schedule"):
+        ingest_schedule.register(client, config, "abc1234-2")
+    client.upload_pipeline_version.assert_called_once()
+
+
+def test_schedule_activation_failure_restores_old_trigger(monkeypatch):
+    client = MagicMock()
+    client.create_experiment.return_value = SimpleNamespace(experiment_id="exp")
+    client.get_pipeline_id.return_value = "pipe"
+    old = SimpleNamespace(
+        display_name="issues",
+        recurring_run_id="original",
+        description="flo ingest (previous)",
+        mode="ENABLE",
+        pipeline_version_reference=SimpleNamespace(pipeline_id="pipe"),
+    )
+    client.list_recurring_runs.return_value = SimpleNamespace(recurring_runs=[old], next_page_token="")
+    client.create_recurring_run.return_value = SimpleNamespace(recurring_run_id="candidate")
+    client.enable_recurring_run.side_effect = [RuntimeError("activation failed"), None]
+    monkeypatch.setattr(ingest_schedule, "compile_pipeline", lambda *_: "issues.yaml")
+    config = {
+        "experiment": "flo-ingest",
+        "schedules": [{"name": "issues", "pipeline": "issues", "cron": "0 0 */6 * * *"}],
+    }
+    with pytest.raises(RuntimeError, match="activation failed"):
+        ingest_schedule.register(client, config, "release")
+    client.disable_recurring_run.assert_called_once_with("original")
+    client.delete_recurring_run.assert_called_once_with("candidate")
+    assert [c.args[0] for c in client.enable_recurring_run.call_args_list] == ["candidate", "original"]
+    old.description = client.create_recurring_run.call_args.kwargs["description"]
+    client.reset_mock()
+    ingest_schedule.register(client, config, "release")
+    client.upload_pipeline_version.assert_not_called()
+    client.create_recurring_run.assert_not_called()
+    client.disable_recurring_run.assert_not_called()
 
 
 def test_set_overrides_parse_json_values():
@@ -339,3 +400,69 @@ def test_set_overrides_parse_json_values():
         "collection_name": "kubeflow_docs_staging",
         "prune_removed": False,
     }
+
+
+def test_registration_preserves_existing_and_preflights_all_entries(monkeypatch):
+    client = MagicMock()
+    client.create_experiment.return_value = SimpleNamespace(experiment_id="exp")
+    client.get_pipeline_id.return_value = "pipe"
+    client.list_recurring_runs.return_value = SimpleNamespace(recurring_runs=[], next_page_token="")
+    monkeypatch.setattr(ingest_schedule, "compile_pipeline", lambda *_: "issues.yaml")
+    job = {"name": "issues", "pipeline": "issues", "cron": "0 0 */6 * * *"}
+    config = {"experiment": "flo-ingest", "preserveExisting": True, "schedules": [job]}
+    ingest_schedule.register(client, config, "release")
+    client.create_recurring_run.assert_called_once()
+    old = SimpleNamespace(
+        display_name="issues",
+        recurring_run_id="original",
+        description=client.create_recurring_run.call_args.kwargs["description"],
+        mode="ENABLE",
+        pipeline_version_reference=SimpleNamespace(pipeline_id="pipe"),
+    )
+    client.list_recurring_runs.return_value.recurring_runs = [old]
+    client.reset_mock()
+    ingest_schedule.register(client, config, "release")
+    config["schedules"] = [dict(job, name="other"), dict(job, cron="0 0 */4 * * *")]
+    with pytest.raises(ValueError, match="preserveExisting"):
+        ingest_schedule.register(client, config, "release")
+    client.upload_pipeline_version.assert_not_called()
+    client.create_recurring_run.assert_not_called()
+    client.disable_recurring_run.assert_not_called()
+    client.delete_recurring_run.assert_not_called()
+    client.enable_recurring_run.assert_not_called()
+
+
+def test_registration_rollback_disables_orphan_before_restoring(monkeypatch):
+    client = MagicMock()
+    client.create_experiment.return_value = SimpleNamespace(experiment_id="exp")
+    client.get_pipeline_id.return_value = "pipe"
+    old = SimpleNamespace(
+        display_name="issues",
+        recurring_run_id="old",
+        description="flo ingest (previous)",
+        mode="ENABLE",
+        pipeline_version_reference=SimpleNamespace(pipeline_id="pipe"),
+    )
+    client.list_recurring_runs.return_value = SimpleNamespace(recurring_runs=[old], next_page_token="")
+    client.create_recurring_run.return_value = SimpleNamespace(recurring_run_id="candidate")
+    client.enable_recurring_run.side_effect = [TimeoutError(), None]
+    client.delete_recurring_run.side_effect = RuntimeError("failed cleanup")
+    monkeypatch.setattr(ingest_schedule, "compile_pipeline", lambda *_: "issues.yaml")
+    config = {
+        "experiment": "flo-ingest",
+        "schedules": [{"name": "issues", "pipeline": "issues", "cron": "0 0 */6 * * *"}],
+    }
+    with pytest.raises(RuntimeError, match="Review recurring run rollback"):
+        ingest_schedule.register(client, config, "release")
+    assert [c.args[0] for c in client.disable_recurring_run.call_args_list] == ["old", "candidate"]
+    assert [c.args[0] for c in client.enable_recurring_run.call_args_list] == ["candidate", "old"]
+
+
+def test_registration_rejects_string_flags(tmp_path):
+    schedule = {"name": "issues", "pipeline": "issues", "cron": "0 0 */6 * * *"}
+    path = write_config(tmp_path, [dict(schedule, enabled="false")])
+    with pytest.raises(ValueError, match="enabled must be boolean"):
+        ingest_schedule.load_config(path)
+    Path(path).write_text(json.dumps({"schedules": [schedule], "preserveExisting": "false"}))
+    with pytest.raises(ValueError, match="preserveExisting"):
+        ingest_schedule.load_config(path)
