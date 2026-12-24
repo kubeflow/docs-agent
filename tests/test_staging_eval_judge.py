@@ -89,6 +89,23 @@ def test_judge_error_floor_is_configurable(run, monkeypatch):
     assert summary["passed"] is False
 
 
+@pytest.mark.parametrize("limit, errors", [(0.29, 29), (0.57, 57), (0.1, 10)])
+def test_a_run_exactly_at_the_judge_error_limit_passes(run, monkeypatch, limit, errors):
+    monkeypatch.setattr(staging_eval, "MAX_JUDGE_ERRORS", limit)
+    verdicts = {f"ok{i}": verdict("yes") for i in range(100 - errors)} | {
+        f"err{i}": verdict("error") for i in range(errors)
+    }
+    summary = run(verdicts)
+    assert summary["judge_error_rate"] == limit
+    assert summary["gates"]["judge_errors"] is True
+
+
+def test_one_error_over_the_limit_fails(run, monkeypatch):
+    monkeypatch.setattr(staging_eval, "MAX_JUDGE_ERRORS", 0.29)
+    verdicts = {f"ok{i}": verdict("yes") for i in range(70)} | {f"err{i}": verdict("error") for i in range(30)}
+    assert run(verdicts)["gates"]["judge_errors"] is False
+
+
 def test_recorded_run_reports_how_many_answers_were_judged(run):
     recorded = {}
     run(

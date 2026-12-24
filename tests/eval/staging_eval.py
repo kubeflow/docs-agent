@@ -551,11 +551,15 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
         "latency_p95_s": round(lat[min(n - 1, int(n * 0.95))], 2),
     }
     judge_calls = len(judged) + judge_errors
+    # Compare rates, not MAX_JUDGE_ERRORS * judge_calls: that product can round just below a
+    # whole number (0.29 * 100 == 28.999...), failing a run that is exactly at the limit.
+    judge_error_rate = judge_errors / judge_calls if judge_calls else 0.0
+    summary["judge_error_rate"] = round(judge_error_rate, 3)
     gates = {
         "routing": routing >= MIN_ROUTING,
         "grounded": grounded >= MIN_GROUNDED,
         "errors": errors == 0,
-        "judge_errors": judge_errors <= MAX_JUDGE_ERRORS * judge_calls,
+        "judge_errors": judge_error_rate <= MAX_JUDGE_ERRORS,
     }
     summary["passed"] = all(gates.values())
     summary["gates"] = {
