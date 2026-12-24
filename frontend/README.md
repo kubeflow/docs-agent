@@ -2,6 +2,27 @@
 
 Static assets for the docs-site chat widget. The bot talks to **Kagent** over JSON-RPC `message/stream` (not the legacy REST API).
 
+## Chat controls
+
+A fresh page starts in Docs. Minimizing the widget preserves the active chat.
+Think switches Docs from `kubeflow-docs-agent` to `kubeflow-docs-agent-think` and starts a new conversation.
+With Think off, the widget drops marked thought parts. Sources starts collapsed and supports Enter and Space.
+
+Set these booleans before loading the widget. Omitting them keeps both features off.
+
+```js
+window.FLO_UI = { researchEnabled: false, webEnabled: false };
+```
+
+| Control | Where it is enforced |
+| --- | --- |
+| Research | Set `researchEnabled` only after deploying the Research agent. |
+| Web | Both client flags must be true to show the switch. The proxy separately requires `ENABLE_WEB`, an allowed and advertised Web worker, and a Web request. |
+| CPU routing | Helm `research.enableDecisions` sets `ENABLE_DECISIONS` on the proxy. This is independent of Think. |
+
+The browser cannot grant tool permissions. Keep Helm `kagent.webMcp.enabled` false for a deployment without Web.
+See [Research deployment and verification](../docs/flo-research.md) for prerequisites and fallback behavior.
+
 ## Configure the agent URL
 
 Set one of these before the widget loads:

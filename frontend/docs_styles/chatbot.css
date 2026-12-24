@@ -604,6 +604,11 @@
 }
 
 .citations-header {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    color: inherit;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -611,6 +616,16 @@
     cursor: pointer;
     user-select: none;
     transition: background 0.15s var(--flo-ease);
+}
+
+.citations-header:focus-visible,
+.citation-pill:focus-visible {
+    outline: 2px solid var(--flo-primary);
+    outline-offset: -2px;
+}
+
+.citation-pill .citation-corpus--other {
+    display: none;
 }
 
 .citations-header:hover {
@@ -741,11 +756,10 @@
 .citation-pill-title {
     font-size: 13px;
     font-weight: 500;
-    line-height: 1.3;
+    line-height: 1.4;
     color: var(--flo-on-surface);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .citation-pill-sub {
@@ -874,13 +888,51 @@
 
 .input-wrapper {
     display: flex;
-    align-items: flex-end;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
-    padding: 6px 6px 6px 20px;
+    padding: 6px 10px 8px 14px;
     background: var(--flo-surface-container-high);
-    border-radius: 28px;
+    border-radius: 18px;
     box-shadow: inset 0 0 0 1px transparent;
     transition: box-shadow 0.15s var(--flo-ease), background 0.15s var(--flo-ease);
+}
+
+.composer-toolbar,
+.composer-tools-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.composer-toolbar {
+    justify-content: space-between;
+}
+
+.composer-tool-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 34px;
+    padding: 5px 10px;
+    border: 1px solid var(--flo-outline-variant);
+    border-radius: 12px;
+    background: transparent;
+    color: var(--flo-on-surface-variant);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.composer-tool-chip svg {
+    width: 16px;
+    height: 16px;
+}
+
+.composer-tool-chip[aria-checked="true"] {
+    background: var(--flo-primary-container);
+    border-color: var(--flo-primary);
+    color: var(--flo-on-primary-container);
 }
 
 .input-wrapper:focus-within {
@@ -889,7 +941,7 @@
 }
 
 .chat-input {
-    flex: 1;
+    min-width: 0;
     min-height: 24px;
     max-height: 120px;
     padding: 9px 0;
@@ -937,7 +989,7 @@
 }
 
 /* Nothing typed yet: a quieter, tonal send button. */
-.chat-input:placeholder-shown + .send-button:not(.stop-mode) {
+.chat-input:placeholder-shown + .composer-toolbar .send-button:not(.stop-mode) {
     background: transparent;
     color: var(--flo-on-surface-variant);
     box-shadow: none;

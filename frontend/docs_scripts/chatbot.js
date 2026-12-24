@@ -1,4 +1,4 @@
-// Flo UI flags (killer plan Task 1). Override before chatbot loads if needed.
+// Set window.FLO_UI before loading the widget.
 if (typeof window !== "undefined") window.FLO_UI = Object.assign(
     {
         researchEnabled: false,
@@ -16,6 +16,10 @@ if (typeof window !== "undefined") window.FLO_UI = Object.assign(
     },
     window.FLO_UI || {}
 );
+
+function floWebAvailable() {
+    return window.FLO_UI.researchEnabled === true && window.FLO_UI.webEnabled === true;
+}
 
 // Orch Agent-as-tool names look like docs_agent__NS__flo_docs_worker (underscores).
 function floScoutKind(toolName) {
@@ -508,7 +512,7 @@ function createChatbotElements() {
         sendButton.innerHTML = '<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>';
 
         composerToolsLeft.appendChild(thinkToggle);
-        if (window.FLO_UI.researchEnabled === true && window.FLO_UI.webEnabled === true) {
+        if (floWebAvailable()) {
             composerToolsLeft.appendChild(webToggle);
         }
         composerToolbar.appendChild(composerToolsLeft);
@@ -532,13 +536,8 @@ function createChatbotElements() {
         const chatbotBody = document.createElement('div');
         chatbotBody.className = 'chatbot-body';
 
-        // Resolve active persona FIRST before any element creation references it
-        let storedPersona = 'docs';
-        try {
-            const sp = localStorage.getItem('chatbot_current_persona');
-            if (sp === 'docs' || sp === 'debug' || (sp === 'research' && window.FLO_UI.researchEnabled === true)) storedPersona = sp;
-        } catch (e) { /* ignore */ }
-        const activePersona = storedPersona;
+        // A new page always starts in Docs. Minimizing keeps the current conversation.
+        const activePersona = 'docs';
 
         // Create LHS Persona panel
         const personaSidebar = document.createElement('div');
@@ -635,7 +634,7 @@ function createChatbotElements() {
             </div>
             <div class="persona-pill-text">
                 <span class="persona-pill-name">Flo Research</span>
-                <span class="persona-pill-sub">Scouts · Web · Plan</span>
+                <span class="persona-pill-sub">Docs · Code · Issues</span>
             </div>
             <div class="persona-pill-check${activePersona === 'research' ? ' visible' : ''}">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
@@ -1010,14 +1009,8 @@ document.addEventListener('DOMContentLoaded', async function () {
     let chatsStack = []; // Stack of all chats: [{name: string, messages: array}, ...]
     let currentChatIndex = -1; // Index of current chat in stack, -1 for new unsaved chat
     let currentContextId = generateUUID(); // KAgent session ID
-    let currentPersona = (() => {
-        try {
-            const sp = localStorage.getItem('chatbot_current_persona');
-            if (sp === 'docs' || sp === 'debug' || (sp === 'research' && window.FLO_UI.researchEnabled === true)) return sp;
-        } catch (e) { /* ignore */ }
-        return 'docs';
-    })();
-    let thinkingEnabled = false; // Flag on all personas; Docs swaps to -think agent
+    let currentPersona = 'docs';
+    let thinkingEnabled = false;
     let webPreferred = false; // Composer Web chip → orch + web-first lane
 
     // TODO 2: Browser storage functions ✅
@@ -1132,7 +1125,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         research: [
             'Is Katib admission webhook denial a known GitHub issue after upgrade?',
             'Find Notebook PVC size / storageClass defaults in the repo YAML',
-            'Search the web for the Kubeflow Helm chart on Artifact Hub'
+            'Where does Kubeflow Pipelines configure caching?'
         ]
     };
     const SUGGESTION_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"/></svg>';
@@ -1331,8 +1324,12 @@ document.addEventListener('DOMContentLoaded', async function () {
         return 'https://agent.example.com/a2a/docs-agent/kubeflow-docs-agent';
     }
 
+    function webSelected() {
+        return floWebAvailable() && webPreferred;
+    }
+
     function usesResearchLane() {
-        return window.FLO_UI.researchEnabled === true && (currentPersona === 'research' || !!webPreferred);
+        return window.FLO_UI.researchEnabled === true && (currentPersona === 'research' || webSelected());
     }
 
     function getAPIUrl() {
@@ -2650,6 +2647,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     // Partial chunks extend the open segment; the non-partial event that follows repeats the
     // whole thought, so it replaces that segment instead of duplicating it.
     function appendThought(text, isPartial) {
+        if (!thinkingEnabled) return;
         if (isPartial) {
             if (!thinkingSegmentOpen) {
                 pendingThinking.push('');
@@ -2667,6 +2665,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     function renderThinkingPanel(messageDiv, text, live) {
+        if (!thinkingEnabled) return;
         if (!messageDiv || !text) return;
         const contentDiv = messageDiv.querySelector('.message-content') || messageDiv;
         let d = contentDiv.querySelector('.flo-thinking');
@@ -3070,10 +3069,13 @@ document.addEventListener('DOMContentLoaded', async function () {
     // Persona Switch Logic
     function selectPersona(persona) {
         if (persona !== 'docs' && persona !== 'debug' && persona !== 'research') return;
-        if (currentPersona === persona) return;
+        if (isTyping || currentPersona === persona) return;
 
         currentPersona = persona;
-        localStorage.setItem('chatbot_current_persona', persona);
+        thinkingEnabled = false;
+        webPreferred = false;
+        updateThinkToggle();
+        updateWebToggle();
 
         // Update pill-based selector active state
         [personaOptionDocs, personaOptionDebug, personaOptionResearch].forEach(el => {
@@ -3145,6 +3147,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Kagent sessions are per agent, so switching modes starts a new chat.
     function toggleThinking() {
+        if (isTyping) return;
         thinkingEnabled = !thinkingEnabled;
         updateThinkToggle();
         startNewChat();
@@ -3152,6 +3155,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     function toggleWebPreferred() {
+        if (isTyping || !floWebAvailable()) return;
         webPreferred = !webPreferred;
         updateWebToggle();
         // Web chip uses the Research orch (flo-research) — new session when leaving docs/debug.
@@ -3239,7 +3243,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         userInput.style.height = 'auto';
 
         // Web chip = hard mandate. Research alone stays docs-first for "what is…".
-        const apiMessage = webPreferred
+        const apiMessage = webSelected()
             ? `${message}\n\n[WEB_MANDATE] Use flo-web-worker first on allowlisted live web, then answer.`
             : message;
 
@@ -3437,7 +3441,8 @@ document.addEventListener('DOMContentLoaded', async function () {
         citationsDiv.className = 'citations-container';
 
         // Header
-        const citationsHeader = document.createElement('div');
+        const citationsHeader = document.createElement('button');
+        citationsHeader.type = 'button';
         citationsHeader.className = 'citations-header';
 
         const headerLeft = document.createElement('div');
@@ -3449,12 +3454,12 @@ document.addEventListener('DOMContentLoaded', async function () {
                     <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
                 </svg>
             </div>
-            <span class="citations-title">Sources &amp; References</span>
+            <span class="citations-title">Sources</span>
             <span class="citations-count-pill">${validCitations.length}</span>
         `;
 
         const citationsToggle = document.createElement('span');
-        citationsToggle.className = 'citations-toggle expanded';
+        citationsToggle.className = 'citations-toggle';
         citationsToggle.innerHTML = `
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="6 9 12 15 18 9"></polyline>
@@ -3466,7 +3471,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         // Content
         const citationsContent = document.createElement('div');
-        citationsContent.className = 'citations-content expanded';
+        citationsContent.className = 'citations-content';
 
         const citationsGrid = document.createElement('div');
         citationsGrid.className = 'citations-grid';
@@ -3474,6 +3479,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         validCitations.forEach((info, index) => {
             const link = document.createElement('a');
             link.className = 'citation-pill';
+            link.title = info.title;
             link.style.setProperty('--i', index);
             link.href = info.url;
             link.target = '_blank';
@@ -3512,17 +3518,17 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         citationsContent.appendChild(citationsGrid);
 
-        // Accordion Toggle
-        citationsHeader.addEventListener('click', function () {
-            const isExpanded = citationsContent.classList.contains('expanded');
-            if (isExpanded) {
-                citationsContent.classList.remove('expanded');
-                citationsToggle.classList.remove('expanded');
-            } else {
-                citationsContent.classList.add('expanded');
-                citationsToggle.classList.add('expanded');
-            }
-            scrollToBottom();
+        // Keep the answer in view until the reader asks for sources.
+        function setExpanded(open) {
+            citationsContent.classList.toggle('expanded', open);
+            citationsToggle.classList.toggle('expanded', open);
+            citationsHeader.setAttribute('aria-expanded', String(open));
+        }
+        setExpanded(Boolean(existingCitations?.querySelector('.citations-content.expanded')));
+        citationsHeader.addEventListener('click', () => {
+            const open = !citationsContent.classList.contains('expanded');
+            setExpanded(open);
+            if (open) citationsGrid.firstElementChild?.scrollIntoView({ block: 'nearest' });
         });
 
         citationsDiv.appendChild(citationsHeader);

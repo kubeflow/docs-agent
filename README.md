@@ -9,23 +9,29 @@
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-Ask Flo how to configure a Katib experiment, debug a pipeline or find the issue behind an error.
-Flo searches Kubeflow documentation, source code and GitHub issues, then links you to the evidence behind its answer.
+Flo answers questions about Kubeflow and links to the documentation behind each answer.
+Start in **Docs** for a quick explanation. Turn on **Think** for a more deliberate response,
+or open **Sources** to check the original pages.
 
-![Flo Debugger showing a command to check for a missing Katib Experiment resource and a link to the documentation](assets/readme/flo-debugger.png)
+<p align="center">
+  <img src="assets/readme/flo-docs.png" width="42%" alt="Flo answering What is Katib with Think off and five sources collapsed">
+  <img src="assets/readme/flo-sources.png" width="42%" alt="The same answer with five Kubeflow documentation links expanded">
+</p>
 
-*Screenshots show the Kubeflow chat widget running locally with sample replies. Research was enabled for these screenshots.*
+<p align="center"><em>One live staging answer in the local widget, before and after opening Sources.</em></p>
 
 ## Choose a mode
 
 | Mode | Try asking |
 | --- | --- |
-| **AI Companion** · Learn a concept | How do I disable caching for one pipeline task? |
-| **Debugger** · Troubleshoot code or YAML | Why does kubectl say the Experiment resource is missing? |
-| **Research** · Compare sources | Does the Katib controller use the default trial count documented for an Experiment? |
+| **Docs** · AI Companion | How do I disable caching for one pipeline task? |
+| **Debugger** | Why does kubectl say the Experiment resource is missing? |
+| **Research** · Optional | Does the Katib controller use the default trial count documented for an Experiment? |
 
 <details>
-<summary><strong>See Research in action</strong> · Katib trials and linked sources</summary>
+<summary>Debugger and Research examples with sample replies</summary>
+
+![Flo Debugger showing how to check for a missing Katib Experiment resource](assets/readme/flo-debugger.png)
 
 ![Flo Research answering a Katib question with two documentation references](assets/readme/flo-research.png)
 
@@ -69,8 +75,18 @@ flowchart TD
     class E,D output
 ```
 
-Research is off by default. Its optional CPU router uses the question and recent tool names to select sources.
-Web search requires a configured worker, server permission and user opt-in.
+### Deployment defaults
+
+| Feature | Default | What changes when enabled |
+| --- | --- | --- |
+| Think | Off | The visitor switches Docs to the thinking agent. |
+| Research | Off | The widget can send questions to the Research orchestrator. |
+| CPU decisions | Off | The proxy asks the CPU router to select permitted scouts. |
+| Web | Off | A configured Web worker can run when server policy allows it and the visitor opts in. |
+
+Think and CPU decisions are independent. With decisions off, the generator chooses from the permitted tools.
+[Widget settings](frontend/README.md#chat-controls) · [Deployment flags](docs/flo-research.md)
+
 See the [request sequence and failure handling](docs/flo-research.md#request-and-failure-boundaries).
 
 <details>
@@ -105,6 +121,9 @@ The ingestion pipeline runs separately from chat. Changing a routing rule does n
 For a runtime change, start with the [architecture map](docs/agents/architecture.md) and
 [repository instructions](AGENTS.md). Check the [permission filter](flo_decision/permissions.py)
 and [routing policy](flo_decision/routing_policy.py) together when adding a scout.
+
+For focused review checklists, see [widget behavior](.agents/skills/flo-widget/SKILL.md) and
+[Research permissions](.agents/skills/flo-research-gates/SKILL.md).
 
 Run the offline routing check from the repository root with Python 3.11 or 3.12.
 
