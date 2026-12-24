@@ -501,9 +501,11 @@ def test_code_tool_normalizes_a_bare_repo_name(search):
     assert search.call_args.kwargs["filter_expr"] == 'repo_name == "kubeflow/manifests"'
 
 
-def test_issues_tool_refuses_an_unknown_state_without_searching(search):
-    with pytest.raises(ValueError, match="Invalid state filter value"):
-        server.search_github_issues("q", state="merged")
+@pytest.mark.parametrize("state", ["merged", "open' or '1'=='1"])
+def test_issues_tool_refuses_an_unknown_state_without_searching(search, state):
+    result = server.search_github_issues("q", state=state)
+
+    assert text_of(result) == f"Search rejected: Invalid state filter value: {state!r}"
     search.assert_not_called()
 
 
@@ -537,7 +539,6 @@ def test_tools_without_filters_send_empty_filter(search):
     "tool, kwargs, field",
     [
         (server.search_github_issues, {"repo": 'x" or repo_name != "'}, "repo"),
-        (server.search_github_issues, {"state": "open' or '1'=='1"}, "state"),
         (server.search_kubeflow_code, {"resource_kind": "Deployment' or 'a'=='a"}, "resource_kind"),
         (server.search_kubeflow_code, {"repo": "a b"}, "repo"),
     ],

@@ -127,12 +127,12 @@ def search_github_issues(query: str, top_k: int = 5, repo: RepoArg = "", state: 
     """Search Kubeflow GitHub issues."""
     try:
         query, top_k = _search_args(query, top_k)
+        state = _state_filter_value(state)
     except ValueError as exc:
         return text_tool_result(f"Search rejected: {exc}")
     filters = []
     if repo:
         filters.append(f'repo_name == "{_repo_filter_value(repo)}"')
-    state = _state_filter_value(state)
     if state:
         filters.append(f'issue_state == "{state}"')
     filter_expr = " and ".join(filters)
