@@ -146,6 +146,10 @@ def case_state(row: dict) -> dict:
         "fidelity": row.get("fidelity"),
         "grounded": judge.get("grounded"),
         "error": bool(row["out"].get("error")),
+        # No answer to judge: the turn ended on ask_user (the question), crashed, or had no text.
+        "asked": row.get("asked"),
+        "failed": bool(row.get("failed")),
+        "empty": bool(row.get("empty")),
         "reason": judge.get("reason", ""),
         "tools": [c["name"] for c in row["out"]["calls"]],
     }
@@ -199,6 +203,12 @@ def plain(text: str, limit: int = 160) -> str:
 def describe(state: dict) -> str:
     if state["error"]:
         return "error"
+    if state["asked"]:
+        state = state | {"grounded": "– (asked the user instead of answering)"}
+    elif state["failed"]:
+        state = state | {"grounded": "– (agent task failed)"}
+    elif state["empty"]:
+        state = state | {"grounded": "– (ended without an answer)"}
     route = "routing ok" if state["routing"] else f"routing ✗ ({', '.join(state['tools']) or 'no tool'})"
     query = ", query lost key terms" if state["fidelity"] is False else ""
     return f"{route}{query}, grounded {state['grounded'] or '–'}"
@@ -220,6 +230,9 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
         ("Query fidelity", "query_fidelity"),
         ("Grounded (judge)", "grounded"),
         ("Answers the question (judge)", "answers"),
+        ("Asked the user instead of answering", "asked_user"),
+        ("Agent task failed", "failed_tasks"),
+        ("Ended without an answer", "empty_answers"),
         ("Errors", "errors"),
         ("Latency p50 (s)", "latency_p50_s"),
         ("Latency p95 (s)", "latency_p95_s"),
@@ -260,7 +273,7 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
         ]
         for cid in ids:
             b, p = diff["base"][cid], diff["pr"][cid]
-            reason = plain(p["reason"])
+            reason = plain(f"asked: {p['asked']}" if p["asked"] else p["reason"])
             traces = " · ".join(
                 t
                 for t in (
