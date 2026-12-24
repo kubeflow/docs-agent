@@ -523,7 +523,10 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
             "fidelity": fidelity_ok(case, out),
             "asked": asked_question(out),
         }
-        row["empty"] = not (out["answer"] or row["asked"] or out.get("error"))
+        silent = not (out["answer"] or row["asked"] or out.get("error"))
+        # kagent reports a crashed agent as a failed task, without a JSON-RPC error.
+        row["failed"] = silent and out.get("state") == "failed"
+        row["empty"] = silent and not row["failed"]
         row["judge"] = judge(case, out)
         return row
 
@@ -533,16 +536,18 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
     for r in rows:
         if r["asked"]:
             print(f"  {r['case']['id']:<28} asked the user instead of answering: {r['asked'][:200]}")
-        elif r["empty"]:
-            print(f"  {r['case']['id']:<28} ended without an answer")
+        elif r["failed"] or r["empty"]:
+            print(f"  {r['case']['id']:<28} {'agent task failed' if r['failed'] else 'ended without an answer'}")
 
     n = len(rows)
     routing = sum(r["routing"] for r in rows) / n
     fid = [r["fidelity"] for r in rows if r["fidelity"] is not None]
     judged = [r["judge"] for r in rows if r["judge"]]
     # A question that got no answer counts as a "no": leaving it out would let an agent that asks
-    # back or goes silent more often score higher.
-    unanswered = sum(r["case"]["expect"]["type"] == "call" and bool(r["asked"] or r["empty"]) for r in rows)
+    # back, crashes or goes silent more often score higher.
+    unanswered = sum(
+        r["case"]["expect"]["type"] == "call" and bool(r["asked"] or r["failed"] or r["empty"]) for r in rows
+    )
     scored = len(judged) + unanswered
     grounded = sum(j["grounded"] == "yes" for j in judged) / scored if scored else 0.0
     answers = sum(j["answers"] == "yes" for j in judged) / scored if scored else 0.0
@@ -557,6 +562,7 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
         "errors": errors,
         # Turns with no answer to judge, greetings included.
         "asked_user": sum(bool(r["asked"]) for r in rows),
+        "failed_tasks": sum(r["failed"] for r in rows),
         "empty_answers": sum(r["empty"] for r in rows),
         "routing": round(routing, 3),
         "query_fidelity": round(sum(fid) / len(fid), 3) if fid else None,

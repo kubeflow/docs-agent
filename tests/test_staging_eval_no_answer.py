@@ -19,8 +19,9 @@ SEARCH = {"name": "search_github_issues", "args": {"query": "kfp.dsl ContainerOp
 ASK = {"name": "ask_user", "args": ASK_ARGS}
 
 
-def out(*calls, answer="", error=None):
-    return {"calls": list(calls), "answer": answer, "context": "text", "error": error, "latency": 1.0}
+def out(*calls, answer="", error=None, state="completed"):
+    turn = {"calls": list(calls), "answer": answer, "context": "text", "error": error, "latency": 1.0}
+    return turn | {"state": state}
 
 
 def part(kind, data):
@@ -59,6 +60,18 @@ def test_asked_question_reads_the_turn_kagent_returns(monkeypatch):
     assert result["answer"] == "" and se.routing_ok(case(), result)
     assert se.asked_question(result) == QUESTION
     assert se.judge(case(), result) is None
+
+
+def test_a_crashed_agent_is_a_failed_task_without_an_error(monkeypatch):
+    """The task kagent 0.9 returns when the model call raises."""
+    status = {
+        "state": "failed",
+        "message": {"role": "agent", "parts": [{"kind": "text", "text": "model backend down"}]},
+    }
+    history = [{"role": "user", "parts": [{"kind": "text", "text": "q"}]}]
+    monkeypatch.setattr(se, "http", lambda *_args, **_kwargs: {"result": {"status": status, "history": history}})
+    result = se.ask(case(), "ctx")
+    assert (result["state"], result["answer"], result["error"]) == ("failed", "", None)
 
 
 @pytest.mark.parametrize(
@@ -106,23 +119,27 @@ def test_evaluate_counts_unanswered_turns(monkeypatch, capsys):
         "empty": out(SEARCH, SEARCH),
         "blank-greeting": out(),
         "failed": out(error="connection refused"),
+        "crashed": out(SEARCH, state="failed"),
     }
     monkeypatch.setattr(se, "MIN_ROUTING", 0.5)
 
     summary, rows = run_eval(monkeypatch, turns, no_call=("greeting", "blank-greeting"))
     # A failed request is an error, not an empty answer.
     assert (summary["asked_user"], summary["empty_answers"], summary["errors"]) == (2, 2, 1)
-    # Only the turn with an answer is judged; the two questions left without one count as a "no".
-    assert summary["judged"] == 1 and summary["grounded"] == summary["answers"] == round(1 / 3, 3)
+    # A crashed agent is neither: kagent answers the request with a failed task.
+    assert summary["failed_tasks"] == 1 and [r["case"]["id"] for r in rows if r["failed"]] == ["crashed"]
+    # Only the turn with an answer is judged; the three questions left without one count as a "no".
+    assert summary["judged"] == 1 and summary["grounded"] == summary["answers"] == 0.25
     # Asking on a case that expects a plain reply is still a routing miss.
-    assert summary["routing"] == round(4 / 6, 3)
+    assert summary["routing"] == round(5 / 7, 3)
     assert {r["case"]["id"] for r in rows if r["asked"]} == {"asked", "greeting"}
     log = capsys.readouterr().out
     assert f"asked the user instead of answering: {QUESTION}" in log
     assert re.search(r"^ +empty +ended without an answer$", log, re.M)
+    assert re.search(r"^ +crashed +agent task failed$", log, re.M)
 
 
-@pytest.mark.parametrize("turn", [out(SEARCH, ASK), out(SEARCH)])
+@pytest.mark.parametrize("turn", [out(SEARCH, ASK), out(SEARCH), out(state="failed")])
 def test_answering_less_often_cannot_raise_the_grounded_score(monkeypatch, turn):
     def run(answered, unanswered):
         turns = {f"a{i}": out(SEARCH, answer="Use a container component.") for i in range(answered)}
@@ -135,26 +152,33 @@ def test_answering_less_often_cannot_raise_the_grounded_score(monkeypatch, turn)
 
 
 def test_report_says_why_there_was_no_answer_instead_of_showing_a_dash():
-    def row(cid, asked=None, empty=False):
-        judge = None if asked or empty else {"grounded": "yes", "answers": "yes", "reason": ""}
-        turn = {"case": {"id": cid}, "routing": True, "fidelity": True, "judge": judge, "asked": asked, "empty": empty}
-        return turn | {"out": out(SEARCH)}
+    def row(cid, asked=None, failed=False, empty=False):
+        judge = None if asked or failed or empty else {"grounded": "yes", "answers": "yes", "reason": ""}
+        turn = {"case": {"id": cid}, "routing": True, "fidelity": True, "judge": judge, "out": out(SEARCH)}
+        return turn | {"asked": asked, "failed": failed, "empty": empty}
 
     def side(*rows):
         keys = ("routing", "query_fidelity", "grounded", "answers", "latency_p50_s", "latency_p95_s")
         gates = {"min_routing": 0.85, "min_grounded": 0.65}
-        summary = dict.fromkeys(keys, 1.0) | {"run": "r", "cases": 2, "errors": 0, "passed": True, "gates": gates}
-        summary |= {"asked_user": sum(bool(r["asked"]) for r in rows), "empty_answers": sum(r["empty"] for r in rows)}
+        summary = dict.fromkeys(keys, 1.0) | {"run": "r", "cases": 3, "errors": 0, "passed": True, "gates": gates}
+        summary |= {"asked_user": sum(bool(r["asked"]) for r in rows)}
+        summary |= {"failed_tasks": sum(r["failed"] for r in rows), "empty_answers": sum(r["empty"] for r in rows)}
         return {"summary": summary, "rows": rows, "recorded": {}}
 
-    main = side(row("dbg-containerop"), row("dbg-deploymentmode"))
-    cand = side(row("dbg-containerop", asked="Which `kfp` version, @team?"), row("dbg-deploymentmode", empty=True))
+    main = side(row("dbg-containerop"), row("dbg-deploymentmode"), row("dbg-external-mysql"))
+    cand = side(
+        row("dbg-containerop", asked="Which `kfp` version, @team?"),
+        row("dbg-deploymentmode", empty=True),
+        row("dbg-external-mysql", failed=True),
+    )
     text = pr_eval.render("304", "5556b5f1", "b506c14", main, cand, "")
     assert "| Asked the user instead of answering | 0 | 1 | +1.00 |" in text
+    assert "| Agent task failed | 0 | 1 | +1.00 |" in text
     assert "| Ended without an answer | 0 | 1 | +1.00 |" in text
+    assert "routing ok, grounded – (agent task failed)" in text
     assert "routing ok, grounded – (ended without an answer)" in text
     line = next(x for x in text.splitlines() if x.startswith("| `dbg-containerop`"))
     assert "routing ok, grounded – (asked the user instead of answering)" in line
     # The question is model text: same escaping as the judge's reasons.
     assert "asked: Which 'kfp' version, @\u200bteam?" in line
-    assert "2 case(s) got worse" in text
+    assert "3 case(s) got worse" in text
