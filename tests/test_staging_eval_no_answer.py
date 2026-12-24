@@ -84,7 +84,21 @@ def test_several_questions_are_joined():
     assert se.asked_question(out({"name": "ask_user", "args": args})) == "Which version? / Which cluster?"
 
 
-def test_evaluate_counts_unanswered_turns_and_leaves_the_gates_alone(monkeypatch, capsys):
+def run_eval(monkeypatch, turns, no_call=()):
+    """evaluate() over these turns, with a judge that says yes to every answer it gets."""
+    cases = [case(c, tools=() if c in no_call else ("search_github_issues",)) for c in turns]
+    recorded = {}
+    monkeypatch.setattr(se, "load_cases", lambda: cases)
+    monkeypatch.setattr(se, "git_context", lambda _rev: {"sha": "abc1234", "pr": None, "author": None, "url": None})
+    monkeypatch.setattr(se, "ask", lambda c, *_args: turns[c["id"]])
+    verdict = json.dumps({"grounded": "yes", "answers": "yes", "claims": []})
+    monkeypatch.setattr(se, "http", lambda *_args, **_kwargs: {"choices": [{"message": {"content": verdict}}]})
+    monkeypatch.setattr(se, "record", lambda _name, _meta, rows, *_args: recorded.update(rows=rows) or {})
+    summary = se.evaluate("ns", "abc1234")["summary"]
+    return summary, recorded["rows"]
+
+
+def test_evaluate_counts_unanswered_turns(monkeypatch, capsys):
     turns = {
         "asked": out(SEARCH, ASK),
         "answered": out(SEARCH, answer="ContainerOp was removed in KFP v2."),
@@ -93,35 +107,31 @@ def test_evaluate_counts_unanswered_turns_and_leaves_the_gates_alone(monkeypatch
         "blank-greeting": out(),
         "failed": out(error="connection refused"),
     }
-    cases = [case(c) for c in ("asked", "answered", "empty", "failed")]
-    cases += [case(c, tools=()) for c in ("greeting", "blank-greeting")]
-    recorded = {}
-    monkeypatch.setattr(se, "load_cases", lambda: cases)
-    monkeypatch.setattr(se, "git_context", lambda _rev: {"sha": "abc1234", "pr": None, "author": None, "url": None})
-    monkeypatch.setattr(se, "ask", lambda c, *_args: turns[c["id"]])
-    verdict = json.dumps({"grounded": "yes", "answers": "yes", "claims": []})
-    monkeypatch.setattr(se, "http", lambda *_args, **_kwargs: {"choices": [{"message": {"content": verdict}}]})
-    monkeypatch.setattr(se, "record", lambda _name, _meta, rows, *_args: recorded.update(rows=rows) or {})
     monkeypatch.setattr(se, "MIN_ROUTING", 0.5)
 
-    summary = se.evaluate("ns", "abc1234")["summary"]
+    summary, rows = run_eval(monkeypatch, turns, no_call=("greeting", "blank-greeting"))
     # A failed request is an error, not an empty answer.
     assert (summary["asked_user"], summary["empty_answers"], summary["errors"]) == (2, 2, 1)
-    # Only the turn with an answer is judged, as before.
-    assert summary["judged"] == 1 and summary["grounded"] == 1.0
+    # Only the turn with an answer is judged; the two questions left without one count as a "no".
+    assert summary["judged"] == 1 and summary["grounded"] == summary["answers"] == round(1 / 3, 3)
     # Asking on a case that expects a plain reply is still a routing miss.
     assert summary["routing"] == round(4 / 6, 3)
-    assert summary["gates"] == {
-        "min_routing": 0.5,
-        "min_grounded": 0.65,
-        "routing": True,
-        "grounded": True,
-        "errors": False,
-    }
-    assert {r["case"]["id"] for r in recorded["rows"] if r["asked"]} == {"asked", "greeting"}
+    assert {r["case"]["id"] for r in rows if r["asked"]} == {"asked", "greeting"}
     log = capsys.readouterr().out
     assert f"asked the user instead of answering: {QUESTION}" in log
     assert re.search(r"^ +empty +ended without an answer$", log, re.M)
+
+
+@pytest.mark.parametrize("turn", [out(SEARCH, ASK), out(SEARCH)])
+def test_answering_less_often_cannot_raise_the_grounded_score(monkeypatch, turn):
+    def run(answered, unanswered):
+        turns = {f"a{i}": out(SEARCH, answer="Use a container component.") for i in range(answered)}
+        return run_eval(monkeypatch, turns | {f"u{i}": turn for i in range(unanswered)})[0]
+
+    assert run(10, 0)["grounded"] == 1.0
+    assert run(8, 2)["grounded"] == 0.8 and run(8, 2)["gates"]["grounded"]
+    assert run(6, 4)["grounded"] == 0.6 and not run(6, 4)["passed"]
+    assert run(0, 3)["grounded"] == 0.0 and not run(0, 3)["passed"]
 
 
 def test_report_says_why_there_was_no_answer_instead_of_showing_a_dash():

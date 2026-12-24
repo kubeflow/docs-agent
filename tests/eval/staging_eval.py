@@ -540,8 +540,12 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
     routing = sum(r["routing"] for r in rows) / n
     fid = [r["fidelity"] for r in rows if r["fidelity"] is not None]
     judged = [r["judge"] for r in rows if r["judge"]]
-    grounded = sum(j["grounded"] == "yes" for j in judged) / len(judged) if judged else 0.0
-    answers = sum(j["answers"] == "yes" for j in judged) / len(judged) if judged else 0.0
+    # A question that got no answer counts as a "no": leaving it out would let an agent that asks
+    # back or goes silent more often score higher.
+    unanswered = sum(r["case"]["expect"]["type"] == "call" and bool(r["asked"] or r["empty"]) for r in rows)
+    scored = len(judged) + unanswered
+    grounded = sum(j["grounded"] == "yes" for j in judged) / scored if scored else 0.0
+    answers = sum(j["answers"] == "yes" for j in judged) / scored if scored else 0.0
     errors = sum(bool(r["out"].get("error")) for r in rows)
     lat = sorted(r["out"]["latency"] for r in rows)
     summary = {
@@ -551,7 +555,7 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
         "author": git["author"],
         "cases": n,
         "errors": errors,
-        # Turns with no answer to judge: grounded and answers leave them out.
+        # Turns with no answer to judge, greetings included.
         "asked_user": sum(bool(r["asked"]) for r in rows),
         "empty_answers": sum(r["empty"] for r in rows),
         "routing": round(routing, 3),
