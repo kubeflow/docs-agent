@@ -72,6 +72,7 @@ research:
   enabled: false
   image: ""
   enableDecisions: false
+  directIndexedSearch: false
   decisionTimeoutSeconds: 0.8
   upstream: http://llm-stable.ml-infra.svc.cluster.local
   tracesEndpoint: ""

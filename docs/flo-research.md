@@ -4,7 +4,7 @@ The existing gateway and kagent controller own authentication and sessions. The
 widget sends Research turns to flo-research. Its model points to flo-proxy.
 The proxy offers permitted scouts to the generator, checks returned calls and
 returns them to kagent. kagent runs the workers and supplies their evidence on the
-next model call. Workers call the generator directly. Docs and Debug keep their
+next model call. By default workers call the generator directly. Direct indexed search lets kagent call MCP without a worker model round trip. Docs and Debug keep their
 original routes. No session database or queue is required.
 
 ## Request and failure boundaries
@@ -120,6 +120,7 @@ optional Web MCP. Do not deploy a second standalone orchestrator or a patched SD
 | Setting | Behavior |
 | --- | --- |
 | research.enabled | Deploy Research only after supplying research.image. Use an immutable image digest for releases. |
+| research.directIndexedSearch | Off by default. Routes the configured Docs, Code and Issues scouts to the corresponding MCP functions. Requires matching MCP and proxy revisions. |
 | research.enableDecisions | Maps to ENABLE_DECISIONS. False by default, with no CPU service or client. True adds flo-decision on port 8080. Invalid flags fail startup. |
 | research.decisionTimeoutSeconds | DECISION_TIMEOUT_SECONDS defaults to 0.8 per socket operation. The client makes one attempt. |
 | research.upstream | Internal generator origin without /v1. Keep the served alias flo-llm. Match worker and generator configuration to the environment. |
@@ -144,7 +145,33 @@ one failed scout and a request with no evidence. Compare permitted tool names,
 URLs, citations, answer quality and latency with identical inputs in both modes.
 Verify that the web-disabled path makes no web requests and a missing classifier
 logs a fallback without losing the system prompt. Confirm traces omit sensitive
-data throughout the actual collector pipeline. Use a private evaluation with a judge from a different family. The repository PR evaluation publishes traces, so keep it disabled for private runs. No re-ingest is required by this change.
+data throughout the actual collector pipeline. Use a private evaluation with a judge from a different family. The repository PR evaluation publishes traces, so keep it disabled for private runs. The retrieval changes use the existing schema. Missing SDK files need separate ingestion.
+
+## Verify direct indexed search
+
+1. Deploy the matching MCP image first. Confirm that tools/list advertises
+   `flo_docs_worker`, `flo_code_worker` and `flo_issues_worker`. Keep the
+   existing search functions for Docs, Debug and older clients.
+2. Enable `research.directIndexedSearch` in a preview. With Decisions off, an
+   explicit first request to check both docs and SDK source can skip planning.
+   Simple lookups also omit the low reasoning setting for synthesis. Requests
+   for comparison or explanation keep it. Other requests use the configured planner. The proxy checks advertised
+   permissions before dispatch. Web still requires the server flag and opt-in.
+3. Ask how to disable caching on one Pipelines task. Check the returned links
+   against each tool result. Source IDs belong to that response only. The model
+   receives excerpts, while the widget reads structured links. A source listing
+   shows retrieved evidence and does not certify every claim.
+4. If SDK files are absent, expect a coverage warning. Verify the configured
+   repositories, paths and file types before scheduling a targeted ingestion.
+   Deployment manifests cannot establish an SDK method signature.
+5. Ask a component overview question in Docs, toggle Think and ask a follow-up.
+   Compare the returned sections with the answer. Resource queries may retrieve
+   up to 15 candidates for the usual five results and make one controller lookup.
+   Reload the chat. Check the source links and completed research steps. The
+   browser saves compact step metadata and excludes tool arguments and reasoning.
+
+To roll back, disable direct indexed search before reverting the MCP image.
+Check an existing chat and a new chat after the rollback.
 
 ## Add or change a scout
 

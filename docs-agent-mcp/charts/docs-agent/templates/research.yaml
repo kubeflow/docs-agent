@@ -78,6 +78,8 @@ spec:
                   fieldPath: metadata.namespace
             - name: UPSTREAM
               value: {{ $r.upstream | quote }}
+            - name: DIRECT_INDEXED_SEARCH
+              value: {{ $r.directIndexedSearch | quote }}
             - name: ENABLE_DECISIONS
               value: {{ $r.enableDecisions | quote }}
             - name: ENABLE_WEB

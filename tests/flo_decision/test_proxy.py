@@ -179,7 +179,7 @@ def env(monkeypatch):
     client.close()
 
 
-def stream_call(client, messages):
+def stream_call(client, messages, **options):
     calls: dict[int, dict] = {}
     content, finish = "", None
     for chunk in client.chat.completions.create(
@@ -189,6 +189,7 @@ def stream_call(client, messages):
         tool_choice="auto",
         stream=True,
         stream_options={"include_usage": True},
+        **options,
     ):
         for ch in chunk.choices:
             content += ch.delta.content or ""
@@ -466,3 +467,35 @@ def test_mixed_evidence():
     packets = lane_packets(messages, 0)
     assert is_weak(packets["issues"]) and not packets["issues"]["findings"]
     assert not is_weak(packets["code"])
+
+
+def test_direct_pair_skips_planner_only_for_explicit_allowed_tools(env, monkeypatch):
+    proxy, up, router, client = env
+    monkeypatch.setattr(proxy, "ENABLE_DECISIONS", False)
+    monkeypatch.setattr(proxy, "DIRECT_INDEXED_SEARCH", True)
+    query = "Check the docs and the SDK source for the method name and parameter."
+    _, calls, finish = stream_call(client, [SYSTEM, {"role": "user", "content": query}])
+    assert finish == "tool_calls"
+    assert [call["name"] for call in calls] == [FN["docs"], FN["code"]]
+    assert not up.requests
+    history = [
+        SYSTEM,
+        {"role": "user", "content": query},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                for c in calls
+            ],
+        },
+        *[{"role": "tool", "tool_call_id": c["id"], "content": "indexed excerpt"} for c in calls],
+    ]
+    up.script = [{"content": "Answer."}]
+    text, more, _ = stream_call(client, history, reasoning_effort="low")
+    assert text == "Answer." and not more and len(up.requests) == 1
+    assert "reasoning_effort" not in up.requests[0] and "tools" not in up.requests[0]
+    assert not proxy.explicit_pair(query, {"docs": FN["docs"]})
+    assert not proxy.explicit_pair("Do not " + query, FN)
+    assert not proxy.explicit_pair("Search issues and " + query, FN)
+    monkeypatch.setattr(proxy, "ENABLE_DECISIONS", True)
+    assert not proxy.explicit_pair(query, FN)

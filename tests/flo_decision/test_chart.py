@@ -116,3 +116,22 @@ def test_invalid_research_model_paths(settings, message):
     with pytest.raises(subprocess.CalledProcessError) as exc:
         render("research.enabled=true", "research.image=flo:test", settings)
     assert message in exc.value.stderr
+
+
+def test_direct_indexed_search_preserves_web_gate():
+    objects = render("research.enabled=true", "research.image=flo:test", "research.directIndexedSearch=true")
+    tools = objects["Agent", "flo-research"]["declarative"]["tools"]
+    assert len(tools) == 1
+    assert set(tools[0]["mcpServer"]["toolNames"]) == {"flo_docs_worker", "flo_code_worker", "flo_issues_worker"}
+    assert ("Agent", "flo-web-worker") not in objects
+
+
+def test_direct_search_cannot_restore_removed_worker_permission():
+    with pytest.raises(subprocess.CalledProcessError) as err:
+        render(
+            "research.enabled=true",
+            "research.image=flo:test",
+            "research.directIndexedSearch=true",
+            "kagent.agents.docsWorker.toolNames[0]=unrelated",
+        )
+    assert "direct indexed search requires" in err.value.stderr
