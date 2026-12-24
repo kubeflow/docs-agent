@@ -58,6 +58,10 @@ def download_github_code(
 
     headers = {"Authorization": f"token {github_token}"} if github_token else {}
     extensions = [ext.strip().lstrip(".") for ext in file_extensions.split(",")]
+    # Any failed listing or file download makes the crawl incomplete. The
+    # dataset is not written then, so the store step can never prune chunks
+    # of files that still exist upstream.
+    failures = []
 
     def api_request(url, params=None):
         """GitHub API request with rate limit handling and retries."""
@@ -93,7 +97,8 @@ def download_github_code(
         url = f"https://api.github.com/repos/{owner}/{name}/contents/{path}"
         items = api_request(url)
 
-        if not items or not isinstance(items, list):
+        if items is None or not isinstance(items, list):
+            failures.append(f"{owner}/{name}:{path}")
             return files
 
         for item in items:
@@ -117,7 +122,10 @@ def download_github_code(
                                 # non-canonical citations even when retrieval is correct.
                                 "citation_url": file_resp.get("html_url") or item.get("html_url", ""),
                             })
+                        else:
+                            failures.append(item["path"])
                     except Exception as e:
+                        failures.append(item["path"])
                         print(f"Error decoding {item['path']}: {e}")
             elif item["type"] == "dir":
                 files.extend(get_files_recursive(owner, name, item["path"]))
@@ -143,6 +151,13 @@ def download_github_code(
             print(f"  Found {len(files)} files in {dir_path}/")
 
     print(f"Total code files fetched: {len(all_files)}")
+
+    if failures:
+        raise RuntimeError(
+            f"Code download incomplete: {len(failures)} listing(s)/file(s) failed "
+            f"({failures[:20]}). Refusing to write a partial dataset; pruning stale "
+            "chunks requires a complete crawl."
+        )
 
     with open(code_data.path, "w", encoding="utf-8") as f:
         for file_data in all_files:
@@ -421,13 +436,22 @@ def store_code_milvus(
     embedded_data: dsl.Input[dsl.Dataset],
     milvus_host: str,
     milvus_port: str,
-    collection_name: str
+    collection_name: str,
+    repos: str = "",
+    directory_paths: str = "",
+    prune_removed: bool = True,
 ):
     """Store code embeddings in the code_rag Milvus collection.
 
     Idempotent upsert: creates collection if absent, deletes old chunks
     by file_unique_id, then inserts new chunks. Schema version is checked
     against the existing collection description to detect drift.
+
+    When prune_removed is set, files indexed under the crawled
+    <repo>:<directory>/ prefixes that this run did not return are deleted
+    too, so files removed or renamed upstream leave the index. The prune
+    is refused when more than 20% of a prefix is gone, which almost always
+    means the download was incomplete rather than files being removed.
     """
     from pymilvus import connections, utility, FieldSchema, CollectionSchema, DataType, Collection
     import json
@@ -437,6 +461,9 @@ def store_code_milvus(
     SCHEMA_VERSION = 1
     SCHEMA_DESCRIPTION = f"RAG collection for Kubeflow code and manifests (v={SCHEMA_VERSION})"
     DELETE_BATCH_SIZE = 100
+    # Same guard as milvus_store.find_stale_document_ids: refuse to prune a
+    # prefix when more than this share of its indexed files is missing.
+    MAX_PRUNE_FRACTION = 0.2
 
     milvus_user = os.environ.get("MILVUS_USER", "root")
     milvus_password = os.environ.get("MILVUS_PASSWORD", "")
@@ -514,10 +541,51 @@ def store_code_milvus(
         if collection_existed and len(collection.indexes) > 0:
             collection.load()
             unique_ids = sorted(set(r["file_unique_id"] for r in records))
-            deleted = 0
+            stale_ids: list[str] = []
             try:
-                for i in range(0, len(unique_ids), DELETE_BATCH_SIZE):
-                    batch_ids = unique_ids[i:i + DELETE_BATCH_SIZE]
+                if prune_removed and repos:
+                    # Discover stale files before any write, so a refused
+                    # prune leaves the index untouched.
+                    current_ids = set(unique_ids)
+                    prefixes = []
+                    for repo_name in repos.split(","):
+                        repo_name = repo_name.strip()
+                        if not repo_name:
+                            continue
+                        for directory in directory_paths.split(","):
+                            directory = directory.strip().strip("/")
+                            prefixes.append(f"{repo_name}:{directory}/" if directory else f"{repo_name}:")
+                    for prefix in sorted(set(prefixes)):
+                        indexed_ids: set[str] = set()
+                        escaped_prefix = prefix.replace("\\", "\\\\").replace('"', '\\"')
+                        offset = 0
+                        while True:
+                            rows = collection.query(
+                                expr=f'file_unique_id like "{escaped_prefix}%"',
+                                output_fields=["file_unique_id"],
+                                limit=1000,
+                                offset=offset,
+                            )
+                            if not rows:
+                                break
+                            indexed_ids.update(row["file_unique_id"] for row in rows)
+                            offset += len(rows)
+                            if len(rows) < 1000:
+                                break
+                        stale = sorted(indexed_ids - current_ids)
+                        if indexed_ids and len(stale) > MAX_PRUNE_FRACTION * len(indexed_ids):
+                            raise RuntimeError(
+                                f"Refusing to prune {len(stale)} of {len(indexed_ids)} indexed files "
+                                f"under '{prefix}' (limit {MAX_PRUNE_FRACTION:.0%}). The download is "
+                                "probably incomplete; nothing was written."
+                            )
+                        stale_ids.extend(stale)
+                    stale_ids = sorted(set(stale_ids))
+
+                ids_to_delete = unique_ids + stale_ids
+                deleted = 0
+                for i in range(0, len(ids_to_delete), DELETE_BATCH_SIZE):
+                    batch_ids = ids_to_delete[i:i + DELETE_BATCH_SIZE]
                     quoted = ", ".join(f'"{uid}"' for uid in batch_ids)
                     expr = f"file_unique_id in [{quoted}]"
                     old = collection.query(expr=expr, output_fields=["id"], limit=16384)
@@ -526,10 +594,11 @@ def store_code_milvus(
                         deleted += len(old)
                 if deleted:
                     collection.flush()
-                    print(f"Deleted {deleted} old chunks for {len(unique_ids)} files")
+                    print(f"Deleted {deleted} old chunks for {len(ids_to_delete)} files")
+                if stale_ids:
+                    print(f"Pruned {len(stale_ids)} files no longer in the source: {stale_ids[:20]}")
             except Exception as e:
                 print(f"ERROR during delete phase: {e}")
-                print(f"Failed batch unique_ids: {unique_ids[i:i + DELETE_BATCH_SIZE]}")
                 raise
 
         # Insert new chunks (failure-aware)
@@ -566,8 +635,10 @@ def store_code_milvus(
     description="RAG pipeline for ingesting Kubeflow code and YAML manifests"
 )
 def code_rag_pipeline(
-    # kubeflow/manifests was renamed; chunks indexed under the old repo name need a
-    # one-time delete (repo_name == "kubeflow/manifests") after the first run.
+    # Pruning removes chunks of files deleted inside a crawled repo. A renamed
+    # repo is different: its old prefix is no longer crawled, so chunks indexed
+    # under the old repo name (e.g. kubeflow/manifests) still need a one-time
+    # manual delete (repo_name == "kubeflow/manifests") after the first run.
     repos: str = "kubeflow/community-distribution",
     directory_paths: str = "applications,common,experimental/helm",
     file_extensions: str = "yaml,yml,py,json",
@@ -582,6 +653,7 @@ def code_rag_pipeline(
     milvus_host: str = "milvus-milvus.ml-infra.svc.cluster.local",
     milvus_port: str = "19530",
     collection_name: str = CODE_COLLECTION,
+    prune_removed: bool = True,
 ):
     download_task = download_github_code(
         repos=repos,
@@ -611,6 +683,9 @@ def code_rag_pipeline(
         milvus_host=milvus_host,
         milvus_port=milvus_port,
         collection_name=collection_name,
+        repos=repos,
+        directory_paths=directory_paths,
+        prune_removed=prune_removed,
     )
 
     if k8s is not None:
