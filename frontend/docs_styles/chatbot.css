@@ -1466,3 +1466,51 @@ html[data-theme="dark"] .chatbot-container .debug-badge {
 @media (min-width: 601px) {
     #chatbot-container.expanded #flo-history-button { display: none; }
 }
+
+/* Same-origin Flo poses. CDN pin later via relative urls, never a baked SHA. */
+#chatbot-container .typing-animation {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 34px;
+    color: var(--flo-primary);
+}
+#chatbot-container .typing-animation span {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+    #chatbot-container .typing-animation span { animation: flo-wait 1.2s ease-in-out infinite; }
+    #chatbot-container .typing-animation span:nth-child(2) { animation-delay: 0.15s; }
+    #chatbot-container .typing-animation span:nth-child(3) { animation-delay: 0.3s; }
+}
+@keyframes flo-wait {
+    0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+    30% { opacity: 1; transform: translateY(-3px); }
+}
+#chatbot-container{
+ --book:url('../../assets/flo/flo-docs.png');
+ --lens:url('../../assets/flo/flo-debug.png');
+ --scope:url('../../assets/flo/flo-research.png');
+ --guide:var(--scope);
+}
+#chatbot-container:has(#persona-docs.active){--guide:var(--book)}
+#chatbot-container:has(#persona-debug.active){--guide:var(--lens)}
+#chatbot-container #persona-docs, #chatbot-container .flo-tab:nth-child(1){--mode:var(--book)}
+#chatbot-container #persona-debug, #chatbot-container .flo-tab:nth-child(2){--mode:var(--lens)}
+#chatbot-container #persona-research, #chatbot-container .flo-tab:nth-child(3){--mode:var(--scope)}
+#chatbot-container .persona-pill-icon{background:var(--mode) no-repeat center/contain;flex:0 0 38px;height:38px}
+#chatbot-container .persona-pill-icon svg,#chatbot-container .flo-tab svg{display:none}
+#chatbot-container .flo-tab::before{content:"";background:var(--mode) no-repeat center/contain;width:24px;height:24px}
+#chatbot-container .flo-tab{padding:4px;gap:5px}
+#chatbot-container :is(.chatbot-brand-avatar,.flo-avatar-container){background:var(--guide) center/contain no-repeat}
+#chatbot-container .flo-intro .message-content>p::before{
+ content:'';
+ display:block;
+ height:clamp(116px,19dvh,200px);
+ background:var(--guide) no-repeat center / contain;
+}
+#chatbot-container .flo-intro .message-content>p{margin-bottom:16px}
+@media(max-height:530px){#chatbot-container .flo-intro .message-content>p::before{display:none}}

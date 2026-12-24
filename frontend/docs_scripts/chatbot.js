@@ -17,6 +17,19 @@ if (typeof window !== "undefined") window.FLO_UI = Object.assign(
     window.FLO_UI || {}
 );
 
+// Resolve pose files in repo-root assets/flo (Hugo /assets/chatbot.js and frontend/docs_scripts/chatbot.js both map there; CDN pin later via the script URL, never a baked SHA).
+var FLO_WIDGET_SCRIPT_SRC = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || '';
+function floWidgetAsset(name) {
+    const file = String(name || '');
+    const src = FLO_WIDGET_SCRIPT_SRC
+        || (typeof document !== 'undefined' && document.querySelector && (document.querySelector('script[src*="chatbot.js"]') || {}).src)
+        || '';
+    if (src) {
+        try { return new URL('../../assets/flo/' + file, src).href; } catch (e) { /* fall through */ }
+    }
+    return '/assets/flo/' + file;
+}
+
 function floWebAvailable() {
     return window.FLO_UI.researchEnabled === true && window.FLO_UI.webEnabled === true;
 }
@@ -623,8 +636,14 @@ function createChatbotElements() {
         const chatbotToggle = document.createElement('button');
         chatbotToggle.id = 'chatbot-toggle';
         chatbotToggle.className = 'chatbot-toggle';
+        chatbotToggle.type = 'button';
         chatbotToggle.title = 'Chat with Flo';
-        chatbotToggle.innerHTML = `<video class="flo-toggle-icon" src="${activePersona === 'debug' ? 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_debugger.webm' : 'https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo.webm'}" autoplay loop muted playsinline disablePictureInPicture></video>`;
+        chatbotToggle.setAttribute('aria-label', 'Ask Flo');
+        const launcherIcon = document.createElement('img');
+        launcherIcon.className = 'flo-toggle-icon';
+        launcherIcon.alt = '';
+        launcherIcon.src = floWidgetAsset('flo-graduate.png');
+        chatbotToggle.appendChild(launcherIcon);
 
         const speechBubble = document.createElement('div');
         speechBubble.className = 'chatbot-speech-bubble';
@@ -3456,7 +3475,11 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         const typingAnimation = document.createElement('div');
         typingAnimation.className = 'typing-animation';
-        typingAnimation.innerHTML = '<video class="flo-loader-icon" src="https://cdn.jsdelivr.net/gh/kubeflow/docs-agent@main/assets/flo_loader.webm" autoplay loop muted playsinline disablePictureInPicture></video>';
+        typingAnimation.setAttribute('role', 'status');
+        typingAnimation.setAttribute('aria-label', 'Flo is working');
+        for (let i = 0; i < 3; i++) {
+            typingAnimation.appendChild(document.createElement('span'));
+        }
 
         contentDiv.appendChild(typingAnimation);
         typingDiv.appendChild(avatarContainer);
