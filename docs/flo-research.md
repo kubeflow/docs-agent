@@ -4,7 +4,7 @@ The existing gateway and kagent controller own authentication and sessions. The
 widget sends Research turns to flo-research. Its model points to flo-proxy.
 The proxy offers permitted scouts to the generator, checks returned calls and
 returns them to kagent. kagent runs the workers and supplies their evidence on the
-next model call. By default workers call the generator directly. Direct indexed search lets kagent call MCP without a worker model round trip. Docs and Debug keep their
+next model call. Workers call the second Gemma instance through the existing flo-judge endpoint. Docs and Debug keep their
 original routes. No session database or queue is required.
 
 ## Request and failure boundaries
@@ -120,7 +120,6 @@ optional Web MCP. Do not deploy a second standalone orchestrator or a patched SD
 | Setting | Behavior |
 | --- | --- |
 | research.enabled | Deploy Research only after supplying research.image. Use an immutable image digest for releases. |
-| research.directIndexedSearch | Off by default. Routes the configured Docs, Code and Issues scouts to the corresponding MCP functions. Requires matching MCP and proxy revisions. |
 | research.enableDecisions | Maps to ENABLE_DECISIONS. False by default, with no CPU service or client. True adds flo-decision on port 8080. Invalid flags fail startup. |
 | research.decisionTimeoutSeconds | DECISION_TIMEOUT_SECONDS defaults to 0.8 per socket operation. The client makes one attempt. |
 | research.upstream | Internal generator origin without /v1. Keep the served alias flo-llm. Match worker and generator configuration to the environment. |
@@ -145,33 +144,44 @@ one failed scout and a request with no evidence. Compare permitted tool names,
 URLs, citations, answer quality and latency with identical inputs in both modes.
 Verify that the web-disabled path makes no web requests and a missing classifier
 logs a fallback without losing the system prompt. Confirm traces omit sensitive
-data throughout the actual collector pipeline. Use a private evaluation with a judge from a different family. The repository PR evaluation publishes traces, so keep it disabled for private runs. The retrieval changes use the existing schema. Missing SDK files need separate ingestion.
+data throughout the actual collector pipeline. Confirm the deployed evaluator
+runs the private reporting code and unauthenticated readers cannot open traces.
+Use synthetic inputs. Check Docs with Think and Research separately because
+the PR comparison covers Docs and Debug. Missing SDK files need separate ingestion.
 
-## Verify direct indexed search
+## Verify separate scout inference
 
-1. Deploy the matching MCP image first. Confirm that tools/list advertises
-   `flo_docs_worker`, `flo_code_worker` and `flo_issues_worker`. Keep the
-   existing search functions for Docs, Debug and older clients.
-2. Enable `research.directIndexedSearch` in a preview. With Decisions off, an
-   explicit first request to check both docs and SDK source can skip planning.
-   Simple lookups also omit the low reasoning setting for synthesis. Requests
-   for comparison or explanation keep it. Other requests use the configured planner. The proxy checks advertised
-   permissions before dispatch. Web still requires the server flag and opt-in.
-3. Ask how to disable caching on one Pipelines task. Check the returned links
-   against each tool result. Source IDs belong to that response only. The model
-   receives excerpts, while the widget reads structured links. A source listing
-   shows retrieved evidence and does not certify every claim.
-4. If SDK files are absent, expect a coverage warning. Verify the configured
-   repositories, paths and file types before scheduling a targeted ingestion.
-   Deployment manifests cannot establish an SDK method signature.
-5. Ask a component overview question in Docs, toggle Think and ask a follow-up.
-   Compare the returned sections with the answer. Resource queries may retrieve
-   up to 15 candidates for the usual five results and make one controller lookup.
-   Reload the chat. Check the source links and completed research steps. The
-   browser saves compact step metadata and excludes tool arguments and reasoning.
+Render both llm-runtime releases and confirm that they use the same Gemma
+revision and separate service selectors, caches and GPUs. Keep the second
+release on manual sync. Its compatibility alias is flo-judge. Verify the
+actual workers ask that endpoint for tool calls and summarization. Compare
+overlapping worker inference spans with the user-facing generator spans.
 
-To roll back, disable direct indexed search before reverting the MCP image.
-Check an existing chat and a new chat after the rollback.
+For a request to compare SDK behavior with the docs, require a completed
+Docs and Code scout, or explicit missing coverage. Confirm claims against
+retrieved passages. Do not treat the second Gemma instance as an independent
+judge. Keep the original Helm revision for rollback.
+
+## Production switch and rollback
+
+1. Compare the live gateway with the production Helm render. Check allowed
+   origins, session issuance and every widget endpoint. If the last-applied
+   annotation contains server-generated metadata, inspect the pending Argo
+   revision before repairing it. Self-healing may immediately apply that revision.
+   Dry-run the metadata repair with the current resource version. Verify that the
+   route spec and UID stay unchanged. Never delete the route to fix a sync.
+2. Record the prior application revisions, image digests and widget build.
+   Drain evaluation traffic, check available cache space and sync only the
+   secondary inference release. Check readiness, model revision and a real tool
+   call before changing any agent bindings. Keep the primary service running.
+3. After the reviewed change merges and the images exist, use the separate
+   promotion PR. Verify the new agent internally before switching public
+   routes. Coordinate cached widgets with the gateway allowlist. A stale client
+   targeting a retired agent must prompt a reload.
+4. Check the deployed widget against the promoted revision. If checks fail,
+   restore compatible widget and routing revisions, revert the agent promotion,
+   then restore the secondary model. Check Docs and an authenticated Research
+   request after rollback. Preserve both model caches.
 
 ## Add or change a scout
 

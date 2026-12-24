@@ -1,5 +1,4 @@
-# Test on every PR and push; on main, also build and push the MCP, session-issuer and
-# ingest images to GHCR.
+# Test each PR and push. Publish the MCP server, session issuer, ingest and Flo runtime together.
 # Deployment is Argo CD's job (deploy/argocd/): this workflow never touches the
 # cluster, so it holds no cluster credentials. To roll out an image, change its
 # tag in deploy/envs/<env>/docs-agent.yaml and sync the Application in Argo CD.
@@ -24,6 +23,7 @@ env:
   IMAGE_NAME: mcp-kubeflow-docs
   ISSUER_IMAGE_NAME: kubeflow-session-issuer
   INGEST_IMAGE_NAME: docs-rag-ingest
+  RUNTIME_IMAGE_NAME: flo-runtime
 
 jobs:
   test-and-compile:
@@ -52,9 +52,10 @@ jobs:
 
       # The pipelines have their own pins (kfp, ingest libraries) that differ from
       # the test requirements, so they compile in a separate virtualenv.
-      - name: Compile docs RAG pipeline
+      - name: Compile RAG pipelines
         working-directory: docs-agent-mcp/pipelines
         run: |
+          export DOCS_INGEST_IMAGE="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${INGEST_IMAGE_NAME}:${GITHUB_SHA::7}"
           python -m venv /tmp/pipelines-venv
           /tmp/pipelines-venv/bin/pip install -r requirements.txt
           /tmp/pipelines-venv/bin/python kubeflow-pipeline.py
@@ -70,6 +71,13 @@ jobs:
             --namespace docs-agent --set-string mcp.image.tag=ci-test >/dev/null
           helm template docs-agent docs-agent-mcp/charts/docs-agent \
             --namespace docs-agent --set-string mcp.image.tag=ci-test --set ingest.enabled=true >/dev/null
+          # The proxy and optional decision service must resolve to the same published revision.
+          runtime_repo="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${RUNTIME_IMAGE_NAME}"
+          helm template docs-agent docs-agent-mcp/charts/docs-agent \
+            --namespace docs-agent --show-only templates/research.yaml \
+            --set research.enabled=true,research.enableDecisions=true \
+            --set-string research.imageRepository="${runtime_repo}",mcp.image.tag="${GITHUB_SHA::7}" > "$RUNNER_TEMP/research.yaml"
+          test "$(grep -Fc "image: \"${runtime_repo}:${GITHUB_SHA::7}\"" "$RUNNER_TEMP/research.yaml")" = 2
           # Every catalog profile must lint and render, not just the active one.
           for profile in $(helm show values docs-agent-mcp/charts/llm-runtime | yq '.catalog | keys | .[]'); do
             helm lint docs-agent-mcp/charts/llm-runtime --set "model=${profile}"
@@ -90,7 +98,7 @@ jobs:
         run: pytest -v --tb=short
 
   build-and-push:
-    name: Build and push MCP image
+    name: Build and push release images
     needs: test-and-compile
     if: |
       (github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
@@ -125,7 +133,8 @@ jobs:
           echo "IMAGE_REPO=ghcr.io/${owner_lc}/${{ env.IMAGE_NAME }}" >> "$GITHUB_ENV"
           echo "ISSUER_IMAGE_REPO=ghcr.io/${owner_lc}/${{ env.ISSUER_IMAGE_NAME }}" >> "$GITHUB_ENV"
           echo "INGEST_IMAGE_REPO=ghcr.io/${owner_lc}/${{ env.INGEST_IMAGE_NAME }}" >> "$GITHUB_ENV"
-          echo "issuer_tag=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "RUNTIME_IMAGE_REPO=ghcr.io/${owner_lc}/${{ env.RUNTIME_IMAGE_NAME }}" >> "$GITHUB_ENV"
+          echo "revision_tag=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
           echo "tag=${image_tag}" >> "$GITHUB_ENV"
           echo "release_tag_requested=${release_tag_requested}" >> "$GITHUB_OUTPUT"
 
@@ -169,7 +178,7 @@ jobs:
           file: ./docs-agent-mcp/session-issuer/Dockerfile
           push: true
           tags: |
-            ${{ env.ISSUER_IMAGE_REPO }}:${{ env.issuer_tag }}
+            ${{ env.ISSUER_IMAGE_REPO }}:${{ env.revision_tag }}
 
       # Always tagged by commit SHA: the chart runs it with the same tag as the MCP image
       # to register the recurring ingest runs, and the docs pipeline steps run in it.
@@ -180,14 +189,23 @@ jobs:
           file: ./docs-agent-mcp/pipelines/Dockerfile.pipeline
           push: true
           tags: |
-            ${{ env.INGEST_IMAGE_REPO }}:${{ env.issuer_tag }}
+            ${{ env.INGEST_IMAGE_REPO }}:${{ env.revision_tag }}
+
+      - name: Build and push Flo runtime
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./deploy/platform/flo-proxy/Dockerfile
+          push: true
+          tags: ${{ env.RUNTIME_IMAGE_REPO }}:${{ env.revision_tag }}
 
       - name: Summary
         run: |
           {
             echo "Pushed ${IMAGE_REPO}:${tag}"
-            echo "Pushed ${ISSUER_IMAGE_REPO}:${issuer_tag}"
-            echo "Pushed ${INGEST_IMAGE_REPO}:${issuer_tag}"
+            echo "Pushed ${ISSUER_IMAGE_REPO}:${revision_tag}"
+            echo "Pushed ${INGEST_IMAGE_REPO}:${revision_tag}"
+            echo "Pushed ${RUNTIME_IMAGE_REPO}:${revision_tag}"
             echo
             echo "Nothing was deployed. To roll it out, set the image tag in"
             echo "deploy/envs/<env>/ (PR) and sync the Application in Argo CD."

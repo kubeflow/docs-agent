@@ -48,7 +48,12 @@ def test_release(enabled, web):
     orch = objects["Agent", "flo-research"]["declarative"]
     assert objects["ModelConfig", orch["modelConfig"]]["openAI"]["baseUrl"] == "http://flo-proxy:8080/v1"
     assert len(orch["tools"]) == 3 + int(web == "true")
+    scout = objects["ModelConfig", "flo-worker"]
+    assert scout["model"] == "flo-judge"
+    assert scout["openAI"]["baseUrl"] == "http://llm-judge.ml-infra.svc.cluster.local/v1"
+    assert scout["model"] != objects["ModelConfig", orch["modelConfig"]]["model"]
     for tool in orch["tools"]:
+        assert tool["type"] == "Agent"
         agent = tool["agent"]
         assert agent["namespace"] == "docs-agent-preview"
         worker = objects["Agent", agent["name"]]["declarative"]
@@ -66,6 +71,7 @@ def test_release(enabled, web):
         "research.enableDecisions=true,research.decisionTimeoutSeconds=0",
         "research.enableDecisions=true,research.decisionTimeoutSeconds=31",
         "kagent.agents.research.modelConfig=flo-worker",
+        "research.upstream=http://llm-judge.ml-infra.svc.cluster.local",
         "research.upstream=",
         "research.upstream=   ",
         "research.upstream=http://generator/v1",
@@ -107,7 +113,7 @@ def test_quoted_false_is_never_an_opt_in(key):
     [
         (
             "kagent.models[0].name=flo-worker,kagent.models[0].baseUrl=http://flo-proxy:8080/v1",
-            "flo-worker must connect directly to the generator",
+            "flo-worker must bypass the orchestrator proxy",
         ),
         ("kagent.models[0].name=flo-research-model", "duplicate model configuration flo-research-model"),
     ],
@@ -118,20 +124,27 @@ def test_invalid_research_model_paths(settings, message):
     assert message in exc.value.stderr
 
 
-def test_direct_indexed_search_preserves_web_gate():
-    objects = render("research.enabled=true", "research.image=flo:test", "research.directIndexedSearch=true")
-    tools = objects["Agent", "flo-research"]["declarative"]["tools"]
-    assert len(tools) == 1
-    assert set(tools[0]["mcpServer"]["toolNames"]) == {"flo_docs_worker", "flo_code_worker", "flo_issues_worker"}
-    assert ("Agent", "flo-web-worker") not in objects
-
-
-def test_direct_search_cannot_restore_removed_worker_permission():
-    with pytest.raises(subprocess.CalledProcessError) as err:
-        render(
-            "research.enabled=true",
-            "research.image=flo:test",
-            "research.directIndexedSearch=true",
-            "kagent.agents.docsWorker.toolNames[0]=unrelated",
-        )
-    assert "direct indexed search requires" in err.value.stderr
+def test_two_gemma_releases_have_distinct_gpu_services_and_caches():
+    apps = CHART.parents[2] / "deploy/argocd/apps"
+    runtime = CHART.parent / "llm-runtime"
+    defaults = yaml.safe_load((runtime / "values.yaml").read_text())
+    profiles = []
+    for app in ("llm-runtime", "llm-judge"):
+        spec = yaml.safe_load((apps / f"{app}.yaml").read_text())["spec"]
+        assert not spec.get("syncPolicy", {}).get("automated")
+        values = spec["source"]["helm"].get("valuesObject", {})
+        profile = defaults["catalog"][values.get("model", defaults["model"])]
+        profiles.append((profile["id"], profile["revision"]))
+        manifest = subprocess.run(
+            ["helm", "template", app, str(runtime), "-f", "-"],
+            input=yaml.safe_dump(values),
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout
+        assert profile["id"] in manifest and profile["revision"] in manifest
+        assert "nvidia.com/gpu" in manifest
+    assert profiles[0] == profiles[1] and profiles[0][0] == "google/gemma-4-E4B-it"
+    assert values["cache"]["claimName"] != defaults["cache"]["claimName"]
+    assert values["service"]["name"] != defaults["service"]["name"]
+    assert values["servedModelName"] == "flo-judge"

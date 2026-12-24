@@ -14,6 +14,7 @@ mcp:
   config:
     docsCollection: kubeflow_docs
     issuesCollection: issues_rag
+    issuesSearchMode: dense
     codeCollection: code_rag
     embeddingsUrl: http://embeddings-service-predictor.ml-infra.svc.cluster.local/embed
     # Cross-encoder reranker (deploy/platform/reranker). Empty = no reranking.
@@ -70,9 +71,10 @@ mcp:
 # Opt in after building the image from this checkout. No external decision endpoint.
 research:
   enabled: false
+  # An explicit image wins. Otherwise append the promoted MCP short SHA to imageRepository.
   image: ""
+  imageRepository: ""
   enableDecisions: false
-  directIndexedSearch: false
   decisionTimeoutSeconds: 0.8
   upstream: http://llm-stable.ml-infra.svc.cluster.local
   tracesEndpoint: ""
@@ -110,10 +112,10 @@ kagent:
       maxTokens: 8192
       timeout: 300
       reasoningEffort: low
-    # Scouts use the direct generator endpoint. Reserve the judge for evaluation.
+    # Scouts share the existing evaluation GPU. Grade Research independently.
     - name: flo-worker
-      model: flo-llm
-      baseUrl: http://llm-stable.ml-infra.svc.cluster.local/v1
+      model: flo-judge
+      baseUrl: http://llm-judge.ml-infra.svc.cluster.local/v1
       temperature: "0.1"
       topP: "0.9"
       maxTokens: 2048
@@ -137,6 +139,7 @@ kagent:
       toolNames:
         - search_kubeflow_docs
         - search_github_issues
+        - list_github_issues
     docsThink:
       name: kubeflow-docs-agent-think
       enabled: true
@@ -146,6 +149,7 @@ kagent:
       toolNames:
         - search_kubeflow_docs
         - search_github_issues
+        - list_github_issues
     debug:
       name: kubeflow-debug-agent
       enabled: true
@@ -155,6 +159,7 @@ kagent:
       toolNames:
         - search_kubeflow_code
         - search_github_issues
+        - list_github_issues
         - search_kubeflow_docs
     # --- Flo Research workers use the direct model endpoint to avoid proxy recursion ---
     docsWorker:
@@ -164,7 +169,7 @@ kagent:
       modelConfig: flo-worker
       systemMessageFile: files/docs-worker-system-message.txt
       toolNames:
-        - search_kubeflow_docs
+        - docs_evidence
     issuesWorker:
       name: flo-issues-worker
       enabled: true
@@ -172,7 +177,8 @@ kagent:
       modelConfig: flo-worker
       systemMessageFile: files/issues-worker-system-message.txt
       toolNames:
-        - search_github_issues
+        - issue_evidence
+        - list_github_issues
     codeWorker:
       name: flo-code-worker
       enabled: true
@@ -180,7 +186,7 @@ kagent:
       modelConfig: flo-worker
       systemMessageFile: files/code-worker-system-message.txt
       toolNames:
-        - search_kubeflow_code
+        - code_evidence
     webWorker:
       name: flo-web-worker
       enabled: true
@@ -271,8 +277,8 @@ ingest:
         exclude_paths: ".github,tests,AGENTS.md"
         base_url: https://github.com/kubeflow/community-distribution/blob/master
         doc_type: distribution
-    # Issues updated in the last day, every six hours (the overlap covers a missed run).
-    # First backfill: ingest_schedule.py run --name issues --set updated_within_hours=0
+    # Resume from each repository checkpoint every six hours, with a one-day overlap.
+    # Missing checkpoints trigger a full scan. Set updated_within_hours=0 for a full audit.
     - name: issues
       pipeline: issues
       cron: "0 0 */6 * * *"

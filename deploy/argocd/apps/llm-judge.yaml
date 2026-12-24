@@ -1,5 +1,5 @@
-# Second llm-runtime release: Qwen2.5-7B as the evaluation judge, on the second A10.
-# Gemma answers, Qwen judges, so the judge is a different model family from the answerer.
+# Dedicated scout GPU. Keep the existing service and cache, matching the primary Gemma profile.
+# The compatibility alias is not an independent evaluation judge.
 # GPU workload: sync MANUALLY (no syncPolicy). Each release needs its own GPU and its own cache PVC.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -15,7 +15,7 @@ spec:
     helm:
       releaseName: llm-judge
       valuesObject:
-        model: qwen
+        model: gemma
         servedModelName: flo-judge
         inferenceService:
           name: llm-judge

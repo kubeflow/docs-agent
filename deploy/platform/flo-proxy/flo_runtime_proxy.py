@@ -35,7 +35,6 @@ from flo_decision.turn import deterministic_request, entities, render, split_web
 
 UPSTREAM = os.environ.get("UPSTREAM", "").strip().rstrip("/")
 PORT = int(os.environ.get("PORT", "8080"))
-DIRECT_INDEXED_SEARCH = flag("DIRECT_INDEXED_SEARCH")
 ENABLE_DECISIONS = flag("ENABLE_DECISIONS")
 OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 MAX_ACT_ROUNDS = int(os.environ.get("MAX_ACT_ROUNDS", "3"))
@@ -167,19 +166,6 @@ def tool_names_by_lane(tools: list[dict[str, Any]]) -> dict[str, str]:
         if m:
             out[m.group(1)] = name
     return out
-
-
-def explicit_pair(query: str, fn: dict[str, str]) -> bool:
-    """Only shortcut an explicit request for both indexed sources."""
-    return bool(
-        DIRECT_INDEXED_SEARCH
-        and not ENABLE_DECISIONS
-        and {"docs", "code"} <= fn.keys()
-        and 0 < len(query) <= REQUEST_MAX
-        and not FORBIDDEN_IN_REQUEST.search(query)
-        and not re.search(r"\b(no|not|don't|avoid|only|without|except|instead|or|issues?|web|online|bugs?|errors?)\b", query, re.I)
-        and re.search(r"\b(?:check|verify|compare|use|search|consult|cross-check)\s+(?:the\s+)?doc(?:s|umentation)\s+(?:and|&)\s+(?:the\s+)?(?:sdk\s+)?(?:code|source)\b", query, re.I)
-    )
 
 
 def called_lanes(messages: list[dict[str, Any]], start: int) -> list[str]:
@@ -895,23 +881,6 @@ class Handler(BaseHTTPRequestHandler):
         tools = permitted_tools(body.get("tools") or [], chip)
         fn = tool_names_by_lane(tools)
         body["tools"] = tools
-        if not chip and not previous_query and explicit_pair(user_text, fn):
-            if not called and not act_rounds(messages, user_message_index):
-                calls = [
-                    {"id": f"call_{secrets.token_hex(12)}", "name": fn[lane],
-                     "arguments": json.dumps({"request": user_text})}
-                    for lane in ("docs", "code")
-                ]
-                emit = sse_tool_calls if body.get("stream") else json_tool_calls
-                return emit(self, {"model": body.get("model")}, {"reasoning": ""}, calls)
-            if {"docs", "code"} <= set(called):
-                no_tools(body)
-                # A bounded lookup needs one answer, without another planning pass.
-                if body.get("reasoning_effort") == "low" and not re.search(
-                    r"\b(?:compare|analy[sz]e|explain|reason|think|debug|why)\b", user_text, re.I
-                ):
-                    body.pop("reasoning_effort")
-                return self.forward_answer(body, called=called)
         key = turn_key(messages, user_message_index)
         if not ENABLE_DECISIONS or not fn:
             return self.select_tools_with_llm(body, fn, called, user_text, act_rounds(messages, user_message_index))

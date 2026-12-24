@@ -12,6 +12,14 @@
 {{- fail "research.decisionTimeoutSeconds must be greater than 0 and at most 30" }}
 {{- end }}
 {{- if not .Values.kagent.agents.research.enabled }}{{ fail "research requires the orchestrator" }}{{ end }}
+{{- $runtimeImage := $r.image }}
+{{- if and (not $runtimeImage) $r.imageRepository }}
+{{- $tag := toString .Values.mcp.image.tag }}
+{{- if not (regexMatch `^[a-f0-9]{7}$` $tag) }}
+{{- fail "research.imageRepository requires a seven-character commit SHA in mcp.image.tag" }}
+{{- end }}
+{{- $runtimeImage = printf "%s:%s" $r.imageRepository $tag }}
+{{- end }}
 {{- $components := list "flo-proxy" }}
 {{- if $r.enableDecisions }}
 {{- $components = append $components "flo-decision" }}
@@ -56,7 +64,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: {{ $name }}
-          image: {{ required (printf "supply an image for %s" $name) (ternary $r.webImage $r.image $web) | quote }}
+          image: {{ required (printf "supply an image for %s" $name) (ternary $r.webImage $runtimeImage $web) | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -78,8 +86,6 @@ spec:
                   fieldPath: metadata.namespace
             - name: UPSTREAM
               value: {{ $r.upstream | quote }}
-            - name: DIRECT_INDEXED_SEARCH
-              value: {{ $r.directIndexedSearch | quote }}
             - name: ENABLE_DECISIONS
               value: {{ $r.enableDecisions | quote }}
             - name: ENABLE_WEB

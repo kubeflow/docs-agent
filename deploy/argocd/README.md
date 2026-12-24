@@ -64,8 +64,8 @@ admin/maintainer) asks.
    `main` in `docs-agent-staging`. Its Job (`tests/eval/pr_eval.py`) waits until the
    preview runs the PR's image, runs the eval against the preview and then against
    staging (`main`), and comments the comparison on the PR: the metrics side by side,
-   the cases that got worse or better, the judge's reasons and a public Langfuse trace
-   per case, so contributors can see where an answer went wrong without an account.
+   and the cases that got worse or better. Traces, judge explanations and failure
+   details stay private. Review same-model judgements manually before promotion.
 4. The Job's comment (report or "could not run" notice, both starting with
    `<!-- flo-pr-eval -->`) triggers the workflow's `release` job, which removes the
    labels with the workflow's own token. Argo CD then deletes both Applications and

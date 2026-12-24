@@ -6,6 +6,10 @@ metadata:
     {{- include "docs-agent.labels" . | nindent 4 }}
 data:
   COLLECTION_NAME: {{ .Values.mcp.config.docsCollection | quote }}
+  {{- if not (has .Values.mcp.config.issuesSearchMode (list "dense" "hybrid")) }}
+  {{- fail "issuesSearchMode must be dense or hybrid" }}
+  {{- end }}
+  ISSUES_SEARCH_MODE: {{ .Values.mcp.config.issuesSearchMode | quote }}
   ISSUES_COLLECTION_NAME: {{ .Values.mcp.config.issuesCollection | quote }}
   CODE_COLLECTION_NAME: {{ .Values.mcp.config.codeCollection | quote }}
   EMBEDDINGS_URL: {{ .Values.mcp.config.embeddingsUrl | quote }}

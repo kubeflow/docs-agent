@@ -84,9 +84,10 @@ def test_mcp_tool_schemas_keep_their_parameters():
         "search_kubeflow_docs",
         "search_github_issues",
         "search_kubeflow_code",
-        "flo_docs_worker",
-        "flo_issues_worker",
-        "flo_code_worker",
+        "list_github_issues",
+        "docs_evidence",
+        "issue_evidence",
+        "code_evidence",
     }
     params = listed["search_kubeflow_code"].parameters["properties"]
     assert {"query", "top_k", "resource_kind", "repo"} <= set(params)

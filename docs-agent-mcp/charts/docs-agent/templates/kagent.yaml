@@ -1,8 +1,6 @@
 {{- if .Values.kagent.enabled }}
 {{- $research := .Values.research.enabled }}
 {{- $web := and $research .Values.kagent.webMcp.enabled }}
-{{- $direct := .Values.research.directIndexedSearch }}
-{{- if not (kindIs "bool" $direct) }}{{ fail "research.directIndexedSearch must be boolean" }}{{ end }}
 {{- $secret := .Values.kagent.apiKeySecret }}
 {{- if $secret.create }}
 apiVersion: v1
@@ -25,7 +23,15 @@ stringData:
 {{- if and (eq .name "flo-worker") (not $research) }}{{ continue }}{{ end }}
 {{- if has .name $modelNames }}{{ fail (printf "duplicate model configuration %s" .name) }}{{ end }}
 {{- if and (eq .name "flo-worker") (regexMatch `(?i)^https?://flo-proxy([.:/]|$)` (.baseUrl | trim)) }}
-{{- fail "flo-worker must connect directly to the generator" }}
+{{- fail "flo-worker must bypass the orchestrator proxy" }}
+{{- end }}
+{{- if eq .name "flo-worker" }}
+{{- if or (ne .model "flo-judge") (ne (trimSuffix "/" .baseUrl) (trimSuffix "/chat/completions" $.Values.eval.judgeUrl)) }}
+{{- fail "flo-worker requires the configured flo-judge endpoint" }}
+{{- end }}
+{{- if eq (trimSuffix "/v1" (trimSuffix "/" .baseUrl)) (trimSuffix "/" $.Values.research.upstream) }}
+{{- fail "scouts and the orchestrator cannot share an inference endpoint" }}
+{{- end }}
 {{- end }}
 {{- $modelNames = append $modelNames .name }}
 apiVersion: kagent.dev/v1alpha2
@@ -101,40 +107,21 @@ spec:
     modelConfig: {{ $agent.modelConfig }}
     stream: true
     tools:
-      {{- $indexed := list }}
       {{- /* Optional Agent-as-tool scouts (orch) */ -}}
       {{- range $agent.agentTools }}
       {{- if and (eq .name "flo-web-worker") (not $web) }}{{ continue }}{{ end }}
       {{- $worker := .name }}
       {{- $found := false }}
-      {{- $requiredTool := get (dict "flo-docs-worker" "search_kubeflow_docs" "flo-code-worker" "search_kubeflow_code" "flo-issues-worker" "search_github_issues") $worker }}
       {{- range $key, $candidate := $.Values.kagent.agents }}
-      {{- if and (hasSuffix "Worker" $key) $candidate.enabled (eq $candidate.name $worker) }}
-      {{- $found = true }}
-      {{- if and $direct $requiredTool (or $candidate.mcpServerName (not (has $requiredTool (default (list) $candidate.toolNames)))) }}
-      {{- fail (printf "direct indexed search requires the default MCP server and %s for %s" $requiredTool $worker) }}
-      {{- end }}
-      {{- end }}
+      {{- if and (hasSuffix "Worker" $key) $candidate.enabled (eq $candidate.name $worker) }}{{ $found = true }}{{ end }}
       {{- end }}
       {{- if not $found }}{{ fail (printf "unknown or disabled Research worker %s" $worker) }}{{ end }}
-      {{- if and $direct (eq $role "research") $requiredTool }}
-      {{- $indexed = append $indexed (replace "-" "_" $worker) }}
-      {{- continue }}
-      {{- end }}
       - type: Agent
         agent:
           name: {{ .name }}
           kind: Agent
           apiGroup: kagent.dev
           namespace: {{ $.Release.Namespace }}
-      {{- end }}
-      {{- if $indexed }}
-      - type: McpServer
-        mcpServer:
-          name: {{ $.Values.kagent.remoteMcp.name }}
-          kind: RemoteMCPServer
-          toolNames:
-            {{- toYaml $indexed | nindent 12 }}
       {{- end }}
       {{- /* Optional MCP tool groups */ -}}
       {{- if $agent.toolNames }}

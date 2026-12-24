@@ -156,8 +156,14 @@ Objects left from the old setup (Qwen ISVC `qwen-llm-standard`, the `llm-runtime
 ## Optional Research routing
 
 Research is opt-in. Its orchestrator reaches the generator through the proxy.
-Workers use the direct generator endpoint and the same served flo-llm alias.
-The judge remains dedicated to evaluation. No GPU, serving profile or context limit changes.
+The two manually synced releases use the same pinned Gemma 4 E4B profile.
+The first GPU serves flo-llm for Docs, Debug and orchestration. The second
+serves flo-judge for specialist scouts. Retain the existing service name and
+cache claim. No third model or GPU is required. Verify available disk before
+downloading weights and allow for the second service to restart during cutover.
+Do not run evaluation jobs concurrently with scout traffic. Scores from either
+Gemma instance cannot establish independent answer quality. Require separate
+human review or an independent evaluator for that purpose.
 
 With research.enableDecisions enabled, the proxy consults the CPU classifier deployed
 from its own image. Its input corpus ships with the image. Pin both to the same

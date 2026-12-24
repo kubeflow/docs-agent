@@ -14,7 +14,7 @@ metadata:
     {{- include "docs-agent.labels" . | nindent 4 }}
 data:
   schedules.json: |
-    {{- dict "experiment" .Values.ingest.experiment "schedules" .Values.ingest.schedules | toPrettyJson | nindent 4 }}
+    {{- dict "experiment" .Values.ingest.experiment "schedules" .Values.ingest.schedules "preserveExisting" (.Values.ingest.preserveExisting | default false) | toPrettyJson | nindent 4 }}
 ---
 apiVersion: batch/v1
 kind: Job

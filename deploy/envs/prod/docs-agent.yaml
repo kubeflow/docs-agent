@@ -15,6 +15,20 @@ mcp:
       value: production
 triage:
   enabled: true
-# Recurring ingest (Kubeflow Pipelines recurring runs) is registered from production only.
+# The promoted SHA pins the proxy to the same source as MCP.
+research:
+  enabled: true
+  imageRepository: ghcr.io/kubeflow/flo-runtime
+  enableDecisions: false
+
+# Leave unrelated recurring runs alone. Switch retrieval to the new collection
+# separately after backfill and a verified automatic run.
 ingest:
   enabled: true
+  preserveExisting: true
+  schedules:
+    - name: issues
+      pipeline: issues
+      cron: "0 0 */6 * * *"
+      arguments:
+        updated_within_hours: 24
