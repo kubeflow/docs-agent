@@ -10,7 +10,7 @@ docs-agent-staging (see deploy/argocd/apps/docs-agent-pr-eval.yaml). It:
 2. runs the staging eval (staging_eval.evaluate) against staging, which runs main, and
    then against the preview, so both are measured with the same model, index and judge
    (main first, so nothing the PR deploys can load the shared services during main's run),
-3. posts a comparison to the PR, with public Langfuse traces for every case,
+3. posts a comparison to the PR, keeping traces and model output private,
 4. tries to remove both labels. The /eval workflow's release job removes them too when
    this comment appears, so the token only needs to comment; Argo CD then tears the
    preview down.
@@ -32,14 +32,12 @@ Environment (besides staging_eval's):
                              the labels then stay until removed by hand or by the
                              /eval workflow after 3 hours.
   EVAL_LABEL                 default eval
-  LANGFUSE_UI_URL            public Langfuse URL used in links
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import signal
 import ssl
 import sys
@@ -60,7 +58,6 @@ MCP_DEPLOYMENT = os.getenv("MCP_DEPLOYMENT", "mcp-kubeflow-docs")
 READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "1200"))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 EVAL_LABEL = os.getenv("EVAL_LABEL", "eval")
-LANGFUSE_UI = os.getenv("LANGFUSE_UI_URL", "").rstrip("/")
 MARKER = "<!-- flo-pr-eval -->"
 
 GROUNDED_RANK = {"yes": 2, "partial": 1, "no": 0}
@@ -146,7 +143,6 @@ def case_state(row: dict) -> dict:
         "fidelity": row.get("fidelity"),
         "grounded": judge.get("grounded"),
         "error": bool(row["out"].get("error")),
-        "reason": judge.get("reason", ""),
         "tools": [c["name"] for c in row["out"]["calls"]],
     }
 
@@ -189,30 +185,15 @@ def delta(b, p) -> str:
     return f"{d:+.2f}"
 
 
-def plain(text: str, limit: int = 160) -> str:
-    """Judge output is model text about PR-controlled answers: no markup, links or mentions."""
-    text = re.sub(r"<[^>]*>|!\[|\]\(", " ", text or "")
-    text = text.replace("@", "@\u200b").replace("|", "\\|").replace("`", "'")
-    return " ".join(text.split())[:limit]
-
-
 def describe(state: dict) -> str:
     if state["error"]:
         return "error"
-    route = "routing ok" if state["routing"] else f"routing ✗ ({', '.join(state['tools']) or 'no tool'})"
+    route = "routing ok" if state["routing"] else f"routing ✗ ({'unexpected tool' if state['tools'] else 'no tool'})"
     query = ", query lost key terms" if state["fidelity"] is False else ""
-    return f"{route}{query}, grounded {state['grounded'] or '–'}"
+    return f"{route}{query}, grounded {state['grounded'] if state['grounded'] in GROUNDED_RANK else '–'}"
 
 
-def trace_link(recorded: dict, cid: str, project_id: str, label: str = "trace") -> str:
-    item = (recorded or {}).get("items", {}).get(cid) or {}
-    trace = item.get("agent_trace") or item.get("trace")
-    if not (trace and LANGFUSE_UI and project_id):
-        return ""
-    return f"[{label}]({LANGFUSE_UI}/project/{project_id}/traces/{trace})"
-
-
-def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id: str) -> str:
+def render(pr: str, head: str, base_rev: str, base: dict, cand: dict) -> str:
     bs, ps = base["summary"], cand["summary"]
     diff = compare(base["rows"], cand["rows"])
     metrics = [
@@ -255,32 +236,16 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
             "",
             f"<details><summary>{title} ({len(ids)})</summary>",
             "",
-            "| case | main | this PR | judge on this PR | traces |",
-            "|---|---|---|---|---|",
+            "| case | main | this PR |",
+            "|---|---|---|",
         ]
         for cid in ids:
             b, p = diff["base"][cid], diff["pr"][cid]
-            reason = plain(p["reason"])
-            traces = " · ".join(
-                t
-                for t in (
-                    trace_link(base.get("recorded"), cid, project_id, "main"),
-                    trace_link(cand.get("recorded"), cid, project_id, "this PR"),
-                )
-                if t
-            )
-            lines.append(f"| `{cid}` | {describe(b)} | {describe(p)} | {reason} | {traces} |")
+            lines.append(f"| `{cid}` | {describe(b)} | {describe(p)} |")
         lines += ["", "</details>"]
-    links = []
-    if LANGFUSE_UI and project_id and (cand.get("recorded") or {}).get("dataset_id"):
-        links.append(
-            f"[both runs in Langfuse]({LANGFUSE_UI}/project/{project_id}/datasets/{cand['recorded']['dataset_id']})"
-            f" (experiments `{bs['run']}` and `{ps['run']}`)"
-        )
     lines += [
         "",
-        "Each trace link opens without a login and shows the agent's tool calls, the retrieved text and the"
-        " answer. " + (" ".join(links) + " (maintainer login)." if links else ""),
+        "Traces and judge explanations are private. Same-model scores need human review.",
         "",
         "<sub>Same model, index and judge for both runs; the dataset and this script come from main."
         " Commits pushed after `/eval` are not included; a maintainer can run `/eval` again.</sub>",
@@ -319,14 +284,6 @@ def release_preview() -> None:
             print(f"warn: could not remove label {label}: {e}", file=sys.stderr)
 
 
-def langfuse_project_id() -> str:
-    try:
-        return (se.lf("GET", "/projects").get("data") or [{}])[0].get("id", "")
-    except Exception as e:  # links are a convenience
-        print(f"warn: Langfuse project id: {e}", file=sys.stderr)
-        return ""
-
-
 # ----- Main ----------------------------------------------------------------------------
 
 
@@ -341,14 +298,14 @@ def main() -> int:
         wait_for_preview()
         base_rev = baseline_revision()
         # Recorded apart from the post-merge staging runs that promotions are judged on.
-        se.ENVIRONMENT, se.PUBLIC_TRACES = "pr-eval", True
+        se.ENVIRONMENT, se.PUBLIC_TRACES = "pr-eval", False
         base = se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main ")
         cand = se.evaluate(PREVIEW_NS, HEAD_SHA, run_prefix=f"pr-{PR_NUMBER} ")
-        comment(render(PR_NUMBER, HEAD_SHA, base_rev, base, cand, langfuse_project_id()))
+        comment(render(PR_NUMBER, HEAD_SHA, base_rev, base, cand))
         return 0
-    except (Exception, SystemExit) as e:
+    except (Exception, SystemExit):
         traceback.print_exc()
-        comment(f"{MARKER}\n### Flo eval for `{HEAD_SHA[:8]}` could not run\n\n```\n{str(e)[:800]}\n```")
+        comment(f"{MARKER}\n### Flo eval for `{HEAD_SHA[:8]}` could not run. Check the private job logs.")
         return 1
     finally:
         release_preview()

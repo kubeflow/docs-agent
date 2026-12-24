@@ -90,21 +90,20 @@ def test_preview_waits_for_rollout_and_agents(monkeypatch):
 
 
 def test_report_shows_deltas_gates_and_changed_cases(monkeypatch):
-    monkeypatch.setattr(pr_eval, "LANGFUSE_UI", "https://langfuse.example.org")
     base = {"summary": summary(), "rows": [row("a"), row("b")], "recorded": {}}
     cand = {
         "summary": summary(routing=0.5, grounded=0.5, passed=False),
         "rows": [row("a", routing=False, tools=(), reason="answered without searching"), row("b")],
         "recorded": {"dataset_id": "ds1", "items": {"a": {"trace": "t1", "agent_trace": "at1"}}},
     }
-    text = pr_eval.render("7", "abcdef1234567", "1234567", base, cand, "proj1")
+    text = pr_eval.render("7", "abcdef1234567", "1234567", base, cand)
     assert text.startswith(pr_eval.MARKER)
     assert "| Tool routing | 1.00 | 0.50 | -0.50 |" in text
     assert "❌ fail" in text
     assert "1 case(s) got worse, 0 got better" in text
     assert "routing ✗ (no tool)" in text
-    assert "https://langfuse.example.org/project/proj1/traces/at1" in text
-    assert "answered without searching" in text
+    assert "https://langfuse.example.org/project/proj1/traces/at1" not in text
+    assert "answered without searching" not in text
 
 
 def test_posting_is_best_effort(monkeypatch, capsys):
@@ -129,11 +128,25 @@ def test_image_tag_ignores_registry_ports():
     assert pr_eval.image_tag(d) == ""
 
 
-def test_judge_reasons_cannot_ping_or_embed():
-    text = pr_eval.plain("Fine <img src=x> ![p](http://e/x.png) cc @maintainer | `x`")
-    assert "<" not in text and "![" not in text and "](" not in text
-    assert "@maintainer" not in text and "@​maintainer" in text
-    assert "\\|" in text and "`" not in text
+def test_private_evaluations_even_when_environment_requests_public(monkeypatch):
+    monkeypatch.setattr(pr_eval, "PR_NUMBER", "7")
+    monkeypatch.setattr(pr_eval, "HEAD_SHA", "abcdef12")
+    monkeypatch.setattr(pr_eval, "wait_for_preview", lambda: None)
+    monkeypatch.setattr(pr_eval, "baseline_revision", lambda: "1234567")
+    monkeypatch.setattr(pr_eval, "release_preview", lambda: None)
+    monkeypatch.setattr(pr_eval.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(pr_eval.se, "PUBLIC_TRACES", True)
+    reports = []
+    monkeypatch.setattr(pr_eval, "comment", reports.append)
+
+    def evaluate(*args, **kwargs):
+        assert not pr_eval.se.PUBLIC_TRACES
+        raise ValueError("sensitive detail")
+
+    monkeypatch.setattr(pr_eval.se, "evaluate", evaluate)
+    assert pr_eval.main() == 1
+    assert not pr_eval.se.PUBLIC_TRACES
+    assert len(reports) == 1 and "sensitive detail" not in reports[0]
 
 
 def test_lost_query_terms_count_as_worse():
@@ -142,8 +155,7 @@ def test_lost_query_terms_count_as_worse():
     assert "query lost key terms" in pr_eval.describe(diff["pr"]["a"])
 
 
-def test_report_lists_only_changed_cases_with_both_traces(monkeypatch):
-    monkeypatch.setattr(pr_eval, "LANGFUSE_UI", "https://langfuse.example.org")
+def test_report_lists_only_changed_cases_without_trace_links(monkeypatch):
     items = lambda suffix: {c: {"trace": "t", "agent_trace": f"{c}-{suffix}"} for c in ("a", "b")}  # noqa: E731
     base = {
         "summary": summary(),
@@ -155,11 +167,11 @@ def test_report_lists_only_changed_cases_with_both_traces(monkeypatch):
         "rows": [row("a", grounded="partial"), row("b")],
         "recorded": {"dataset_id": "ds1", "items": items("pr")},
     }
-    text = pr_eval.render("7", "abcdef12", "1234567", base, cand, "proj1")
+    text = pr_eval.render("7", "abcdef12", "1234567", base, cand)
     assert "Got worse (1)" in text
     assert "All cases" not in text
-    assert "[main](https://langfuse.example.org/project/proj1/traces/a-main)" in text
-    assert "[this PR](https://langfuse.example.org/project/proj1/traces/a-pr)" in text
+    assert "[main](https://langfuse.example.org/project/proj1/traces/a-main)" not in text
+    assert "[this PR](https://langfuse.example.org/project/proj1/traces/a-pr)" not in text
     # Unchanged cases are not listed.
     assert "`b`" not in text and "b-pr" not in text
     assert "weak evidence" in text
