@@ -1,0 +1,95 @@
+"""Run with pytest -m integration tests/test_widget_history.py and Playwright Chromium."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+
+@pytest.mark.integration
+def test_think_handoff_and_local_history():
+    playwright = pytest.importorskip("playwright.sync_api")
+    frontend = Path(__file__).resolve().parents[1] / "frontend"
+    requests = []
+
+    def intercept(route):
+        url = route.request.url
+        if url == "https://flo.test/":
+            route.fulfill(
+                content_type="text/html",
+                body="""<link rel="stylesheet" href="/chatbot.css">
+                <script>window.KUBEFLOW_DOCS_AGENT_URL = location.origin + '/api/a2a/kubeflow-docs-agent';</script>
+                <body><script src="/chatbot.js"></script></body>""",
+            )
+        elif url.endswith("/chatbot.js"):
+            route.fulfill(path=frontend / "docs_scripts/chatbot.js", content_type="application/javascript")
+        elif url.endswith("/chatbot.css"):
+            route.fulfill(path=frontend / "docs_styles/chatbot.css", content_type="text/css")
+        elif "/api/a2a/" in url:
+            requests.append((url.split("/")[-1], route.request.post_data_json["params"]["message"]))
+            parts = [
+                {"kind": "text", "thought": True, "text": "Private fixture"},
+                {"kind": "text", "text": f"Response {len(requests)}"},
+            ]
+            events = [{"message": {"kind": "message", "role": "assistant", "parts": parts}}, {"final": True}]
+            stream = "".join("data: " + json.dumps({"result": event}) + "\n\n" for event in events)
+            route.fulfill(content_type="text/event-stream", body=stream)
+        else:
+            route.fulfill(status=404, body="")
+
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=os.getenv("FLO_TEST_BROWSER_CHANNEL"))
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.route("**/*", intercept)
+        page.goto("https://flo.test/")
+        page.locator("#chatbot-toggle").click()
+        for i, question in enumerate(["Explain Katib", "What are its CRDs?", "How do I create one?"], 1):
+            if i > 1:
+                page.locator("#think-toggle").click()
+            page.locator("#user-input").fill(question)
+            page.locator("#user-input").press("Enter")
+            page.get_by_text(f"Response {i}", exact=True).wait_for()
+            page.locator("#send-message.stop-mode").wait_for(state="hidden")
+            assert page.locator(".user-message").count() == i
+
+        assert [agent for agent, _ in requests] == [
+            "kubeflow-docs-agent",
+            "kubeflow-docs-agent-think",
+            "kubeflow-docs-agent",
+        ]
+        assert len({msg["contextId"] for _, msg in requests}) == 3
+        assert "Explain Katib" in requests[1][1]["parts"][0]["text"]
+        assert "Response 2" in requests[2][1]["parts"][0]["text"]
+        assert "Private fixture" not in json.dumps(requests)
+        saved = page.evaluate("localStorage.getItem('chatbot_chats_stack')")
+        assert len(json.loads(saved)) == 1
+        assert "Private fixture" not in saved
+
+        page.reload()
+        page.locator("#chatbot-toggle").click()
+        assert page.locator(".user-message").count() == 3
+        assert page.locator("#flo-history-button").is_visible()
+        page.locator("#flo-history-button").click()
+        assert page.locator("#chat-list").get_by_text("Explain Katib").is_visible()
+        page.keyboard.press("Escape")
+        page.locator("#header-expand-btn").click()
+        assert page.locator(".flo-recent").get_by_text("Explain Katib").is_visible()
+        assert not page.locator("#flo-history-button").is_visible()
+        for theme in ("dark", "light"):
+            page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+            scheme = page.locator("#chatbot-container").evaluate("e => getComputedStyle(e).colorScheme")
+            assert (scheme == "dark") == (theme == "dark")
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#header-options-btn").click()
+        assert page.locator("#options-dropdown button").all_inner_texts() == [
+            "New Chat",
+            "Save Transcript",
+            "Clear Chat",
+        ]
+        page.locator("#opt-clear-thread").click()
+        page.reload()
+        page.locator("#chatbot-toggle").click()
+        assert page.locator(".user-message").count() == 0
+        browser.close()

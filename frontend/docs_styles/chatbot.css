@@ -39,7 +39,9 @@
     --flo-ease: cubic-bezier(0.2, 0, 0, 1);
 }
 
-.chatbot-container.dark-theme {
+html[data-theme="dark"] .chatbot-container,
+html[data-theme="dark"] .chatbot-toggle {
+    color-scheme: dark;
     --flo-primary: #b3c5ff;
     --flo-on-primary: #002a77;
     --flo-primary-container: #0f3fa8;
@@ -142,12 +144,6 @@
     min-width: 0;
     min-height: 0;
     background: var(--flo-surface);
-}
-
-/* Legacy chat-list sidebar is not used in this layout. */
-.sidebar-strip,
-.chat-sidebar {
-    display: none !important;
 }
 
 .chatbot-backdrop {
@@ -1203,7 +1199,7 @@
     color: #2e1500;
 }
 
-.chatbot-container.dark-theme .debug-badge {
+html[data-theme="dark"] .chatbot-container .debug-badge {
     background: #6e3900;
     color: #ffdcc2;
 }
@@ -1363,4 +1359,110 @@
         animation: none !important;
         transition: none !important;
     }
+}
+
+#chatbot-container .header-actions {
+    align-items: center;
+    gap: 3px;
+}
+#chatbot-container .header-actions .header-icon-btn {
+    box-sizing: border-box;
+    min-width: 34px;
+    height: 34px;
+    margin: 0;
+    border-radius: 10px;
+}
+#chatbot-container .header-actions .header-icon-btn {
+    width: 34px;
+    padding: 0;
+}
+#chatbot-container .header-actions .header-icon-btn svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+}
+#chatbot-container .flo-history {
+    width: min(380px, 92vw);
+    max-height: 70dvh;
+    margin: auto;
+    padding: 18px;
+    border: 1px solid var(--flo-outline-variant);
+    border-radius: 18px;
+    background: var(--flo-surface);
+    color: var(--flo-on-surface);
+    font: 14px/1.5 var(--flo-font);
+}
+.flo-history::backdrop { background: rgba(10, 27, 60, .32); }
+.flo-history header, :is(.flo-history, .flo-recent) .chat-list > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+.flo-history header { font-size: 17px; }
+:is(.flo-history, .flo-recent) p { font-size: 13px; margin: 4px 0 14px; }
+:is(.flo-history, .flo-recent) button {
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    border: 0;
+    padding: 8px;
+    border-radius: 9px;
+    min-width: 36px;
+    cursor: pointer;
+}
+:is(.flo-history, .flo-recent) .chat-list button:first-child {
+    flex: 1;
+    text-align: left;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+:is(.flo-history, .flo-recent) button:hover, :is(.flo-history, .flo-recent) button[aria-current="true"] {
+    background: var(--flo-primary-container);
+    color: var(--flo-on-primary-container);
+}
+
+#chatbot-container #flo-history-button {
+    width: auto;
+    padding: 0 9px;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 550;
+    background: var(--flo-primary-container);
+    color: var(--flo-on-primary-container);
+}
+#chatbot-container #flo-history-button svg {
+    fill: none;
+    width: 17px;
+    height: 17px;
+}
+#chatbot-container #flo-history-button:hover { background: var(--flo-surface-container-highest); }
+#chatbot-container .flo-recent {
+    flex: 0 0 auto;
+    padding-top: 18px;
+    border-top: 1px solid var(--flo-outline-variant);
+    color: var(--flo-on-surface);
+}
+#chatbot-container .flo-recent h4 {
+    margin: 0 8px 9px;
+    font: 650 13px/1.4 var(--flo-font);
+    color: var(--flo-on-surface-variant);
+}
+#chatbot-container .flo-recent .chat-list {
+    max-height: min(30dvh, 300px);
+    overflow-y: auto;
+    font: 400 14px/1.5 var(--flo-font);
+}
+#chatbot-container .flo-recent p { padding: 0 8px; color: var(--flo-on-surface-variant); }
+#chatbot-container .flo-recent button:last-child { color: var(--flo-on-surface-variant); }
+#chatbot-container .flo-recent button:last-child:hover { color: var(--flo-error); }
+#chatbot-container .flo-recent button:first-child { min-width: 0; }
+#chatbot-container:has(.send-button.stop-mode) .flo-recent { opacity: .6; }
+@media (max-width: 370px) {
+    #chatbot-container #flo-history-button span { display: none; }
+}
+
+@media (min-width: 601px) {
+    #chatbot-container.expanded #flo-history-button { display: none; }
 }

@@ -5,35 +5,58 @@
 <p align="center">
   <a href="#try-flo-locally"><strong>Try Flo</strong></a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="docs/flo-research.md">Deploy</a> ·
+  <a href="docs-agent-mcp/README.md">Deploy</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-Flo answers questions about Kubeflow and links to the documentation behind each answer.
-Start in **Docs** for a quick explanation. Turn on **Think** for a more deliberate response,
-or open **Sources** to check the original pages.
+Flo helps you find answers in Kubeflow documentation, source code and GitHub issues.
+Ask a question, then open **Sources** to check the original pages.
 
-<p align="center">
-  <img src="assets/readme/flo-docs.png" width="42%" alt="Flo answering What is Katib with Think off and five sources collapsed">
-  <img src="assets/readme/flo-sources.png" width="42%" alt="The same answer with five Kubeflow documentation links expanded">
-</p>
-
-<p align="center"><em>One live staging answer in the local widget, before and after opening Sources.</em></p>
+<img src="assets/readme/flo-desktop.png" width="100%" alt="Flo on the local Kubeflow website with three assistant modes and saved conversations in the sidebar">
 
 ## Choose a mode
 
-| Mode | Try asking |
-| --- | --- |
-| **Docs** · AI Companion | How do I disable caching for one pipeline task? |
-| **Debugger** | Why does kubectl say the Experiment resource is missing? |
-| **Research** · Optional | Does the Katib controller use the default trial count documented for an Experiment? |
+| Mode | Sources | Example question |
+| --- | --- | --- |
+| **Docs** | Documentation and issues | What is Katib? |
+| **Debug** | Code, issues and documentation | How can I list pods in the Kubeflow namespace? |
+| **Research** | Specialist agents for docs, code and issues | How do I disable caching for one Kubeflow Pipelines task? |
+
+**Think** switches the next Docs reply to the thinking agent while keeping the conversation visible.
+Pick up a saved thread from **Chat history** in the sidebar or **History** in the compact header.
+History stays in the current browser profile. Flo follows the website’s light or dark theme.
 
 <details>
-<summary>Debugger and Research examples with sample replies</summary>
+<summary><strong>See a Docs answer and its sources</strong></summary>
 
-![Flo Debugger showing how to check for a missing Katib Experiment resource](assets/readme/flo-debugger.png)
+<p align="center">
+  <img src="assets/readme/flo-docs.png" width="45%" alt="A live answer to What is Katib with five references">
+  <img src="assets/readme/flo-sources.png" width="45%" alt="The same answer with all five Kubeflow links expanded">
+</p>
 
-![Flo Research answering a Katib question with two documentation references](assets/readme/flo-research.png)
+</details>
+
+<details>
+<summary><strong>Compare Think, Debug and Research</strong></summary>
+
+<p align="center">
+  <img src="assets/readme/flo-think.png" width="32%" alt="Docs with Think enabled explains Kubeflow Notebooks">
+  <img src="assets/readme/flo-debugger.png" width="32%" alt="Debug supplies a kubectl command to list pods">
+  <img src="assets/readme/flo-research.png" width="32%" alt="Research consults the docs scout to explain pipeline task caching">
+</p>
+
+</details>
+
+<details>
+<summary><strong>Explore dark mode, mobile history and chat options</strong></summary>
+
+<img src="assets/readme/flo-desktop-dark.png" width="100%" alt="A restored Katib conversation in the website’s dark theme">
+
+<p align="center">
+  <img src="assets/readme/flo-mobile.png" width="28%" alt="Compact mobile welcome with the History shortcut">
+  <img src="assets/readme/flo-mobile-history.png" width="28%" alt="Mobile history lists three recent chats">
+  <img src="assets/readme/flo-options.png" width="37%" alt="Menu with New Chat, Save Transcript and Clear Chat">
+</p>
 
 </details>
 
@@ -49,62 +72,47 @@ Open [localhost:8000/demo/index.html](http://localhost:8000/demo/index.html) and
 The server streams a fixed response so you can test the interface without a cluster or API key.
 For live retrieval, follow the [deployment guide](docs-agent-mcp/README.md).
 
+The screenshots show the local Kubeflow website connected to staging. The standalone demo uses
+the widget in this repository with sample responses and a different layout.
+
 ## Architecture
 
-The gateway checks the session token. **kagent** manages the session and runs the tools.
-AI Companion and Debugger call the model directly. Research adds a proxy that checks which specialist workers, called *scouts*, can run.
+The gateway verifies the session. **kagent** runs the selected agent and its tools.
+Docs and Debug call the generator directly. Research sends model requests through a proxy
+that limits which specialist agents, called scouts, can run.
 
-<img src="assets/flo-runtime.svg" width="100%" alt="Flo request paths from the widget through kagent to the generator, optional CPU router and MCP tools">
+<img src="assets/flo-runtime.svg" width="100%" alt="The two paths converge when kagent retrieves evidence and the model generates a response">
 
-### How Research selects a source
+<details>
+<summary><strong>How Research selects a tool</strong></summary>
 
-```mermaid
-flowchart TD
-    Q[Research question] --> P[Filter tools by permission]
-    P --> R{Usable CPU decision?}
-    R -->|Yes| A[Apply routing policy]
-    R -->|Disabled, unavailable or uncertain| B[Generator selects permitted tools]
-    A --> V[Validate proposed calls]
-    B --> V
-    V -->|Retrieval needed| S[Run approved scouts]
-    S --> E[Answer from evidence]
-    V -->|No tools needed| D[Answer directly]
-    classDef decision fill:#e9efff,stroke:#5072df,color:#102969
-    classDef output fill:#d9f8f2,stroke:#158578,color:#0a4943
-    class R,V decision
-    class E,D output
-```
+The proxy filters the available tools first. The optional CPU router can select a scout.
+If it is disabled, unavailable or uncertain, the generator chooses from the same permitted set.
+
+<img src="assets/readme/flo-routing.svg" width="100%" alt="Both routing paths validate proposed calls before dispatching a scout">
+
+[Routing policy and failure handling](docs/flo-research.md#request-and-failure-boundaries)
+
+</details>
+
+<details>
+<summary><strong>How a question reaches the search index</strong></summary>
+
+Kubeflow Pipelines builds the index separately from chat. At query time, the MCP server
+embeds the question with Text Embeddings Inference (TEI) and searches Milvus for relevant passages.
+
+<img src="assets/readme/flo-retrieval.svg" width="100%" alt="Offline ingestion and live search share the Milvus index">
+
+[Retrieval architecture](docs/RAG_V4_ARCHITECTURE.md) · [Ingestion pipelines](docs-agent-mcp/pipelines/README.md)
+
+</details>
 
 ### Deployment defaults
 
-| Feature | Default | What changes when enabled |
-| --- | --- | --- |
-| Think | Off | The visitor switches Docs to the thinking agent. |
-| Research | Off | The widget can send questions to the Research orchestrator. |
-| CPU decisions | Off | The proxy asks the CPU router to select permitted scouts. |
-| Web | Off | A configured Web worker can run when server policy allows it and the visitor opts in. |
-
-Think and CPU decisions are independent. With decisions off, the generator chooses from the permitted tools.
-[Widget settings](frontend/README.md#chat-controls) · [Deployment flags](docs/flo-research.md)
-
-See the [request sequence and failure handling](docs/flo-research.md#request-and-failure-boundaries).
-
-<details>
-<summary><strong>How content reaches the search index</strong></summary>
-
-```mermaid
-flowchart LR
-    A[Docs, code and issues] --> B[Kubeflow Pipelines]
-    B --> C[Parse and embed]
-    C --> D[(Milvus)]
-    E[MCP search] --> F[TEI query embedding]
-    F --> D
-    D --> G[Ranked passages and citations]
-```
-
-The ingestion pipeline runs separately from chat. Changing a routing rule does not require rebuilding the index.
-
-</details>
+Docs starts with Think off. Research, CPU decisions and Web are opt-in features.
+The CPU router and Think operate independently. Web requires a deployed worker, server permission
+and an explicit request. See [widget controls](frontend/README.md#chat-controls) and
+[Research deployment settings](docs/flo-research.md).
 
 ## Project guide
 
