@@ -1607,7 +1607,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             agentName = 'kubeflow-docs-agent-think';
         }
         const base = resolveAgentApiUrl();
-        const configuredAgent = base.match(/(?:kubeflow-(?:docs|debug)-agent(?:-think)?|flo-research|flo-orch-[a-z0-9-]+)\/?$/);
+        const configuredAgent = base.match(/(?:kubeflow-(?:docs|debug)-agent(?:-think)?|flo-research)\/?$/);
 
         if (configuredAgent) {
             return base.slice(0, configuredAgent.index) + agentName;
