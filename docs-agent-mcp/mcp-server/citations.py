@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 
 from fastmcp.tools import ToolResult
@@ -190,3 +191,59 @@ def search_tool_result(
     if retrieval is not None:
         structured["retrieval"] = retrieval
     return ToolResult(content=body, structured_content=structured)
+
+
+def indexed_packet(corpus: str, result: ToolResult) -> ToolResult:
+    """Keep source provenance in MCP metadata. IDs are local to this tool result."""
+    rows = (result.structured_content or {}).get("citations", [])
+    text = result.content[0].text if rows else ""
+    selected = []
+    for row in rows:
+        url = row.get("url", "")
+        if not isinstance(url, str) or len(url) > 2048 or re.search(r"[\s\\\x00-\x1f]", url):
+            continue
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname
+            if parsed.scheme != "https" or parsed.username is not None or parsed.port not in (None, 443):
+                continue
+        except ValueError:
+            continue
+        if host not in {
+            "kubeflow.org",
+            "www.kubeflow.org",
+            "github.com",
+            "raw.githubusercontent.com",
+            "kserve.github.io",
+            "kserve.org",
+        }:
+            continue
+        if host in {"github.com", "raw.githubusercontent.com"} and not parsed.path.startswith(
+            ("/kubeflow/", "/kserve/")
+        ):
+            continue
+        selected.append(
+            {
+                "id": row["id"],
+                "url": url,
+                "source": "indexed",
+                "publisher": host,
+                "title": row.get("section") or row.get("file_path") or row.get("repo_name") or host,
+                "corpus": corpus,
+            }
+        )
+    # Do not pass unattributed excerpts to the synthesizer if a source was rejected.
+    if len(selected) != len(rows):
+        return ToolResult(
+            content="Unverified source metadata. Report this evidence gap.",
+            structured_content={"corpus": corpus, "citations": [], "gaps": ["Unverified sources"]},
+        )
+    # The widget receives only structured links. No model-authored packet is needed.
+    return ToolResult(
+        content=text or "No indexed evidence available. Report this gap.",
+        structured_content={
+            "corpus": corpus,
+            "citations": selected,
+            "gaps": [] if selected else ["No verified sources"],
+        },
+    )

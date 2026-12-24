@@ -517,3 +517,59 @@ def test_issue_results_carry_structured_citations(search, sample_issues_milvus_h
         "https://github.com/kubeflow/kubeflow/issues/42",
         "https://github.com/kubeflow/pipelines/issues/100",
     ]
+
+
+def test_direct_scout_preserves_only_indexed_links(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    search.return_value = [
+        docs_hit(1, content_text="See https://invalid.example/"),
+        docs_hit(2, citation_url="https://github.com@invalid.example/fake"),
+        docs_hit(3, citation_url="javascript:bad"),
+    ]
+    rejected = server.flo_docs_worker("how to cache")
+    assert rejected.structured_content["citations"] == []
+    assert "chunk 3" not in text_of(rejected)
+    search.return_value = search.return_value[:1]
+    result = server.flo_docs_worker("how to cache")
+    assert "https://" not in text_of(result)
+    assert [(c["id"], c["url"]) for c in result.structured_content["citations"]] == [
+        ("c1", "https://www.kubeflow.org/docs/1/")
+    ]
+    search.return_value = []
+    missing = server.flo_docs_worker("unknown")
+    assert missing.structured_content["citations"] == []
+    assert missing.structured_content["gaps"]
+
+
+def test_resource_overview_recovers_component_from_deeper_hits(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    search.return_value = [docs_hit(i, file_path="legacy/pipelines.md") for i in range(1, 7)] + [
+        docs_hit(7, file_path="katib/concepts.md", content_text="Experiment, Trial, Suggestion")
+    ]
+    result = server.search_kubeflow_docs("Katib core custom resources", top_k=2)
+    assert search.call_args.args[2] == 15
+    assert result.structured_content["citations"][0]["file_path"] == "katib/concepts.md"
+    assert len(result.structured_content["citations"]) == 2
+    assert "Suggestion" in text_of(result)
+    server.search_kubeflow_docs("error installing Katib CRDs", top_k=2)
+    assert search.call_args.args[2] == 2
+
+
+def test_resource_retry_is_bounded_and_survives_failure(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    first = docs_hit(1, section_path="Example Architecture > Tuning")
+    extra = docs_hit(2, section_path="Example Architecture > Control Plane Components")
+    search.side_effect = [[first], [first, extra], [first], RuntimeError("timeout")]
+    for expected in ("2", "1"):
+        result = server.search_kubeflow_docs("Example custom resources")
+        assert result.structured_content["citations"][0]["url"].endswith(f"/{expected}/")
+    assert search.call_count == 4
+    assert search.call_args.args[1] == "Example controller CRDs"
+
+
+def test_missing_sdk_source_does_not_cite_manifests(search):
+    search.return_value = []
+    result = server.flo_code_worker("Check the SDK source for this API")
+    assert "sdk/" in search.call_args.kwargs["filter_expr"]
+    assert not result.structured_content["citations"]
+    assert "could not be verified" in text_of(result)
