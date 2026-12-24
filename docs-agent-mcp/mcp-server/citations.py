@@ -92,7 +92,10 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
 
         issue_num = entity.get("issue_number", "")
         issue_state = entity.get("issue_state", "")
-        labels = entity.get("issue_labels", "")
+        labels = entity.get("issue_labels") or ""
+        # Milvus ARRAY fields arrive as protobuf containers, which FastMCP cannot encode.
+        if not isinstance(labels, str):
+            labels = list(labels)
         if issue_num:
             head = f"#{issue_num}"
             if repo_name:
@@ -103,7 +106,8 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
         elif issue_state:
             entry += f"\n**State:** {issue_state}"
         if labels:
-            entry += f"\n**Labels:** {labels}"
+            display_labels = labels if isinstance(labels, str) else ", ".join(labels)
+            entry += f"\n**Labels:** {display_labels}"
 
         entry += f"\n\n{sanitize_evidence_text(entity.get('content_text', ''))}\n"
         results.append(entry)
@@ -238,7 +242,11 @@ def indexed_packet(corpus: str, result: ToolResult) -> ToolResult:
             content="Unverified source metadata. Report this evidence gap.",
             structured_content={"corpus": corpus, "citations": [], "gaps": ["Unverified sources"]},
         )
-    # The widget receives only structured links. No model-authored packet is needed.
+    # Agent-as-tool transports may omit structuredContent. Keep trusted links
+    # separate from retrieved prose, whose URLs have already been removed.
+    if selected:
+        references = "\n".join(f"[{row['id']}] {row['url']}" for row in selected)
+        text = f"{text}\n\nSource references\n{references}"
     return ToolResult(
         content=text or "No indexed evidence available. Report this gap.",
         structured_content={

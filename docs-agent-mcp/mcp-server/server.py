@@ -15,6 +15,9 @@ from citations import (
     text_tool_result,
 )
 from intent_router import RetrievalPlan, retrieval_metadata, resource_overview, rank_overview, overview_retry
+import requests
+from issue_listing import issue_page
+from citations import sanitize_evidence_text
 import flo_tracing
 import milvus_search
 from milvus_search import search_collection, search_docs_auto
@@ -186,6 +189,8 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
         return text_tool_result(f"Search failed: {exc}")
 
     if not hits:
+        if SDK_SOURCE.search(query):
+            return search_tool_result("SDK implementation could not be verified. Report missing coverage.", [])
         return text_tool_result("No code results found for your query.")
 
     body, citations = format_code_hits(hits)
@@ -193,27 +198,47 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
 
 
 @mcp.tool()
-def flo_docs_worker(request: str) -> ToolResult:
-    """Retrieve indexed Kubeflow documentation for a focused question."""
-    return indexed_packet("docs", search_kubeflow_docs(request))
-
-
-@mcp.tool()
-def flo_issues_worker(request: str) -> ToolResult:
-    """Retrieve indexed GitHub issue evidence for a bug or error."""
-    return indexed_packet("issues", search_github_issues(request, top_k=3))
-
-
-@mcp.tool()
-def flo_code_worker(request: str) -> ToolResult:
-    """Retrieve indexed SDK, source code or manifest evidence."""
-    packet = indexed_packet("code", search_kubeflow_code(request, top_k=3))
-    if not packet.structured_content["citations"] and SDK_SOURCE.search(request):
-        return ToolResult(
-            content="SDK source unavailable. State that the SDK implementation could not be verified. Use documentation only if available.",
-            structured_content=packet.structured_content,
+def list_github_issues(repo: str, label: str, state: str = "open", page: int = 1) -> ToolResult:
+    """List a page of GitHub issues by exact label in one Kubeflow repo. Excludes PRs."""
+    try:
+        items, next_page, link = issue_page(repo, label, state, page)
+    except (requests.RequestException, ValueError, RuntimeError, KeyError, TypeError):
+        return text_tool_result(
+            "Exact list unavailable. Check the repository and label or retry later. Do not infer a count.",
+            is_error=True,
         )
-    return packet
+    citations = [{"id": "c1", "url": link, "title": "Filtered GitHub issue list"}]
+    lines = [f"GitHub issues, page {page} [c1]"]
+    for i, item in enumerate(items, 2):
+        lines.append(f"#{item['number']} ({item['state']}) [c{i}] {sanitize_evidence_text(item['title'])}")
+        citations.append({"id": f"c{i}", "url": item["url"], "issue_number": item["number"]})
+    lines.append(f"Partial list. Continue with page {next_page}." if next_page else "End of results.")
+    return search_tool_result(
+        "\n".join(lines),
+        citations,
+        retrieval={"page": page, "next_page": next_page, "complete": page == 1 and not next_page},
+    )
+
+
+@mcp.tool()
+def docs_evidence(query: str) -> ToolResult:
+    """Retrieve documentation excerpts and their trusted source references for the Docs scout."""
+    return indexed_packet("docs", search_kubeflow_docs(query, top_k=3))
+
+
+@mcp.tool()
+def issue_evidence(query: str, repo: str = "", state: str = "") -> ToolResult:
+    """Retrieve matching discussion excerpts and references for the Issues scout."""
+    return indexed_packet("issues", search_github_issues(query, top_k=3, repo=repo, state=state))
+
+
+@mcp.tool()
+def code_evidence(query: str, resource_kind: str = "", repo: str = "") -> ToolResult:
+    """Retrieve implementation excerpts and references for the Code scout."""
+    result = search_kubeflow_code(query, top_k=3, resource_kind=resource_kind, repo=repo)
+    if SDK_SOURCE.search(query) and not (result.structured_content or {}).get("citations"):
+        return search_tool_result("SDK implementation could not be verified. Report missing coverage.", [])
+    return indexed_packet("code", result)
 
 
 if __name__ == "__main__":
