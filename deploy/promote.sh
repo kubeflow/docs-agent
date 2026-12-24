@@ -74,9 +74,9 @@ body=$(mktemp)
   echo
   echo "Langfuse project flo-eval, Experiments, run named \`$short …\`."
   echo
-  echo "| Routing | Grounded | Errors |"
-  echo "|---|---|---|"
-  echo "|  |  |  |"
+  echo "| Routing | Grounded | Judged | Judge errors | Errors |"
+  echo "|---|---|---|---|---|"
+  echo "|  |  |  |  |  |"
   echo
   echo "### Rollback"
   echo
