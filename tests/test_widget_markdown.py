@@ -240,3 +240,57 @@ def test_sse_parser_handles_single_byte_lf_frames_without_duplicates():
 
     assert parsed["events"] == [first, second]
     assert parsed["eventsAfterSecondFinish"] == []
+
+
+def test_source_links_require_bound_tool_evidence():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required for widget source tests")
+
+    script = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const source = require('node:fs').readFileSync(process.argv[1], 'utf8');
+const ctx = {URL, URLSearchParams, window: {}};
+vm.createContext(ctx);
+vm.runInContext(source.split("document.addEventListener('DOMContentLoaded'")[0], ctx);
+
+const url = 'https://www.kubeflow.org/docs/components/katib/#overview';
+const row = {url, title:'Katib', source:'official', publisher:'Untrusted'};
+const external = {...row, url:'https://kubeflow.org.example.test/docs/'};
+const bad = [
+    'javascript:void(0)', 'https://user@example.test/', 'https://localhost/',
+    'http://127.1/', 'http://[::1]/', 'https://app.svc.cluster.local./',
+    'https://example.test:9000/', 'https://example.test/search?q=query',
+    'https://example.test/?X-Amz-Signature=value', 'https://example.test/#access_token=value',
+    'https://example.test/?%74oken=value', 'https://example.test/' + 'x'.repeat(2048)
+];
+for (const link of bad) assert.equal(ctx.floIsSourceUrl(link), false, link);
+assert.ok(ctx.floIsSourceUrl(url));
+assert.ok(ctx.floIsSourceUrl('https://github.com/kubeflow/pipelines/issues/1#issuecomment-42'));
+assert.equal(ctx.floProvenanceLabel('official'), 'Unverified');
+const sites = ctx.floSearchedHosts({packet:{citations:[row, external], searched:bad}});
+assert.equal(sites.length, 2);
+assert.ok(sites.every(site => site.urls.every(link => link.source === 'unverified')));
+
+const pending = new Map();
+const call = {id:'tool-1', name:'search_kubeflow_docs'};
+const result = {...call, response:{structuredContent:{citations:[row, external]}}};
+ctx.floObserveEvidence(pending, {...call, args:{}});
+ctx.floObserveEvidence(new Map(), result);
+ctx.floObserveEvidence(pending, {...result, name:'flo_docs_worker'});
+ctx.floObserveEvidence(pending, {...result, id:'tool-2'});
+assert.equal(ctx.floCitationProvenance(row), 'unverified');
+ctx.floObserveEvidence(pending, result);
+assert.equal(ctx.floCitationProvenance(row), 'indexed');
+assert.equal(ctx.floCitationProvenance(external), 'unverified');
+assert.equal(ctx.floCitationProvenance({...row}), 'unverified');
+const saved = ctx.cloneCitationsForHistory([row, ...bad.map(url => ({url}))]);
+assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{url, title:'Katib'}]);
+assert.equal(ctx.floCitationProvenance(saved[0]), 'unverified');
+row.url = 'https://www.kubeflow.org/other';
+assert.equal(ctx.floCitationProvenance(row), 'unverified');
+ctx.floObserveEvidence(pending, result);
+assert.equal(ctx.floCitationProvenance(row), 'unverified');
+"""
+    subprocess.run([node, "-e", script, str(CHATBOT_JS)], check=True)

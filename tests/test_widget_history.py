@@ -35,13 +35,29 @@ def test_think_handoff_and_local_history():
             if url.endswith("flo-research"):
                 for lane in ("docs", "code"):
                     name = f"flo_{lane}_worker"
-                    source = {"url": f"https://www.kubeflow.org/{lane}/", "corpus": lane}
+                    source = {
+                        "url": f"https://www.kubeflow.org/{lane}/",
+                        "corpus": lane,
+                        "source": "official",
+                        "publisher": "untrusted-publisher",
+                    }
                     packet = {"corpus": lane, "citations": [source], "query_used": "private-query"}
                     parts.insert(0, {"kind": "data", "data": {"name": name, "id": lane, "structuredContent": packet}})
                     parts.insert(
                         0, {"kind": "data", "data": {"name": name, "id": lane, "args": {"request": "private-query"}}}
                     )
             events = [{"message": {"kind": "message", "role": "assistant", "parts": parts}}, {"final": True}]
+            if url.endswith("flo-research"):
+                events[0]["metadata"] = {
+                    "kagent_usage_metadata": {"thoughtsTokenCount": 17, "totalTokenCount": 50},
+                    "flo_decision": {
+                        "status": "routed",
+                        "model": "flo-decision",
+                        "latency_ms": 12,
+                        "sources": ["docs", "code"],
+                        "private": "private-query",
+                    },
+                }
             stream = "".join("data: " + json.dumps({"result": event}) + "\n\n" for event in events)
             route.fulfill(content_type="text/event-stream", body=stream)
         else:
@@ -119,14 +135,24 @@ def test_think_handoff_and_local_history():
         page.locator("#chatbot-toggle").click()
         assert page.locator(".user-message").count() == 0
         page.locator("#persona-research").dispatch_event("click")
+        page.locator("#think-toggle").click()
         page.locator("#user-input").fill("Compare sources")
         page.locator("#user-input").press("Enter")
         page.get_by_text("Response 4", exact=True).wait_for()
         page.locator("#send-message.stop-mode").wait_for(state="hidden")
         assert requests[-1][0] == "flo-research"
-        assert "private-query" not in page.evaluate("localStorage.chatbot_chats_stack")
+        saved = page.evaluate("localStorage.chatbot_chats_stack")
+        assert "17 thinking tokens" in page.locator(".flo-thinking-body").text_content()
+        assert "flo-decision" in page.locator(".flo-thinking-body").text_content()
+        assert "Private fixture" not in saved
+        assert "private-query" not in saved
+        assert "untrusted-publisher" not in saved
+        assert page.locator(".citations-container .citation-prov--unverified").count() == 2
         page.reload()
         page.locator("#chatbot-toggle").click()
         assert page.locator(".flo-research-step").count() == 2
         assert page.locator(".citations-container a").count() == 2
+        assert page.locator(".citations-container .citation-prov--unverified").count() == 2
+        assert "17 thinking tokens" in page.locator(".flo-thinking-body").text_content()
+        assert "flo-decision" in page.locator(".flo-thinking-body").text_content()
         browser.close()
