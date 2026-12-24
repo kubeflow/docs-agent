@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import re
+import types
 
 
 PIPELINES_DIR = Path(__file__).parent.parent / "docs-agent-mcp" / "pipelines"
@@ -270,3 +272,181 @@ class TestChunkCodeFile:
             assert chunk["resource_name"] == "large-config"
             assert chunk["resource_namespace"] == "kubeflow"
             assert chunk["file_type"] == "yaml"
+
+
+class FailingResponse:
+    status_code = 500
+    headers = {}
+
+    def json(self):
+        return {"message": "boom"}
+
+
+def test_code_download_fails_rather_than_writing_a_partial_dataset(monkeypatch, tmp_path):
+    """A failed file download must abort the crawl: pruning stale chunks is
+    only safe on a complete crawl."""
+    module = load_code_pipeline_module()
+    contents_url = "https://api.github.com/repos/kubeflow/test/contents/applications"
+    file_api_url = "https://api.github.com/repos/kubeflow/test/contents/applications/a.yaml"
+
+    def fake_get(url, params=None, headers=None):
+        if url == contents_url:
+            return FakeResponse(
+                [
+                    {
+                        "type": "file",
+                        "name": "a.yaml",
+                        "path": "applications/a.yaml",
+                        "url": file_api_url,
+                        "html_url": "https://github.com/kubeflow/test/blob/main/applications/a.yaml",
+                    }
+                ]
+            )
+        if url == file_api_url:
+            return FailingResponse()
+        raise AssertionError(f"Unexpected GitHub URL: {url}")
+
+    monkeypatch.setattr("requests.get", fake_get)
+    downloaded_path = tmp_path / "downloaded.jsonl"
+
+    with pytest.raises(RuntimeError, match="Code download incomplete"):
+        module.download_github_code.python_func(
+            repos="kubeflow/test",
+            directory_paths="applications",
+            file_extensions="yaml,yml",
+            github_token="test-token",
+            code_data=SimpleNamespace(path=str(downloaded_path)),
+        )
+    assert not downloaded_path.exists()
+
+
+def make_fake_pymilvus(indexed_ids):
+    """A minimal in-memory stand-in for the pymilvus ORM API the store step uses."""
+    state = {"ids": set(indexed_ids), "deleted_exprs": [], "inserted": []}
+
+    class FakeCollection:
+        description = "RAG collection (v=1)"
+        indexes = [object()]
+
+        def __init__(self, name, schema=None):
+            pass
+
+        def load(self):
+            pass
+
+        def flush(self):
+            pass
+
+        def has_index(self):
+            return True
+
+        def create_index(self, *args, **kwargs):
+            pass
+
+        @property
+        def num_entities(self):
+            return len(state["inserted"])
+
+        def query(self, expr=None, output_fields=None, limit=None, offset=0, **kwargs):
+            if " like " in expr:
+                prefix = expr.split('"')[1].rstrip("%")
+                matched = sorted(uid for uid in state["ids"] if uid.startswith(prefix))
+                rows = [{"file_unique_id": uid} for uid in matched]
+            else:
+                wanted = set(re.findall(r'"([^"]+)"', expr))
+                rows = [{"id": index} for index, uid in enumerate(sorted(state["ids"] & wanted))]
+            start = offset or 0
+            return rows[start : start + limit] if limit else rows[start:]
+
+        def delete(self, expr):
+            state["deleted_exprs"].append(expr)
+            for uid in re.findall(r'"([^"]+)"', expr):
+                state["ids"].discard(uid)
+
+        def insert(self, batch):
+            state["inserted"].extend(batch)
+
+    module = types.ModuleType("pymilvus")
+    module.connections = SimpleNamespace(connect=lambda *args, **kwargs: None)
+    module.utility = SimpleNamespace(has_collection=lambda name: True)
+    module.FieldSchema = lambda **kwargs: kwargs
+    module.CollectionSchema = lambda fields, description: description
+    module.DataType = SimpleNamespace(INT64=1, VARCHAR=2, FLOAT_VECTOR=3)
+    module.Collection = FakeCollection
+    return module, state
+
+
+def write_embedded(path, repo, file_paths):
+    lines = []
+    for file_path in file_paths:
+        lines.append(
+            json.dumps(
+                {
+                    "file_unique_id": f"{repo}:{file_path}",
+                    "repo_name": repo,
+                    "file_path": file_path,
+                    "file_name": file_path.rsplit("/", 1)[-1],
+                    "citation_url": "https://example.com/file",
+                    "chunk_index": 0,
+                    "content_text": "content",
+                    "embedding": [0.1, 0.2],
+                }
+            )
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_store_code_milvus_prunes_removed_files(monkeypatch, tmp_path):
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    current = [f"applications/{name}.yaml" for name in ("a", "b", "c", "d", "e")]
+    indexed = {f"{repo}:{path}" for path in current}
+    indexed.add(f"{repo}:applications/removed.yaml")
+    indexed.add("kubeflow/other:applications/kept.yaml")
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, current)
+    module.store_code_milvus.python_func(
+        embedded_data=SimpleNamespace(path=str(embedded_path)),
+        milvus_host="milvus.test",
+        milvus_port="19530",
+        collection_name="code_rag",
+        repos=repo,
+        directory_paths="applications",
+        prune_removed=True,
+    )
+
+    deleted_exprs = " ".join(state["deleted_exprs"])
+    assert f"{repo}:applications/removed.yaml" in deleted_exprs
+    assert "kubeflow/other:applications/kept.yaml" not in deleted_exprs
+    assert f"{repo}:applications/removed.yaml" not in state["ids"]
+    assert "kubeflow/other:applications/kept.yaml" in state["ids"]
+    assert len(state["inserted"]) == len(current)
+
+
+def test_store_code_milvus_refuses_to_prune_when_most_files_are_missing(monkeypatch, tmp_path):
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    indexed = {f"{repo}:applications/a.yaml", f"{repo}:applications/removed.yaml"}
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, ["applications/a.yaml"])
+
+    with pytest.raises(RuntimeError, match="Refusing to prune 1 of 2"):
+        module.store_code_milvus.python_func(
+            embedded_data=SimpleNamespace(path=str(embedded_path)),
+            milvus_host="milvus.test",
+            milvus_port="19530",
+            collection_name="code_rag",
+            repos=repo,
+            directory_paths="applications",
+            prune_removed=True,
+        )
+    assert state["deleted_exprs"] == []
+    assert state["inserted"] == []
