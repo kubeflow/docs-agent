@@ -19,7 +19,7 @@ def test_think_handoff_and_local_history():
             route.fulfill(
                 content_type="text/html",
                 body="""<link rel="stylesheet" href="/chatbot.css">
-                <script>window.KUBEFLOW_DOCS_AGENT_URL = location.origin + '/api/a2a/kubeflow-docs-agent';</script>
+                <script>window.FLO_UI={researchEnabled:true};window.KUBEFLOW_DOCS_AGENT_URL = location.origin + '/api/a2a/kubeflow-docs-agent';</script>
                 <body><script src="/chatbot.js"></script></body>""",
             )
         elif url.endswith("/chatbot.js"):
@@ -32,6 +32,15 @@ def test_think_handoff_and_local_history():
                 {"kind": "text", "thought": True, "text": "Private fixture"},
                 {"kind": "text", "text": f"Response {len(requests)}"},
             ]
+            if url.endswith("flo-research"):
+                for lane in ("docs", "code"):
+                    name = f"flo_{lane}_worker"
+                    source = {"url": f"https://www.kubeflow.org/{lane}/", "corpus": lane}
+                    packet = {"corpus": lane, "citations": [source], "query_used": "private-query"}
+                    parts.insert(0, {"kind": "data", "data": {"name": name, "id": lane, "structuredContent": packet}})
+                    parts.insert(
+                        0, {"kind": "data", "data": {"name": name, "id": lane, "args": {"request": "private-query"}}}
+                    )
             events = [{"message": {"kind": "message", "role": "assistant", "parts": parts}}, {"final": True}]
             stream = "".join("data: " + json.dumps({"result": event}) + "\n\n" for event in events)
             route.fulfill(content_type="text/event-stream", body=stream)
@@ -67,6 +76,23 @@ def test_think_handoff_and_local_history():
         assert len(json.loads(saved)) == 1
         assert "Private fixture" not in saved
 
+        page.evaluate("""() => {
+            const chats = JSON.parse(localStorage.chatbot_chats_stack);
+            const msg = chats[0].messages.at(-1);
+            msg.researchSteps = {version: 1, steps: [
+                {tool: 'flo_docs_worker', status: 'done', durationMs: 1420, packet: {query_used: 'private-tool-data'}},
+                {tool: 'flo_code_worker', status: 'done'}, null, {tool: 'unknown'}
+            ]};
+            msg.citations = [{url: 'https://www.kubeflow.org/docs/'}, {url: 'javascript:alert(1)'}];
+            localStorage.chatbot_chats_stack = JSON.stringify(chats);
+        }""")
+        for _ in range(2):
+            page.reload()
+            page.locator("#chatbot-toggle").click()
+            assert page.locator(".flo-research-step").count() == 2
+            assert "1.4s" in page.locator(".flo-research-step").first.text_content()
+            assert page.locator('.citations-container a[href="https://www.kubeflow.org/docs/"]').count() == 1
+            assert "private-tool-data" not in page.evaluate("localStorage.chatbot_chats_stack")
         page.reload()
         page.locator("#chatbot-toggle").click()
         assert page.locator(".user-message").count() == 3
@@ -92,4 +118,15 @@ def test_think_handoff_and_local_history():
         page.reload()
         page.locator("#chatbot-toggle").click()
         assert page.locator(".user-message").count() == 0
+        page.locator("#persona-research").dispatch_event("click")
+        page.locator("#user-input").fill("Compare sources")
+        page.locator("#user-input").press("Enter")
+        page.get_by_text("Response 4", exact=True).wait_for()
+        page.locator("#send-message.stop-mode").wait_for(state="hidden")
+        assert requests[-1][0] == "flo-research"
+        assert "private-query" not in page.evaluate("localStorage.chatbot_chats_stack")
+        page.reload()
+        page.locator("#chatbot-toggle").click()
+        assert page.locator(".flo-research-step").count() == 2
+        assert page.locator(".citations-container a").count() == 2
         browser.close()

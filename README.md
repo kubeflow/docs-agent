@@ -24,7 +24,8 @@ Ask a question, then open **Sources** to check the original pages.
 
 **Think** switches the next Docs reply to the thinking agent while keeping the conversation visible.
 Pick up a saved thread from **Chat history** in the sidebar or **History** in the compact header.
-History stays in the current browser profile. Flo follows the website’s light or dark theme.
+History stays in the current browser profile. Reopened chats include source links and a summary of Research steps.
+Flo follows the website’s light or dark theme.
 
 <details>
 <summary><strong>See a Docs answer and its sources</strong></summary>

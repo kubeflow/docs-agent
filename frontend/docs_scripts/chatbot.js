@@ -686,14 +686,44 @@ function sanitizeAnswerText(text) {
     return cleaned.trim();
 }
 
+// Persist only display metadata. Never store scout packets, arguments or sub-session IDs.
+function researchSummary(steps, sources) {
+    if (!Array.isArray(steps)) return [];
+    return steps.slice(0, 12).flatMap(step => {
+        if (!step || typeof step.tool !== 'string') return [];
+        const tool = ({
+            docs: 'search_kubeflow_docs', code: 'search_kubeflow_code',
+            issues: 'search_github_issues', web: 'web_search'
+        })[floCorpusForTool(step.tool)];
+        if (!tool) return [];
+        const done = step.status === 'done';
+        const durationMs = Number.isFinite(step.durationMs) && step.durationMs >= 0
+            ? Math.min(600000, Math.round(step.durationMs)) : undefined;
+        const corpus = floCorpusForTool(tool);
+        const citations = done && Array.isArray(sources)
+            ? sources.filter(c => c?.corpus === corpus) : [];
+        return [{
+            tool, scout: floScoutForTool(tool), corpus, durationMs,
+            ...(citations.length ? { packet: { citations } } : {}),
+            status: done ? 'done' : 'interrupted',
+            summary: done ? floStatusForTool(tool) : 'Search interrupted'
+        }];
+    });
+}
+
 function cloneCitationsForHistory(citations) {
     const seen = new Set();
     const out = [];
     for (const citation of citations || []) {
         const url = citationUrl(citation);
-        if (!url || seen.has(url)) continue;
+        if (!floIsSourceUrl(url) || url.length > 2048 || seen.has(url)) continue;
         seen.add(url);
-        out.push(typeof citation === 'string' ? { url: citation } : { ...citation });
+        const item = { url };
+        for (const key of ['title', 'section', 'file_path', 'repo_name', 'corpus', 'source', 'publisher', 'version']) {
+            if (typeof citation[key] === 'string') item[key] = citation[key].slice(0, 256);
+        }
+        out.push(item);
+        if (out.length >= 24) break;
     }
     return out;
 }
@@ -975,8 +1005,11 @@ document.addEventListener('DOMContentLoaded', async function () {
     function saveChatsToStorage() {
         try {
             // Keep private model thoughts and transient tool traces out of browser storage.
-            const data = JSON.stringify(chatsStack, (key, value) =>
-                ['thinking', 'researchSteps', 'usage'].includes(key) ? undefined : value);
+            const data = JSON.stringify(chatsStack, (key, value) => {
+                if (key === 'researchSteps') return { version: 1, steps: researchSummary(value) };
+                if (key === 'citations') return cloneCitationsForHistory(value);
+                return ['thinking', 'usage'].includes(key) ? undefined : value;
+            });
             localStorage.setItem(historyKey, data);
             localStorage.setItem(activeKey, chatsStack[currentChatIndex]?.contextId || '');
             storageFailed = false;
@@ -993,6 +1026,13 @@ document.addEventListener('DOMContentLoaded', async function () {
             chatsStack = saved.filter(chat => typeof chat?.contextId === 'string' &&
                 Array.isArray(chat.messages) && chat.messages.some(m => m?.role === 'user') &&
                 chat.messages.every(m => ['assistant', 'user'].includes(m?.role) && typeof m.content === 'string'));
+            for (const chat of chatsStack) {
+                for (const msg of chat.messages) {
+                    const trail = msg.researchSteps;
+                    msg.researchSteps = trail?.version === 1 ? researchSummary(trail.steps) : [];
+                    msg.citations = Array.isArray(msg.citations) ? cloneCitationsForHistory(msg.citations) : [];
+                }
+            }
             const active = localStorage.getItem(activeKey);
             return active === null ? chatsStack.length - 1 : chatsStack.findIndex(c => c.contextId === active);
         } catch {
@@ -1160,7 +1200,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         for (const msg of messagesHistory) {
             if (msg.role === 'user') addMessage(msg.content, 'user');
             else if (Number.isInteger(msg.turn) || msg !== messagesHistory[0]) {
-                const bubble = addMessage(msg.content, 'bot', Array.isArray(msg.citations) ? msg.citations : []);
+                const bubble = addMessage(msg.content, 'bot', msg.citations || [], researchSummary(msg.researchSteps, msg.citations));
                 attachFeedback(bubble, msg.turn, msg);
             }
         }
@@ -2105,6 +2145,10 @@ document.addEventListener('DOMContentLoaded', async function () {
                 touched = step;
             }
         }
+        if (touched && isRunning && touched.startedAt == null) touched.startedAt = performance.now();
+        if (touched && !isRunning && touched.startedAt != null && touched.durationMs == null) {
+            touched.durationMs = performance.now() - touched.startedAt;
+        }
         // Promote scout packet citations into Sources (trail chips ≠ citations).
         if (!isRunning && packet && packet.citations && packet.citations.length) {
             addCitations(packet.citations);
@@ -2294,6 +2338,9 @@ document.addEventListener('DOMContentLoaded', async function () {
             title.className = 'flo-research-title';
             title.textContent = step.summary || step.tool || 'Working…';
             const chip = document.createElement('span');
+            if (Number.isFinite(step.durationMs)) {
+                title.textContent += ' · ' + (step.durationMs / 1000).toFixed(1) + 's';
+            }
             const scoutName = step.scout || 'Flo';
             const scoutKey = String(scoutName).toLowerCase().replace(/[^a-z]/g, '');
             chip.className = `flo-research-scout flo-research-scout--${scoutKey || 'other'}`;
