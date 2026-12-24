@@ -247,7 +247,9 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
     gates = ps["gates"]
     lines += [
         "",
-        f"**Gates** (routing ≥ {gates['min_routing']}, grounded ≥ {gates['min_grounded']}, no errors): "
+        f"**Gates** (routing ≥ {gates['min_routing']}, grounded ≥ {gates['min_grounded']}, no errors"
+        + (f", judge errors ≤ {gates['max_judge_errors']:.0%} of judge calls" if "max_judge_errors" in gates else "")
+        + "): "
         + ("✅ pass" if ps["passed"] else "❌ fail"),
         "",
         f"**{len(diff['worse'])} case(s) got worse, {len(diff['better'])} got better** out of {ps['cases']}."

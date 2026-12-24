@@ -65,6 +65,30 @@ def test_ungrounded_verdicts_still_lower_the_grounded_rate(run):
     assert summary["grounded"] == pytest.approx(1 / 3, abs=1e-3)
 
 
+def test_run_fails_when_too_many_judge_calls_fail(run):
+    verdicts = {f"ok{i}": verdict("yes") for i in range(3)} | {f"err{i}": verdict("error") for i in range(47)}
+    summary = run(verdicts)
+    assert summary["grounded"] == 1.0
+    assert summary["gates"]["grounded"] is True
+    assert summary["gates"]["judge_errors"] is False
+    assert summary["passed"] is False
+
+
+def test_a_few_judge_errors_stay_within_the_floor(run):
+    verdicts = {f"ok{i}": verdict("yes") for i in range(9)} | {"err": verdict("error")}
+    summary = run(verdicts)
+    assert summary["judge_errors"] == 1
+    assert summary["gates"]["judge_errors"] is True
+    assert summary["passed"] is True
+
+
+def test_judge_error_floor_is_configurable(run, monkeypatch):
+    monkeypatch.setattr(staging_eval, "MAX_JUDGE_ERRORS", 0.0)
+    summary = run({f"ok{i}": verdict("yes") for i in range(9)} | {"err": verdict("error")})
+    assert summary["gates"]["max_judge_errors"] == 0.0
+    assert summary["passed"] is False
+
+
 def test_recorded_run_reports_how_many_answers_were_judged(run):
     recorded = {}
     run(

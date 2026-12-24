@@ -22,6 +22,8 @@ Environment (defaults suit the in-cluster PostSync Job in docs-agent-staging):
   MIN_ROUTING         gate: share of cases with correct tool routing (default 0.85)
   MIN_GROUNDED        gate: share of judged answers rated grounded=yes (default 0.65);
                       failed judge calls are reported as judge_errors, not as ungrounded
+  MAX_JUDGE_ERRORS    gate: largest share of judge calls that may fail (default 0.10), so
+                      the grounded rate is never computed from only a few answers
   CONCURRENCY, LIMIT, DATASET_FILE
   ENVIRONMENT         Langfuse environment of the recorded runs (default staging)
   PUBLIC_TRACES       "1" marks the recorded traces public, so they open without a login
@@ -56,6 +58,7 @@ REVISION = os.getenv("REVISION", "")
 REPO = os.getenv("GITHUB_REPO", "kubeflow/docs-agent")
 MIN_ROUTING = float(os.getenv("MIN_ROUTING", "0.85"))
 MIN_GROUNDED = float(os.getenv("MIN_GROUNDED", "0.65"))
+MAX_JUDGE_ERRORS = float(os.getenv("MAX_JUDGE_ERRORS", "0.10"))
 CONCURRENCY = int(os.getenv("CONCURRENCY", "2"))
 LIMIT = int(os.getenv("LIMIT", "0"))
 DATASET_FILE = os.getenv("DATASET_FILE", str(Path(__file__).with_name("flo_eval_dataset.json")))
@@ -547,9 +550,20 @@ def evaluate(namespace: str, revision: str, run_prefix: str = "") -> dict:
         "latency_p50_s": round(lat[n // 2], 2),
         "latency_p95_s": round(lat[min(n - 1, int(n * 0.95))], 2),
     }
-    gates = {"routing": routing >= MIN_ROUTING, "grounded": grounded >= MIN_GROUNDED, "errors": errors == 0}
+    judge_calls = len(judged) + judge_errors
+    gates = {
+        "routing": routing >= MIN_ROUTING,
+        "grounded": grounded >= MIN_GROUNDED,
+        "errors": errors == 0,
+        "judge_errors": judge_errors <= MAX_JUDGE_ERRORS * judge_calls,
+    }
     summary["passed"] = all(gates.values())
-    summary["gates"] = {"min_routing": MIN_ROUTING, "min_grounded": MIN_GROUNDED, **gates}
+    summary["gates"] = {
+        "min_routing": MIN_ROUTING,
+        "min_grounded": MIN_GROUNDED,
+        "max_judge_errors": MAX_JUDGE_ERRORS,
+        **gates,
+    }
 
     for r in rows:
         if not r["routing"] or (r["judge"] and r["judge"]["grounded"] != "yes") or r["out"].get("error"):

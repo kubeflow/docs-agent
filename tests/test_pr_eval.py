@@ -124,6 +124,16 @@ def test_report_shows_deltas_gates_and_changed_cases(monkeypatch):
     assert "answered without searching" in text
 
 
+def test_report_shows_the_judge_error_gate_when_present():
+    cand_summary = summary(judge_errors=6, passed=False)
+    cand_summary["gates"] = {"min_routing": 0.85, "min_grounded": 0.65, "max_judge_errors": 0.1}
+    base = {"summary": summary(), "rows": [row("a")], "recorded": {}}
+    cand = {"summary": cand_summary, "rows": [row("a")], "recorded": {}}
+    text = pr_eval.render("7", "abcdef1234567", "1234567", base, cand, "proj1")
+    assert "judge errors ≤ 10% of judge calls" in text
+    assert "| Judge errors |" in text
+
+
 def test_posting_is_best_effort(monkeypatch, capsys):
     monkeypatch.setattr(pr_eval, "GITHUB_TOKEN", "")
     pr_eval.comment("report")
