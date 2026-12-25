@@ -240,3 +240,39 @@ def test_sse_parser_handles_single_byte_lf_frames_without_duplicates():
 
     assert parsed["events"] == [first, second]
     assert parsed["eventsAfterSecondFinish"] == []
+
+
+def test_resolve_stored_persona_defaults_safely_and_restores_on_init():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required for widget tests")
+
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const source = fs.readFileSync({json.dumps(str(CHATBOT_JS))}, 'utf8');
+const prelude = source.split("document.addEventListener('DOMContentLoaded'")[0];
+const context = {{}};
+vm.createContext(context);
+vm.runInContext(prelude, context);
+process.stdout.write(JSON.stringify({{
+  debug: context.resolveStoredPersona('debug'),
+  docs: context.resolveStoredPersona('docs'),
+  missing: context.resolveStoredPersona(null),
+  invalid: context.resolveStoredPersona('unknown'),
+}}));
+"""
+    completed = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+    result = json.loads(completed.stdout)
+
+    assert result == {
+        "debug": "debug",
+        "docs": "docs",
+        "missing": "docs",
+        "invalid": "docs",
+    }
+
+    source = CHATBOT_JS.read_text(encoding="utf-8")
+    init_block = source.split("loadChatsFromStorage();")[1].split("addWelcomeMessage();")[0]
+    assert "localStorage.getItem('chatbot_current_persona')" in init_block
+    assert "applyPersonaUI(currentPersona);" in init_block
