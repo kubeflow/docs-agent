@@ -619,6 +619,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     let currentAbortController = null; // For cancelling in-flight fetch streams
     let currentReader = null; // Active ReadableStream reader
     let currentTaskId = null; // Active Kagent task ID
+    let activeRequestId = 0; // Monotonic guard so cancelled requests cannot clobber newer ones
     let messagesHistory = []; // Current chat messages
     let chatsStack = []; // Stack of all chats: [{name: string, messages: array}, ...]
     let currentChatIndex = -1; // Index of current chat in stack, -1 for new unsaved chat
@@ -703,7 +704,8 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     function clearCurrentChat() {
-        // Abort any in-flight stream without saving partial output
+        // Invalidate and abort any in-flight stream without saving partial output
+        activeRequestId += 1;
         if (currentAbortController) {
             currentAbortController.abort();
             currentAbortController = null;
@@ -1298,7 +1300,10 @@ document.addEventListener('DOMContentLoaded', async function () {
 
     // Send message to API
     async function sendMessageToAPI(message, messagesHistory) {
-        currentAbortController = new AbortController();
+        const requestId = ++activeRequestId;
+        const controller = new AbortController();
+        const isActiveRequest = () => requestId === activeRequestId && !controller.signal.aborted;
+        currentAbortController = controller;
         currentTaskId = null;
         setStopButtonState(true);
         isTyping = true;
@@ -1324,7 +1329,8 @@ document.addEventListener('DOMContentLoaded', async function () {
                 id: rpcId
             };
 
-            const response = await postToAgent(payload, { signal: currentAbortController.signal });
+            const response = await postToAgent(payload, { signal: controller.signal });
+            if (!isActiveRequest()) return;
 
             if (response.status === 429) {
                 throw new Error('Rate limit reached — please wait a moment and try again.');
@@ -1335,6 +1341,10 @@ document.addEventListener('DOMContentLoaded', async function () {
 
             // Handle streaming response
             const reader = response.body.getReader();
+            if (!isActiveRequest()) {
+                reader.cancel().catch(() => {});
+                return;
+            }
             currentReader = reader;
             const decoder = new TextDecoder();
             const frameParser = createSSEFrameParser();
@@ -1377,13 +1387,13 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
 
             while (true) {
-                if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                if (!isTyping || !isActiveRequest()) {
                     break;
                 }
 
                 const { done, value } = await reader.read();
 
-                if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                if (!isTyping || !isActiveRequest()) {
                     break;
                 }
 
@@ -1392,7 +1402,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                     : frameParser.push(decoder.decode(value, { stream: true }));
 
                 for (const dataStr of eventPayloads) {
-                    if (!isTyping || !currentAbortController || currentAbortController.signal.aborted) {
+                    if (!isTyping || !isActiveRequest()) {
                         break;
                     }
 
@@ -1521,9 +1531,9 @@ document.addEventListener('DOMContentLoaded', async function () {
             }
 
         } catch (error) {
-            if (error.name === 'AbortError') {
+            if (!isActiveRequest() || error.name === 'AbortError') {
                 console.log('Stream aborted by user');
-                // Cleanup handled in stopGeneration()
+                // Cleanup handled in stopGeneration() / clearCurrentChat()
             } else {
                 console.error('Error sending message to API:', error);
                 removeTypingIndicator();
@@ -1531,13 +1541,15 @@ document.addEventListener('DOMContentLoaded', async function () {
                 addMessage('Sorry, there was an error processing your request. Please try again.', 'bot');
             }
         } finally {
-            currentAbortController = null;
-            currentReader = null;
-            currentTaskId = null;
-            isTyping = false;
-            setStopButtonState(false);
-            removeTypingIndicator();
-            removeToolStatus();
+            if (requestId === activeRequestId) {
+                currentAbortController = null;
+                currentReader = null;
+                currentTaskId = null;
+                isTyping = false;
+                setStopButtonState(false);
+                removeTypingIndicator();
+                removeToolStatus();
+            }
         }
     }
 
