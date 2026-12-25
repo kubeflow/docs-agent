@@ -233,11 +233,44 @@ def _allocate_budgets(hits: list[dict], max_chars: int) -> list[int]:
 
     weights = [1.0 / ((i + 1) ** 0.6) for i in range(n)]
     total_weight = sum(weights)
-    budgets = [max(100, int((w / total_weight) * max_chars)) for w in weights]
 
+    # Per-hit floor to avoid starving tail hits, but never larger than an even
+    # split -- otherwise the floors alone can exceed max_chars.
+    min_per_hit = min(100, max_chars // n)
+    budgets = [max(min_per_hit, int((w / total_weight) * max_chars)) for w in weights]
+
+    # If the floor pushed the total over budget, reclaim from the lowest-ranked
+    # hits first (down to the floor) so higher-ranked hits keep their share.
+    overflow = sum(budgets) - max_chars
+    i = n - 1
+    while overflow > 0 and i >= 0:
+        take = min(budgets[i] - min_per_hit, overflow)
+        budgets[i] -= take
+        overflow -= take
+        i -= 1
+
+    # Hand any remaining surplus to the top hit (keeps sum == max_chars).
     diff = max_chars - sum(budgets)
-    budgets[0] += diff
+    if diff > 0:
+        budgets[0] += diff
     return budgets
+
+
+def _truncate_code_block(block: str, budget: int) -> str | None:
+    """Cut a fenced code block at a line boundary and close the fence, or None if nothing fits."""
+    if not (block.startswith("```") and block.endswith("```")):
+        return None
+    lines = block.split("\n")[:-1]  # drop the closing fence
+    kept = [lines[0]]
+    used = len(lines[0]) + len("\n```")
+    for line in lines[1:]:
+        if used + 1 + len(line) > budget:
+            break
+        kept.append(line)
+        used += 1 + len(line)
+    if len(kept) < 2:
+        return None
+    return "\n".join(kept) + "\n```"
 
 
 def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
@@ -277,7 +310,13 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
 
         blocks = _split_into_blocks(content)
         if not blocks:
-            compressed_hits.append(hit)
+            # Preserve a bounded plain-text fallback when segmentation yields
+            # no blocks; never pass an oversized hit through unchanged.
+            if allocated_budget > 0:
+                hit_copy = hit.copy()
+                hit_copy["entity"] = hit_copy["entity"].copy()
+                hit_copy["entity"]["content_text"] = content[:allocated_budget]
+                compressed_hits.append(hit_copy)
             continue
 
         scored_blocks = []
@@ -299,16 +338,31 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
         for b in scored_blocks_sorted:
             if b["idx"] == 0 and lead_block in selected:
                 continue
-            if used_chars + b["len"] > allocated_budget:
-                if not selected:
-                    selected.append(b)
-                    used_chars += b["len"]
+            # Blocks are later joined with a 1- or 2-char separator; count the
+            # worst case so the assembled text still respects the budget.
+            sep = 2 if selected else 0
+            if used_chars + sep + b["len"] > allocated_budget:
                 continue
             selected.append(b)
-            used_chars += b["len"]
+            used_chars += sep + b["len"]
 
         selected.sort(key=lambda x: x["idx"])
         surplus_budget = max(0, allocated_budget - used_chars)
+
+        # Every block was too large for this hit's budget (e.g. a single
+        # oversized code block or table). For the top-ranked hit, keep the
+        # best-scoring code block truncated at a line boundary; otherwise
+        # drop the hit and pass its budget on to the next hit.
+        if not selected and hit_idx == 0:
+            for b in scored_blocks_sorted:
+                cut = _truncate_code_block(b["text"], allocated_budget)
+                if cut:
+                    selected.append({"idx": b["idx"], "text": cut})
+                    used_chars = len(cut)
+                    surplus_budget = max(0, allocated_budget - used_chars)
+                    break
+        if not selected:
+            continue
 
         parts = [b["text"] for b in selected]
         combined_text = "\n\n".join(parts) if any(p.startswith("```") for p in parts) else " ".join(parts)

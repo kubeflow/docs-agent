@@ -58,6 +58,13 @@ def _search_args(query: str, top_k: int) -> tuple[str, int]:
     return query, min(MAX_TOP_K, max(1, top_k))
 
 
+# Kept in sync with tests/feedback/triage.py, which matches on this text.
+BUDGET_EXCLUDED_MESSAGE = (
+    "Search found {count} matching document(s), but every passage was too long "
+    "for the context budget, so none are included. Try a more specific query."
+)
+
+
 @mcp.tool()
 @flo_tracing.traced("tool", inputs=("query", "top_k"))
 def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
@@ -86,7 +93,17 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
 
     import compressor
 
+    retrieved = len(hits)
     hits = compressor.compress_hits(query, hits, DOCS_CONTEXT_MAX_CHARS)
+    if not hits:
+        # The search ran and found documents, but each was too long for the
+        # context budget. Say so (instead of "No results") and keep the
+        # retrieval metadata, without citing evidence that was dropped.
+        return search_tool_result(
+            BUDGET_EXCLUDED_MESSAGE.format(count=retrieved),
+            [],
+            retrieval={**(retrieval_meta or {}), "excluded_by_context_budget": retrieved},
+        )
 
     body, citations = format_docs_hits(hits)
     return search_tool_result(body, citations, retrieval=retrieval_meta)
