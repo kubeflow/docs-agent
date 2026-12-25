@@ -207,18 +207,18 @@ def _select_federated_hits(ranked: list[dict], top_k: int) -> list[dict]:
 def _compress_federated_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
     import compressor
 
-    total = sum(len(hit["entity"].get("content_text", "")) for hit in hits)
+    total = sum(len(hit["entity"].get("content_text") or "") for hit in hits)
     if total <= max_chars:
         return hits
     code_hits = [hit for hit in hits if hit["source"] == "code"]
     prose_hits = [hit for hit in hits if hit["source"] != "code"]
-    code_budget = min(sum(len(hit["entity"].get("content_text", "")) for hit in code_hits), max_chars)
+    code_budget = min(sum(len(hit["entity"].get("content_text") or "") for hit in code_hits), max_chars)
     if prose_hits:
         code_budget = min(code_budget, max_chars // 2)
     compressed = {}
     remaining = code_budget
     for hit in code_hits:
-        text = hit["entity"].get("content_text", "")
+        text = hit["entity"].get("content_text") or ""
         if len(text) > remaining:
             text = text[:remaining].rsplit("\n", 1)[0] if "\n" in text[:remaining] else ""
         remaining -= len(text)
@@ -248,7 +248,11 @@ def _compress_federated_hits(query: str, hits: list[dict], max_chars: int) -> li
 def search_kubeflow_all(
     query: str, top_k: int = 5, repo: str = "", state: str = "", resource_kind: str = ""
 ) -> ToolResult:
-    """Search docs, GitHub issues and code together, ranked as one result set."""
+    """Search docs, GitHub issues and code together, ranked as one result set.
+
+    Filters are source-specific: state applies to issues, resource_kind to
+    code, and repo to issues and code. Docs are always searched unfiltered.
+    """
     try:
         query, top_k = _search_args(query, top_k)
         repo = _safe_filter_value("repo", repo) if repo else ""
@@ -308,15 +312,6 @@ def search_kubeflow_all(
     ranked = _rank_federated_hits(query, hits_by_source)
     hits = _select_federated_hits(ranked, top_k)
 
-    hits = _compress_federated_hits(query, hits, DOCS_CONTEXT_MAX_CHARS)
-    if not hits:
-        return text_tool_result(
-            "No complete evidence fits the context budget for your query. "
-            "Try a narrower query or a single-source search tool."
-        )
-    body, citations = format_all_hits(hits)
-    if failures:
-        body = f"Note: {', '.join(sorted(failures))} search unavailable.\n\n{body}"
     retrieval = retrieval_metadata(
         RetrievalPlan(
             intent="federated",
@@ -326,6 +321,18 @@ def search_kubeflow_all(
         sources={source: len(source_hits) for source, source_hits in hits_by_source.items()},
         failures=failures,
     )
+    hits = _compress_federated_hits(query, hits, DOCS_CONTEXT_MAX_CHARS)
+    if not hits:
+        body = (
+            "No complete evidence fits the context budget for your query. "
+            "Try a narrower query or a single-source search tool."
+        )
+        if failures:
+            body = f"Note: {', '.join(sorted(failures))} search unavailable.\n\n{body}"
+        return search_tool_result(body, [], retrieval=retrieval)
+    body, citations = format_all_hits(hits)
+    if failures:
+        body = f"Note: {', '.join(sorted(failures))} search unavailable.\n\n{body}"
     return search_tool_result(body, citations, retrieval=retrieval)
 
 

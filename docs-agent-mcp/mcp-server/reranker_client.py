@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 
 import requests
@@ -51,10 +52,20 @@ def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC
     # TEI /rerank returns a list of {"index": int, "score": float}
     # It returns them sorted by score.
     reranked = []
+    seen_indices = set()
     for item in payload:
         idx = item.get("index")
         score = item.get("score", 0.0)
-        if isinstance(idx, int) and 0 <= idx < len(hits):
+        if (
+            isinstance(idx, int)
+            and not isinstance(idx, bool)
+            and 0 <= idx < len(hits)
+            and idx not in seen_indices
+            and isinstance(score, (int, float))
+            and not isinstance(score, bool)
+            and math.isfinite(score)
+        ):
+            seen_indices.add(idx)
             hit = hits[idx].copy()
             # Replace distance with cross-encoder score so downstream can see it
             hit["distance"] = score
@@ -62,7 +73,6 @@ def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC
             reranked.append(hit)
 
     # Fallback for hits that weren't returned
-    seen_indices = {item.get("index") for item in payload if isinstance(item.get("index"), int)}
     for i, hit in enumerate(hits):
         if i not in seen_indices:
             reranked.append(hit)

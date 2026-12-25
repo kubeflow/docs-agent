@@ -762,3 +762,18 @@ def test_all_tool_explains_when_no_complete_evidence_fits(monkeypatch):
     result = server.search_kubeflow_all("q")
 
     assert text_of(result).startswith("No complete evidence fits the context budget")
+
+
+def test_all_tool_keeps_failures_when_compression_empties_results(monkeypatch):
+    federated_search(
+        monkeypatch,
+        {milvus_search.CODE_COLLECTION_NAME: [docs_hit(1, content_text="x" * 600)]},
+        failures={milvus_search.COLLECTION_NAME: "docs down"},
+    )
+    monkeypatch.setattr(server, "DOCS_CONTEXT_MAX_CHARS", 500)
+
+    result = server.search_kubeflow_all("q")
+
+    assert "docs search unavailable" in text_of(result)
+    assert "No complete evidence fits the context budget" in text_of(result)
+    assert result.structured_content["retrieval"]["failures"] == {"docs": "docs down"}
