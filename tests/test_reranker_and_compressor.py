@@ -156,3 +156,42 @@ def test_wrapped_sentence_is_not_cut():
         "Katib searches the latest reported `accuracy` metrics for each Trial.",
         "Check the metrics strategies example.",
     ]
+
+
+def test_reranker_client_returns_hits_on_invalid_json():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post") as mock_post:
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.side_effect = ValueError("invalid json")
+        mock_post.return_value = mock_response
+
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            assert reranker_client.rerank_hits("query", hits) == hits
+
+
+def test_reranker_client_skips_malformed_payload_items():
+    hits = [
+        {"entity": {"content_text": "doc1"}},
+        {"entity": {"content_text": "doc2"}},
+    ]
+    cases = [
+        ([{"index": 0, "score": "bad"}, {"index": 1, "score": 0.9}], [("doc2", 0.9), ("doc1", None)]),
+        ([{"index": 0, "score": None}, {"index": 1, "score": 0.9}], [("doc2", 0.9), ("doc1", None)]),
+        ([{"index": True, "score": 9.0}, {"index": False, "score": 1.0}], [("doc1", None), ("doc2", None)]),
+        ([{"index": 0, "score": 1.0}, {"index": 0, "score": 0.9}], [("doc1", 1.0), ("doc2", None)]),
+        ([{"index": 0, "score": True}, {"index": 1, "score": 0.9}], [("doc2", 0.9), ("doc1", None)]),
+        ([{"index": 0, "score": float("nan")}, {"index": 1, "score": 0.9}], [("doc2", 0.9), ("doc1", None)]),
+        ([{"index": 0, "score": float("inf")}, {"index": 1, "score": 0.9}], [("doc2", 0.9), ("doc1", None)]),
+    ]
+    for payload, expected in cases:
+        with patch("reranker_client.requests.post") as mock_post:
+            mock_response = MagicMock()
+            mock_response.status_code = 200
+            mock_response.json.return_value = payload
+            mock_post.return_value = mock_response
+
+            with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+                reranked = reranker_client.rerank_hits("query", hits)
+
+        assert [(hit["entity"]["content_text"], hit.get("distance")) for hit in reranked] == expected
