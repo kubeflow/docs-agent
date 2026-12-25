@@ -256,6 +256,23 @@ def _allocate_budgets(hits: list[dict], max_chars: int) -> list[int]:
     return budgets
 
 
+def _truncate_code_block(block: str, budget: int) -> str | None:
+    """Cut a fenced code block at a line boundary and close the fence, or None if nothing fits."""
+    if not (block.startswith("```") and block.endswith("```")):
+        return None
+    lines = block.split("\n")[:-1]  # drop the closing fence
+    kept = [lines[0]]
+    used = len(lines[0]) + len("\n```")
+    for line in lines[1:]:
+        if used + 1 + len(line) > budget:
+            break
+        kept.append(line)
+        used += 1 + len(line)
+    if len(kept) < 2:
+        return None
+    return "\n".join(kept) + "\n```"
+
+
 def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
     """Compress hits extractively to fit within max_chars.
 
@@ -333,8 +350,17 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
         surplus_budget = max(0, allocated_budget - used_chars)
 
         # Every block was too large for this hit's budget (e.g. a single
-        # oversized code block or table): drop the hit instead of returning
-        # it with empty content, and pass its budget on to the next hit.
+        # oversized code block or table). For the top-ranked hit, keep the
+        # best-scoring code block truncated at a line boundary; otherwise
+        # drop the hit and pass its budget on to the next hit.
+        if not selected and hit_idx == 0:
+            for b in scored_blocks_sorted:
+                cut = _truncate_code_block(b["text"], allocated_budget)
+                if cut:
+                    selected.append({"idx": b["idx"], "text": cut})
+                    used_chars = len(cut)
+                    surplus_budget = max(0, allocated_budget - used_chars)
+                    break
         if not selected:
             continue
 

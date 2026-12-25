@@ -213,23 +213,38 @@ def test_compressor_skips_oversized_atomic_table():
     assert all(oversized_table not in hit["entity"]["content_text"] for hit in compressed)
 
 
-def test_compressor_drops_hit_when_every_block_is_oversized():
-    oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
+def test_compressor_truncates_top_hit_code_block_at_line_boundary():
+    oversized_code = "```yaml\n" + ("key: value\n" * 80) + "```"
     hits = [{"entity": {"content_text": oversized_code}}]
+    max_chars = 120
+
+    compressed = compressor.compress_hits("yaml example", hits, max_chars)
+
+    text = compressed[0]["entity"]["content_text"]
+    assert len(text) <= max_chars
+    assert text.startswith("```yaml\n") and text.endswith("\n```")
+    assert all(line == "key: value" for line in text.split("\n")[1:-1])
+
+
+def test_compressor_drops_lower_ranked_hit_when_every_block_is_oversized():
+    oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
+    small = "Short answer about the requested example."
+    hits = [{"entity": {"content_text": small}}, {"entity": {"content_text": oversized_code}}]
 
     compressed = compressor.compress_hits("python example", hits, 120)
 
-    assert compressed == []
+    assert [hit["entity"]["content_text"] for hit in compressed] == [small]
 
 
 def test_compressor_passes_budget_of_dropped_hit_to_next_hit():
     oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
     small = "Short answer about the requested example."
     hits = [
+        {"entity": {"content_text": small}},
         {"entity": {"content_text": oversized_code}},
         {"entity": {"content_text": small}},
     ]
 
-    compressed = compressor.compress_hits("python example", hits, 120)
+    compressed = compressor.compress_hits("python example", hits, 200)
 
-    assert [hit["entity"]["content_text"] for hit in compressed] == [small]
+    assert [hit["entity"]["content_text"] for hit in compressed] == [small, small]
