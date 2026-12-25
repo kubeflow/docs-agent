@@ -195,7 +195,7 @@ def parse_json_file(content: str, file_path: str = "") -> list[dict]:
         "resource_namespace": "",
         "file_type": "json",
     }]
-    
+
 
 def make_context_header(chunk, file_path):
     parts = []
@@ -261,9 +261,16 @@ def chunk_code_file(
             result.append(chunk)
         else:
             header = make_context_header(chunk, file_path)
+            budget = chunk_size - len(header) - 1
+            if budget <= 0:
+                raise ValueError(
+                    f"chunk_size={chunk_size} is too small for the context "
+                    f"header ({len(header) + 1} chars) of {file_path}"
+                )
+            overlap = min(chunk_overlap, budget - 1)
             piece_splitter = RecursiveCharacterTextSplitter(
-                chunk_size=chunk_size - len(header) - 1,
-                chunk_overlap=chunk_overlap,
+                chunk_size=budget,
+                chunk_overlap=overlap,
                 length_function=len,
                 separators=["\n\n", "\n", ". ", " ", ""],
             )

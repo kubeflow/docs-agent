@@ -278,9 +278,7 @@ class TestChunkCodeFile:
 
         assert len(chunks) > 1
         for chunk in chunks:
-            assert chunk["content"].startswith(
-                "# kind: function, name: load_config, file: sdk/config.py\n"
-            )
+            assert chunk["content"].startswith("# kind: function, name: load_config, file: sdk/config.py\n")
             assert len(chunk["content"]) <= 1000
 
     def test_oversized_yaml_subchunks_start_with_context_header(self):
@@ -289,8 +287,7 @@ class TestChunkCodeFile:
             "kind: ConfigMap\n"
             "metadata:\n"
             "  name: large-config\n"
-            "data:\n"
-            + "  key: some value for the config\n" * 60
+            "data:\n" + "  key: some value for the config\n" * 60
         )
 
         chunks = chunk_code_file(content, "manifests/configmap.yaml", chunk_size=1000, chunk_overlap=100)
@@ -309,3 +306,17 @@ class TestChunkCodeFile:
 
         assert len(chunks) == 1
         assert chunks[0]["content"].startswith("def small():")
+
+    def test_chunk_size_too_small_for_header_raises(self):
+        content = "def f():\n" + "    pass\n" * 30
+        with pytest.raises(ValueError):
+            chunk_code_file(content, "a.py", chunk_size=38, chunk_overlap=0)
+
+    def test_large_overlap_still_works(self):
+        content = "def f():\n" + "    pass\n" * 30
+        chunks = chunk_code_file(content, "a.py", chunk_size=120, chunk_overlap=100)
+        header = "# kind: function, name: f, file: a.py"
+        assert len(chunks) > 1
+        for chunk in chunks:
+            assert len(chunk["content"]) <= 120
+            assert chunk["content"].startswith(header)

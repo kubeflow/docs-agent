@@ -336,9 +336,16 @@ def chunk_and_embed_code(
                 result.append(chunk)
             else:
                 header = make_context_header(chunk, file_path)
+                budget = c_size - len(header) - 1
+                if budget <= 0:
+                    raise ValueError(
+                        f"chunk_size={c_size} is too small for the context "
+                        f"header ({len(header) + 1} chars) of {file_path}"
+                    )
+                overlap = min(c_overlap, budget - 1)
                 piece_splitter = RecursiveCharacterTextSplitter(
-                    chunk_size=c_size - len(header) - 1,
-                    chunk_overlap=c_overlap,
+                    chunk_size=budget,
+                    chunk_overlap=overlap,
                     length_function=len,
                     separators=["\n\n", "\n", ". ", " ", ""],
                 )
