@@ -478,6 +478,14 @@ function formatChatMarkdown(text, isStreaming = false) {
     return formatted;
 }
 
+function removeClearedChatFromStack(chatsStack, currentChatIndex) {
+    if (!Array.isArray(chatsStack)) return [];
+    if (Number.isInteger(currentChatIndex) && currentChatIndex >= 0 && currentChatIndex < chatsStack.length) {
+        return chatsStack.filter((_, index) => index !== currentChatIndex);
+    }
+    return [...chatsStack];
+}
+
 function createSSEFrameParser() {
     let buffer = '';
     let finished = false;
@@ -692,6 +700,41 @@ document.addEventListener('DOMContentLoaded', async function () {
         updateSidebar();
 
         console.log('Started new chat');
+    }
+
+    function clearCurrentChat() {
+        // Abort any in-flight stream without saving partial output
+        if (currentAbortController) {
+            currentAbortController.abort();
+            currentAbortController = null;
+        }
+        if (currentReader) {
+            currentReader.cancel().catch(() => {});
+            currentReader = null;
+        }
+        currentTaskId = null;
+        isTyping = false;
+        currentMessageDiv = null;
+        currentMessageContent = '';
+        pendingCitations = [];
+        removeTypingIndicator();
+        removeToolStatus();
+        setStopButtonState(false);
+
+        // Remove the active chat from saved history instead of persisting it
+        if (currentChatIndex >= 0 && currentChatIndex < chatsStack.length) {
+            chatsStack = removeClearedChatFromStack(chatsStack, currentChatIndex);
+            saveChatsToStorage();
+        }
+
+        // Reset current chat state with a fresh session context
+        currentChatIndex = -1;
+        messagesHistory = [];
+        currentContextId = generateUUID();
+
+        clearChatUI();
+        addWelcomeMessage();
+        updateSidebar();
     }
 
     function clearChatUI() {
@@ -1754,7 +1797,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             e.stopPropagation();
             if (optionsDropdown) optionsDropdown.classList.remove('show');
             if (confirm('Clear this chat session?')) {
-                startNewChat();
+                clearCurrentChat();
             }
         });
     }
