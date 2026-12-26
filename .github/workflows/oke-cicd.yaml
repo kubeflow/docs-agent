@@ -52,9 +52,10 @@ jobs:
 
       # The pipelines have their own pins (kfp, ingest libraries) that differ from
       # the test requirements, so they compile in a separate virtualenv.
-      - name: Compile docs RAG pipeline
+      - name: Compile RAG pipelines
         working-directory: docs-agent-mcp/pipelines
         run: |
+          export DOCS_INGEST_IMAGE="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${INGEST_IMAGE_NAME}:${GITHUB_SHA::7}"
           python -m venv /tmp/pipelines-venv
           /tmp/pipelines-venv/bin/pip install -r requirements.txt
           /tmp/pipelines-venv/bin/python kubeflow-pipeline.py

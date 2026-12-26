@@ -120,6 +120,9 @@ def embed_texts(
             headers={"Content-Type": "application/json"},
             timeout=timeout,
         )
+        if response.status_code == 413 and len(batch) > 1:
+            vectors.extend(embed_texts(batch, embeddings_service_url, len(batch) // 2, timeout))
+            continue
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, list) or len(payload) != len(batch):

@@ -21,20 +21,46 @@ Ingest runs on a schedule as Kubeflow Pipelines recurring runs. The schedule is 
 environment with `ingest.enabled: true` (production), a Job runs
 `ingest_schedule.py register` from the ingest image of that commit: it compiles the
 pipelines, uploads them as a new version of `flo-ingest-{docs,issues,code}` and replaces
-the recurring runs in the `flo-ingest` experiment. Recurring runs that are no longer in
-the list are removed.
+only the matching managed schedules in the `flo-ingest` experiment. A matching
+name must also carry the Flo ownership marker and the expected pipeline ID.
+Replacements start disabled. The registrar suspends prior triggers before enabling
+new ones and restores them if activation fails. Unrelated jobs stay untouched.
+To retire a schedule, set `enabled: false`, sync and verify it is disabled before
+removing the entry. Removing a name alone leaves the existing trigger unchanged.
 
 | Schedule | Pipeline | When (UTC) | What |
 |---|---|---|---|
 | `docs-website` | docs | daily 02:00 | `kubeflow/website` `content/en/docs` |
 | `docs-distribution` | docs | daily 02:30 | `kubeflow/community-distribution` Markdown (README, Helm chart READMEs, releases, proposals), `doc_type: distribution` |
-| `issues` | issues | every 6 h | issues updated in the last 24 h, ten repositories |
+| `issues` | issues | every 6 h | ten repositories since each verified checkpoint, with a 24-hour overlap |
 | `code` | code | Sunday 03:00 | `kubeflow/community-distribution` manifests and Helm charts, without CRDs |
 
 Both docs schedules write to `kubeflow_docs`. Each re-downloads its whole source, replaces
 the chunks of every file, and removes files that are gone upstream. If more than 20% of a
 source's indexed files would be removed, the run fails before writing anything: that
 is a broken download, not upstream deleting its docs.
+
+### Issue index cutover
+
+Terraform provisions the `flo-ingest-state` claim in the Pipelines namespace.
+Use the existing state and verify the plan before applying. A cluster with a
+default storage class is required. A missing journal triggers a fresh scan.
+The writer holds an exclusive file lock across inventory, embedding and verification.
+
+The first run builds `issues_rag_threads` separately. Later runs use GitHub's
+UTC `since` filter. A second traversal checks for shifting pages. Each repository
+advances independently after a successful comparison. Incomplete comments, API
+limits or missing writes prevent advancement. Rerun the standard schedule to
+resume. A zero-hour overlap explicitly rechecks every issue and thread.
+
+Each issue body and comment has its own chunks and permalink. Content hashes
+allow reuse of vectors when labels or state change. Retire old chunk IDs only
+after their replacements are readable. Compare repository coverage and sample
+open, closed and edited threads before switching MCP to
+Helm values `mcp.config.issuesCollection=issues_rag_threads` and
+`mcp.config.issuesSearchMode=hybrid`.
+Keep the previous collection during verification. Revert both variables to
+roll back. Exact label lists use GitHub directly and indicate remaining pages.
 
 Start a run by hand (from a laptop, port-forward `svc/ml-pipeline` in `kubeflow` first):
 
@@ -73,6 +99,18 @@ python kubeflow-pipeline.py
 ```
 
 Key defaults: `target_tokens=350`, `overlap_tokens=50`, 768-d dense vectors, explicit `clean_rebuild` confirmation for destructive drops.
+
+## Issue sync recovery
+
+Keep the checkpoint volume mounted for every run. The first run, a weekly audit
+and an explicit zero-hour backfill scan full issue threads. Routine runs overlap
+the last verified checkpoint. Check per-repository progress and compare exact
+labels against GitHub before switching the search collection. Retain the old
+collection until a scheduled follow-up succeeds.
+
+Set `preserveExisting: true` to refuse schedule replacement. If registration
+finds an existing schedule, inspect its owner, version and parameters before
+changing it. Never delete other pipelines in the experiment.
 
 ## Issues and code pipelines
 

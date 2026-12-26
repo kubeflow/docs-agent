@@ -215,6 +215,8 @@ class TestEmbedTexts:
         calls = []
 
         class FakeResponse:
+            status_code = 200
+
             def raise_for_status(self):
                 return None
 
@@ -235,6 +237,8 @@ class TestEmbedTexts:
         sent = []
 
         class FakeResponse:
+            status_code = 200
+
             def raise_for_status(self):
                 return None
 

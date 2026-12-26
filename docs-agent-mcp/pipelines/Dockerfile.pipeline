@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY utils/hugo_ingest.py utils/canonical_rag_ingest.py utils/utils.py utils/milvus_store.py /app/
 COPY kubeflow-pipeline.py issues-pipeline.py code-pipeline.py ingest_schedule.py /app/pipelines/
+COPY utils/issue_source.py utils/issue_sync.py utils/issue_store.py /app/
 COPY utils/ /app/pipelines/utils/
 
 ENV PYTHONPATH=/app \
