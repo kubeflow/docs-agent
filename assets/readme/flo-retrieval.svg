@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 414" role="img" aria-labelledby="title desc">
+  <title id="title">From source files to citations</title>
+  <desc id="desc">Pipelines build a Milvus index from docs, source code and issues. At query time MCP embeds the question, looks up matching passages, and ranks the results.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4 0 8Z" fill="#4674ce"/></marker>
+    <style>
+      text { font-family: "Segoe UI",Arial,sans-serif; fill:#112c58 }
+      .title {font-size:29px;font-weight:700;letter-spacing:-.6px}
+      .heading {font-size:20px;font-weight:650}
+      .caption {font-size:16px;fill:#435b7c}
+      .label {font-weight:700;font-size:14px;letter-spacing:1.6px;fill:#275dc1}
+      .line {fill:none;stroke:#4674ce;stroke-width:2.4;stroke-linejoin:round;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1120" height="414" rx="22" fill="#f1f6ff"/>
+  <path d="M34 30v23" stroke="#326ce5" stroke-width="6" stroke-linecap="round"/>
+  <text x="53" y="51" class="title">From source files to citations</text>
+  <text x="933" y="47" class="label">RETRIEVAL</text>
+  <text x="32" y="98" class="label">BUILD THE INDEX</text>
+  <g transform="translate(32 116)">
+    <rect width="294" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M6 3h9l4 4v13H6zM14 3v5h5M9 12h7M9 16h5" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Project sources</text>
+    <text x="72" y="65" class="caption">Docs, code and issues</text>
+  </g>
+  <g transform="translate(385 116)">
+    <rect width="342" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M3 3h6v6H3zM15 15h6v6h-6zM9 6h9v9M3 18h7M7 15l3 3-3 3" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Kubeflow Pipelines</text>
+    <text x="72" y="65" class="caption">Split and embed content</text>
+  </g>
+  <g transform="translate(786 116)">
+    <rect width="302" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Milvus</text>
+    <text x="72" y="65" class="caption">Store indexed passages</text>
+  </g>
+  <path d="M326 162H379" class="line"/>
+  <path d="M727 162H780" class="line"/>
+  <text x="32" y="266" class="label">ANSWER A QUESTION</text>
+  <g transform="translate(32 286)">
+    <rect width="294" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">MCP search</text>
+    <text x="72" y="65" class="caption">Receive a tool call</text>
+  </g>
+  <g transform="translate(385 286)">
+    <rect width="342" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M4 5v14h16M8 13v2m4-6v6m4-9v9m4-6v6" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">TEI</text>
+    <text x="72" y="65" class="caption">Embed the search query</text>
+  </g>
+  <g transform="translate(786 286)">
+    <rect width="302" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M3 6h18M3 12h10M3 18h6M13 17l3 3 6-7" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Rank matches</text>
+    <text x="72" y="65" class="caption">Return text and links</text>
+  </g>
+  <path d="M326 332H379" class="line"/>
+  <path d="M727 332H753V233H937V214" class="line"/>
+  <path d="M1016 208V280" class="line"/>
+</svg>
