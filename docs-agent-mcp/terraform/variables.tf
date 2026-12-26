@@ -105,3 +105,14 @@ variable "reranker_max_batch_tokens" {
   type        = string
   default     = "16384"
 }
+
+variable "kagent_chart_version" {
+  description = "Exact version shared by kagent and its CRDs. Review existing installations before changing it."
+  type        = string
+  default     = "0.10.7"
+
+  validation {
+    condition     = can(regex("^0[.][0-9]+[.][0-9]+$", var.kagent_chart_version))
+    error_message = "Use an exact compatible 0.x.y release. The 1.x API group requires a separate migration."
+  }
+}

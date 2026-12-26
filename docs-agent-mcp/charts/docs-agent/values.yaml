@@ -67,6 +67,19 @@ mcp:
     enabled: false
     minAvailable: 1
 
+# Opt in after building the image from this checkout. No external decision endpoint.
+research:
+  enabled: false
+  # An explicit image wins. Otherwise append the promoted MCP short SHA to imageRepository.
+  image: ""
+  imageRepository: ""
+  enableDecisions: false
+  decisionTimeoutSeconds: 0.8
+  upstream: http://llm-stable.ml-infra.svc.cluster.local
+  tracesEndpoint: ""
+  webImage: ""
+  searchUrl: ""
+
 kagent:
   enabled: true
   # Shared by every ModelConfig; the in-cluster LLM endpoints ignore the value.
@@ -98,9 +111,22 @@ kagent:
       maxTokens: 8192
       timeout: 300
       reasoningEffort: low
+    # Scouts share the existing evaluation GPU. Grade Research independently.
+    - name: flo-worker
+      model: flo-judge
+      baseUrl: http://llm-judge.ml-infra.svc.cluster.local/v1
+      temperature: "0.1"
+      topP: "0.9"
+      maxTokens: 2048
+      timeout: 300
   remoteMcp:
     name: kubeflow-docs-mcp
     timeout: 30s
+  # Optional SearXNG-backed web MCP (deploy/platform/searxng + flo-web-mcp).
+  webMcp:
+    enabled: false
+    name: flo-web-mcp
+    timeout: 45s
   # Keyed by role; the frontend picks an agent by name.
   agents:
     docs:
@@ -131,6 +157,53 @@ kagent:
         - search_kubeflow_code
         - search_github_issues
         - search_kubeflow_docs
+    # --- Flo Research workers use the direct model endpoint to avoid proxy recursion ---
+    docsWorker:
+      name: flo-docs-worker
+      enabled: true
+      description: Flo Docs scout
+      modelConfig: flo-worker
+      systemMessageFile: files/docs-worker-system-message.txt
+      toolNames:
+        - docs_evidence
+    issuesWorker:
+      name: flo-issues-worker
+      enabled: true
+      description: Flo Issues scout
+      modelConfig: flo-worker
+      systemMessageFile: files/issues-worker-system-message.txt
+      toolNames:
+        - issue_evidence
+        - list_github_issues
+    codeWorker:
+      name: flo-code-worker
+      enabled: true
+      description: Flo Code scout
+      modelConfig: flo-worker
+      systemMessageFile: files/code-worker-system-message.txt
+      toolNames:
+        - code_evidence
+    webWorker:
+      name: flo-web-worker
+      enabled: true
+      description: Flo Web scout
+      modelConfig: flo-worker
+      systemMessageFile: files/web-worker-system-message.txt
+      mcpServerName: flo-web-mcp
+      toolNames:
+        - web_search
+        - web_fetch
+    research:
+      name: flo-research
+      enabled: true
+      description: Flo Research orchestrator
+      modelConfig: flo-research-model
+      systemMessageFile: files/research-orchestrator-system-message.txt
+      agentTools:
+        - name: flo-docs-worker
+        - name: flo-issues-worker
+        - name: flo-code-worker
+        - name: flo-web-worker
 
 # End-to-end eval as an Argo CD PostSync hook (staging only). See templates/eval-job.yaml.
 eval:

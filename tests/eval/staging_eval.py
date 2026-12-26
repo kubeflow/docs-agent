@@ -4,7 +4,8 @@ Sends the single-turn cases of flo_eval_dataset.json to the real agents (through
 the kagent controller A2A API), checks tool routing and query fidelity, asks a
 judge model whether each answer is grounded in what the tools returned, and
 records everything in Langfuse as an Experiment on the flo-e2e dataset, so two commits can be compared
-side by side. Exits non-zero when a gate fails.
+side by side. Exits non-zero when a gate fails. Every task must complete with
+visible answer text, including cases that should skip tools.
 
 Unlike slm_tool_eval.py (model + canned tool results), this exercises the whole
 deployed path: agent, MCP server, Milvus, model.
@@ -142,18 +143,35 @@ def ask(case: dict, context_id: str, namespace: str = AGENT_NS) -> dict:
                 for c in (data.get("response") or {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("text"):
                         context.append(c["text"])
+    # A completed A2A task can contain only worker data or internal thoughts.
     answer = "\n".join(
-        p.get("text", "") for a in result.get("artifacts", []) for p in a.get("parts", []) if p.get("kind") == "text"
-    )
+        p["text"]
+        for a in result.get("artifacts") or []
+        if not (a.get("metadata") or {}).get("kagent_thought")
+        for p in a.get("parts") or []
+        if p.get("kind") == "text"
+        and isinstance(p.get("text"), str)
+        and not p.get("thought")
+        and not (p.get("metadata") or {}).get("kagent_thought")
+    ).strip()
+    state = (result.get("status") or {}).get("state")
+    error = res.get("error")
+    if not error:
+        if state != "completed":
+            error = "task_not_completed"
+        elif not answer:
+            error = "missing_final_answer"
+        elif answer == "I couldn't produce a final answer. Please retry your question.":
+            error = "synthesis_failed"
     return {
-        "error": res.get("error"),
-        "state": (result.get("status") or {}).get("state"),
+        "error": error,
+        "state": state,
         "latency": time.time() - t0,
         "t_start": t0,
         "t_end": time.time(),
         "calls": calls,
         "context": "\n\n".join(context),
-        "answer": answer.strip(),
+        "answer": answer,
     }
 
 
@@ -202,7 +220,7 @@ Reply with JSON only: {{"grounded": "...", "answers": "...", "reason": "<one sen
 
 
 def judge(case: dict, out: dict) -> dict | None:
-    if case["expect"]["type"] != "call" or not out["answer"]:
+    if case["expect"]["type"] != "call" or out.get("error") or not out["answer"]:
         return None
     prompt = JUDGE_PROMPT.format(
         q=case["q"], context=out["context"][:12000] or "(nothing)", answer=out["answer"][:4000]
