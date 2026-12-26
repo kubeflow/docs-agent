@@ -52,7 +52,7 @@
         "docs-agent-mcp/mcp-server/rag_collections.py",
         "docs-agent-mcp/mcp-server/smoke_tools.py",
         "docs-agent-mcp/mcp-server/Dockerfile",
-        "docs-agent-mcp/manifests/mcp-server/mcp-server.yaml"
+        "docs-agent-mcp/charts/docs-agent/templates/deployment.yaml"
       ]
     },
     "pipelines": {
@@ -83,16 +83,21 @@
     "kagent": {
       "label": "area/kagent",
       "layer": "4. Middle Agent and Router",
-      "notes": "Agent, ModelConfig, RemoteMCPServer CRDs. Prompt-level routing, not a semantic router.",
+      "notes": "Agent resources, scoped Research workers, proxy and optional CPU routing.",
       "files": [
-        "docs-agent-mcp/manifests/kagent/setup.yaml",
+        "docs-agent-mcp/charts/docs-agent/templates/kagent.yaml",
+        "docs-agent-mcp/charts/docs-agent/templates/research.yaml",
+        "deploy/platform/flo-proxy/flo_runtime_proxy.py",
+        "flo_decision/permissions.py",
+        "flo_decision/routing_policy.py",
+        "docs/flo-research.md",
         "docs-agent-mcp/terraform/kagent.tf"
       ]
     },
     "gateway": {
       "label": "area/gateway",
       "layer": "5. Frontend and Interface",
-      "notes": "Istio edge: TLS, CORS, 60 req/min, 30s timeout, anonymous session JWTs.",
+      "notes": "Istio edge: TLS, CORS, 60 req/min, configurable stream timeout, anonymous session JWTs.",
       "files": [
         "docs-agent-mcp/charts/gateway-guardrails/README.md",
         "docs-agent-mcp/charts/gateway-guardrails/values.yaml",

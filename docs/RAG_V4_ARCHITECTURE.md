@@ -2,7 +2,8 @@
 
 Production-oriented architecture for Kubeflow documentation retrieval: Milvus v2.6.22 hybrid search (dense + native BM25), deterministic intent routing, typed `release_date` metadata, and structured citations consumed by the chatbot UI.
 
-**Related:** [docs/local-milvus-runbook.md](local-milvus-runbook.md), [MILVUS_INFRA_UPGRADE.md](../MILVUS_INFRA_UPGRADE.md)
+The [Flo Research runtime](flo-research.md) chooses which scouts to call. This document covers retrieval inside the documentation search tool after that choice.
+
 
 ---
 
@@ -199,13 +200,12 @@ Structured citations + no-URL Kagent prompt (`docs-agent-mcp/manifests/kagent/se
 | Explicit `SEARCH_MODE=bm25` bug | Does not reliably call `_bm25_search`; use `auto` or `hybrid` in production |
 | Personal Docker Hub image tag in some deploy manifests | Should revert to GHCR/OCI registry for team deploys |
 | versioned-component evidence weak (~30%) | Needs chunking or routing improvements for component semver pages |
-| Incremental pipeline (`incremental-pipeline.py`) | Still legacy dense schema; full rebuild via `kubeflow-pipeline.py` is the v4 path |
+| Documentation ingestion | Use `kubeflow-pipeline.py` for a full v4 rebuild. |
 
 ---
 
 ## References
 
-- [docs/local-milvus-runbook.md](local-milvus-runbook.md) — local Milvus docker compose
-- [MILVUS_INFRA_UPGRADE.md](../MILVUS_INFRA_UPGRADE.md) — cluster Milvus operator upgrade
+- [Milvus infrastructure](../docs-agent-mcp/terraform/milvus.tf)
 - Milvus BM25: https://milvus.io/docs/v2.6.x/full-text-search.md
 - Milvus hybrid search: https://milvus.io/docs/v2.5.x/multi-vector-search.md
