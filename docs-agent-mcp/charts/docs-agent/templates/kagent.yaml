@@ -104,6 +104,8 @@ spec:
   description: {{ $agent.description }}
   type: Declarative
   declarative:
+    # Keep new agents on the same streaming runtime as existing workers.
+    runtime: python
     modelConfig: {{ $agent.modelConfig }}
     stream: true
     tools:

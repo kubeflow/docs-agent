@@ -46,6 +46,7 @@ def test_release(enabled, web):
     env = objects["Deployment", "flo-proxy"]["template"]["spec"]["containers"][0]["env"]
     assert next(v["value"] for v in env if v["name"] == "ENABLE_DECISIONS") == enabled
     orch = objects["Agent", "flo-research"]["declarative"]
+    assert orch["runtime"] == "python"
     assert objects["ModelConfig", orch["modelConfig"]]["openAI"]["baseUrl"] == "http://flo-proxy:8080/v1"
     assert len(orch["tools"]) == 3 + int(web == "true")
     scout = objects["ModelConfig", "flo-worker"]
@@ -57,6 +58,7 @@ def test_release(enabled, web):
         agent = tool["agent"]
         assert agent["namespace"] == "docs-agent-preview"
         worker = objects["Agent", agent["name"]]["declarative"]
+        assert worker["runtime"] == orch["runtime"]
         assert worker["modelConfig"] == "flo-worker" and worker["systemMessage"].strip()
         assert ("RemoteMCPServer", worker["tools"][0]["mcpServer"]["name"]) in objects
 
