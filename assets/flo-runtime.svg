@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 506" role="img" aria-labelledby="title desc">
+  <title id="title">How Flo answers a question</title>
+  <desc id="desc">The gateway checks the session. kagent calls the model directly for Docs and Debug. Research uses the proxy. kagent runs permitted tools and streams the answer.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4 0 8Z" fill="#4674ce"/></marker>
+    <style>
+      text { font-family: "Segoe UI",Arial,sans-serif; fill:#112c58 }
+      .title {font-size:29px;font-weight:700;letter-spacing:-.6px}
+      .heading {font-size:20px;font-weight:650}
+      .caption {font-size:16px;fill:#435b7c}
+      .label {font-weight:700;font-size:14px;letter-spacing:1.6px;fill:#275dc1}
+      .line {fill:none;stroke:#4674ce;stroke-width:2.4;stroke-linejoin:round;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1120" height="506" rx="22" fill="#f1f6ff"/>
+  <path d="M34 30v23" stroke="#326ce5" stroke-width="6" stroke-linecap="round"/>
+  <text x="53" y="51" class="title">How Flo answers a question</text>
+  <text x="933" y="47" class="label">RUNTIME</text>
+  <g transform="translate(32 82)">
+    <rect width="278" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M3 4h18v13H9l-6 4z M7 9h10M7 13h6" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Flo widget</text>
+    <text x="72" y="65" class="caption">Choose a mode</text>
+  </g>
+  <g transform="translate(373 82)">
+    <rect width="320" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M12 2l9 4v6q-1 6-9 10-8-4-9-10V6z M8 12l3 3 5-6" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Gateway</text>
+    <text x="72" y="65" class="caption">Verify the session</text>
+  </g>
+  <g transform="translate(756 82)">
+    <rect width="332" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M5 6h6v12h7M11 6h7M16 3l3 3-3 3m0 6 3 3-3 3" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">kagent</text>
+    <text x="72" y="65" class="caption">Manage the conversation</text>
+  </g>
+  <path d="M310 128H367" class="line"/>
+  <path d="M693 128H750" class="line"/>
+  <path d="M922 174V200H304V231" class="line"/>
+  <path d="M922 200V231" class="line"/>
+  <text x="33" y="221" class="label">DOCS  /  DEBUG</text>
+  <text x="587" y="221" class="label">RESEARCH</text>
+  <g transform="translate(32 237)">
+    <rect width="515" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 19v3m6-3v3" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Direct model call</text>
+    <text x="72" y="65" class="caption">The model selects a tool for the chosen mode.</text>
+  </g>
+  <g transform="translate(586 237)">
+    <rect width="502" height="92" rx="14" fill="#fff" stroke="#d5d0f6" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#eeeaff"/>
+    <path transform="translate(25 34)" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#6251bf" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Research proxy</text>
+    <text x="72" y="65" class="caption">Filter tools and route to permitted scouts.</text>
+  </g>
+  <path d="M304 329V358H194V383" class="line"/>
+  <path d="M922 329V358H194V383" class="line"/>
+  <g transform="translate(32 389)">
+    <rect width="301" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">kagent tools</text>
+    <text x="72" y="65" class="caption">Fetch evidence via MCP</text>
+  </g>
+  <g transform="translate(397 389)">
+    <rect width="326" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 19v3m6-3v3" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Generator</text>
+    <text x="72" y="65" class="caption">Use the retrieved evidence</text>
+  </g>
+  <g transform="translate(787 389)">
+    <rect width="301" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M3 4h18v13H9l-6 4z M7 9h10M7 13h6" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Stream to Flo</text>
+    <text x="72" y="65" class="caption">Answer and source links</text>
+  </g>
+  <path d="M333 435H391" class="line"/>
+  <path d="M723 435H781" class="line"/>
+</svg>

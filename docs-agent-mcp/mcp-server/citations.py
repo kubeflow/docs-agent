@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 
 from fastmcp.tools import ToolResult
@@ -12,6 +13,21 @@ def sanitize_evidence_text(value: object) -> str:
     text = str(value or "")
     text = MARKDOWN_LINK.sub(r"\1", text)
     return BARE_HTTP_URL.sub("", text)
+
+
+def issue_page_url(repo_name: object, issue_number: object, citation_url: object = "") -> str:
+    """Prefer the stored citation; otherwise the GitHub issue page from repo + number."""
+    url = str(citation_url or "").strip()
+    if url.startswith("http"):
+        return url
+    repo = str(repo_name or "").strip().strip("/")
+    try:
+        n = int(issue_number)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return url
+    if "/" in repo and n > 0:
+        return f"https://github.com/{repo}/issues/{n}"
+    return url
 
 
 def format_release_date(value: object) -> str:
@@ -76,20 +92,29 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
 
         issue_num = entity.get("issue_number", "")
         issue_state = entity.get("issue_state", "")
-        labels = entity.get("issue_labels", "")
+        labels = entity.get("issue_labels") or ""
+        # Milvus ARRAY fields arrive as protobuf containers, which FastMCP cannot encode.
+        if not isinstance(labels, str):
+            labels = list(labels)
         if issue_num:
-            entry += f"\n**Issue:** #{issue_num}"
-        if issue_state:
-            entry += f" ({issue_state})"
+            head = f"#{issue_num}"
+            if repo_name:
+                head += f" {repo_name}"
+            if issue_state:
+                head += f" ({issue_state})"
+            entry += f"\n**Issue:** {head}"
+        elif issue_state:
+            entry += f"\n**State:** {issue_state}"
         if labels:
-            entry += f"\n**Labels:** {labels}"
+            display_labels = labels if isinstance(labels, str) else ", ".join(labels)
+            entry += f"\n**Labels:** {display_labels}"
 
         entry += f"\n\n{sanitize_evidence_text(entity.get('content_text', ''))}\n"
         results.append(entry)
 
         citation: dict = {
             "id": cid,
-            "url": entity.get("citation_url", ""),
+            "url": issue_page_url(repo_name, issue_num, entity.get("citation_url", "")),
             "score": hit["distance"],
         }
         if repo_name:
@@ -117,6 +142,12 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
         name = entity.get("resource_name", "")
         ns = entity.get("resource_namespace", "")
         ftype = entity.get("file_type", "")
+        repo = entity.get("repo_name", "")
+        file_path = entity.get("file_path", "")
+        if repo:
+            entry += f"\n**Repo:** {repo}"
+        if file_path:
+            entry += f"\n**Path:** {file_path}"
         if kind or name:
             entry += f"\n**Resource:** {kind}"
             if name:
@@ -134,7 +165,8 @@ def format_code_hits(hits: list[dict]) -> tuple[str, list[dict]]:
             "url": entity.get("citation_url", ""),
             "score": hit["distance"],
         }
-        file_path = entity.get("file_path")
+        if repo:
+            citation["repo_name"] = repo
         if file_path:
             citation["file_path"] = file_path
         if kind:
@@ -163,3 +195,63 @@ def search_tool_result(
     if retrieval is not None:
         structured["retrieval"] = retrieval
     return ToolResult(content=body, structured_content=structured)
+
+
+def indexed_packet(corpus: str, result: ToolResult) -> ToolResult:
+    """Keep source provenance in MCP metadata. IDs are local to this tool result."""
+    rows = (result.structured_content or {}).get("citations", [])
+    text = result.content[0].text if rows else ""
+    selected = []
+    for row in rows:
+        url = row.get("url", "")
+        if not isinstance(url, str) or len(url) > 2048 or re.search(r"[\s\\\x00-\x1f]", url):
+            continue
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname
+            if parsed.scheme != "https" or parsed.username is not None or parsed.port not in (None, 443):
+                continue
+        except ValueError:
+            continue
+        if host not in {
+            "kubeflow.org",
+            "www.kubeflow.org",
+            "github.com",
+            "raw.githubusercontent.com",
+            "kserve.github.io",
+            "kserve.org",
+        }:
+            continue
+        if host in {"github.com", "raw.githubusercontent.com"} and not parsed.path.startswith(
+            ("/kubeflow/", "/kserve/")
+        ):
+            continue
+        selected.append(
+            {
+                "id": row["id"],
+                "url": url,
+                "source": "indexed",
+                "publisher": host,
+                "title": row.get("section") or row.get("file_path") or row.get("repo_name") or host,
+                "corpus": corpus,
+            }
+        )
+    # Do not pass unattributed excerpts to the synthesizer if a source was rejected.
+    if len(selected) != len(rows):
+        return ToolResult(
+            content="Unverified source metadata. Report this evidence gap.",
+            structured_content={"corpus": corpus, "citations": [], "gaps": ["Unverified sources"]},
+        )
+    # Agent-as-tool transports may omit structuredContent. Keep trusted links
+    # separate from retrieved prose, whose URLs have already been removed.
+    if selected:
+        references = "\n".join(f"[{row['id']}] {row['url']}" for row in selected)
+        text = f"{text}\n\nSource references\n{references}"
+    return ToolResult(
+        content=text or "No indexed evidence available. Report this gap.",
+        structured_content={
+            "corpus": corpus,
+            "citations": selected,
+            "gaps": [] if selected else ["No verified sources"],
+        },
+    )

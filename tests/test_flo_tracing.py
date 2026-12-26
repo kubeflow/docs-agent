@@ -80,6 +80,14 @@ def test_mcp_tool_schemas_keep_their_parameters():
         return {t.name: t for t in await server.mcp.list_tools()}
 
     listed = asyncio.run(tools())
-    assert set(listed) == {"search_kubeflow_docs", "search_github_issues", "search_kubeflow_code"}
+    assert set(listed) == {
+        "search_kubeflow_docs",
+        "search_github_issues",
+        "search_kubeflow_code",
+        "list_github_issues",
+        "docs_evidence",
+        "issue_evidence",
+        "code_evidence",
+    }
     params = listed["search_kubeflow_code"].parameters["properties"]
     assert {"query", "top_k", "resource_kind", "repo"} <= set(params)

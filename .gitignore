@@ -229,3 +229,11 @@ kube.md*.swp
 
 # Local eval run outputs (summarised in tests/eval/SLM_EVALS.md)
 tests/eval/slm_results/
+
+# Runtime secrets and local evaluation files
+.env.*
+!.env.example
+tests/eval/*token*.txt
+tests/eval/.reindex_env.*
+tests/eval/demo_e2e_results.json
+tests/eval/flo_research_e2e_results.json

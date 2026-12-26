@@ -5,12 +5,13 @@
 #
 # Two-chart pattern (kagent-crds then kagent) mirrors the upstream install
 # guide and ensures CRDs are established before the controller starts.
-# No version pin — latest is used so we always pull the newest stable release.
+# Keep controller and CRDs on the same kagent.dev/v1alpha2-compatible release.
 # =============================================================================
 
 # Step 1: Install kagent CRDs (ModelConfig, RemoteMCPServer, Agent, etc.)
 resource "helm_release" "kagent_crds" {
   name             = "kagent-crds"
+  version          = var.kagent_chart_version
   repository       = "oci://ghcr.io/kagent-dev/kagent/helm"
   chart            = "kagent-crds"
   namespace        = var.namespace_docs_agent
@@ -24,6 +25,7 @@ resource "helm_release" "kagent_crds" {
 # core controller to process our custom Agent CR defined in setup.yaml.
 resource "helm_release" "kagent" {
   name             = "kagent"
+  version          = var.kagent_chart_version
   repository       = "oci://ghcr.io/kagent-dev/kagent/helm"
   chart            = "kagent"
   namespace        = var.namespace_docs_agent

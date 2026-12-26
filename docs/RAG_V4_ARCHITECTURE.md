@@ -2,6 +2,8 @@
 
 Production-oriented architecture for Kubeflow documentation retrieval: Milvus v2.6.22 hybrid search (dense + native BM25), deterministic intent routing, typed `release_date` metadata, and structured citations consumed by the chatbot UI.
 
+The [Flo Research runtime](flo-research.md) chooses which scouts to call. This document covers retrieval inside the documentation search tool after that choice.
+
 **Related:** [docs/local-milvus-runbook.md](local-milvus-runbook.md), [MILVUS_INFRA_UPGRADE.md](../MILVUS_INFRA_UPGRADE.md)
 
 ---

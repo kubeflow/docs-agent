@@ -7,8 +7,9 @@
 
 `register` is what the chart's ingest Job runs after each sync (templates/ingest-schedule-job.yaml):
 it compiles the pipelines in this directory, uploads them as a new pipeline version, and
-replaces the recurring runs named in the config. Recurring runs that are in the experiment
-but no longer in the config are deleted, so the config is the whole schedule.
+replaces the recurring runs named in the config. Unrelated and retired schedules are left untouched.
+Disable a managed schedule explicitly before removing it from the configuration.
+Set preserveExisting to true for an additive registration that refuses any replacement.
 
 Config (JSON):
 
@@ -27,6 +28,7 @@ kubectl port-forward svc/ml-pipeline 8888:8888 -n kubeflow, then pass --host htt
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -48,11 +50,15 @@ PIPELINES = {
 
 def load_config(path: str) -> dict:
     config = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(config.get("preserveExisting", False), bool):
+        raise ValueError("preserveExisting must be boolean")
     schedules = config.get("schedules") or []
     names = [schedule.get("name") for schedule in schedules]
     if len(set(names)) != len(names) or not all(names):
         raise ValueError("every schedule needs a unique name")
     for schedule in schedules:
+        if not isinstance(schedule.get("enabled", True), bool):
+            raise ValueError(f"{schedule['name']}: enabled must be boolean")
         if schedule.get("pipeline") not in PIPELINES:
             raise ValueError(f"{schedule['name']}: pipeline must be one of {sorted(PIPELINES)}")
         if len(str(schedule.get("cron", "")).split()) != 6:
@@ -101,37 +107,102 @@ def existing_recurring_runs(client, experiment_id: str) -> list:
 
 
 def register(client, config: dict, version: str) -> None:
+    preserve = config.get("preserveExisting", False)
+    if not isinstance(preserve, bool):
+        raise ValueError("preserveExisting must be boolean")
     experiment = client.create_experiment(config["experiment"])
     experiment_id = experiment.experiment_id
 
-    with tempfile.TemporaryDirectory() as out_dir:
-        versions = {}
-        for key in sorted({schedule["pipeline"] for schedule in config["schedules"]}):
-            versions[key] = upload_version(client, key, compile_pipeline(key, out_dir), version)
-            print(f"uploaded flo-ingest-{key} version {version}")
-
-    # Create the new recurring runs first, then delete the old ones, so a failure half
-    # way leaves the previous schedule in place rather than none.
-    old = existing_recurring_runs(client, experiment_id)
+    runs = existing_recurring_runs(client, experiment_id)
+    changes = []
     for schedule in config["schedules"]:
-        pipeline_id, version_id = versions[schedule["pipeline"]]
-        client.create_recurring_run(
-            experiment_id=experiment_id,
-            job_name=schedule["name"],
-            description=f"flo ingest ({version})",
-            cron_expression=schedule["cron"],
-            max_concurrency=1,
-            no_catchup=True,
-            params=schedule.get("arguments", {}),
-            pipeline_id=pipeline_id,
-            version_id=version_id,
-            enabled=schedule.get("enabled", True),
-            enable_caching=False,
-        )
-        print(f"scheduled {schedule['name']}: {schedule['cron']}")
-    for run in old:
-        client.delete_recurring_run(run.recurring_run_id)
-        print(f"removed previous recurring run {run.display_name}")
+        key = schedule["pipeline"]
+        name = schedule["name"]
+        pipeline_id = client.get_pipeline_id(f"flo-ingest-{key}")
+        matching = [run for run in runs if run.display_name == name]
+        for run in matching:
+            ref = getattr(run, "pipeline_version_reference", None)
+            if (
+                not pipeline_id
+                or getattr(ref, "pipeline_id", None) != pipeline_id
+                or not (run.description or "").startswith("flo ingest (")
+                or run.mode not in ("ENABLE", "DISABLE")
+            ):
+                raise ValueError(f"refusing to replace unverified schedule {name}")
+        # INGEST_VERSION is the immutable release tag. The upload timestamp varies on retries.
+        release = os.environ.get("INGEST_VERSION") or version
+        digest = hashlib.sha256(json.dumps([release, schedule], sort_keys=True).encode()).hexdigest()
+        description = f"flo ingest ({digest})"
+        mode = "ENABLE" if schedule.get("enabled", True) else "DISABLE"
+        if len(matching) == 1 and matching[0].description == description and matching[0].mode == mode:
+            continue
+        if matching and preserve:
+            raise ValueError(f"preserveExisting prevents replacement of schedule {name}")
+        changes.append((schedule, description, matching))
+
+    with tempfile.TemporaryDirectory() as out_dir:
+        versions = {
+            key: upload_version(client, key, compile_pipeline(key, out_dir), version)
+            for key in sorted({schedule["pipeline"] for schedule, _, _ in changes})
+        }
+
+    # Stage replacements disabled. A failure before activation cannot create overlapping triggers.
+    replacements = []
+    suspended = []
+    try:
+        for schedule, description, matching in changes:
+            pipeline_id, version_id = versions[schedule["pipeline"]]
+            created = client.create_recurring_run(
+                experiment_id=experiment_id,
+                job_name=schedule["name"],
+                description=description,
+                cron_expression=schedule["cron"],
+                max_concurrency=1,
+                no_catchup=True,
+                params=schedule.get("arguments", {}),
+                pipeline_id=pipeline_id,
+                version_id=version_id,
+                enabled=False,
+                enable_caching=False,
+            )
+            replacements.append((created.recurring_run_id, schedule.get("enabled", True), schedule["name"]))
+        for _, _, matching in changes:
+            for run in matching:
+                if run.mode == "ENABLE":
+                    suspended.append((run.recurring_run_id, run.display_name))
+                    client.disable_recurring_run(run.recurring_run_id)
+        for run_id, enabled, _ in replacements:
+            if enabled:
+                client.enable_recurring_run(run_id)
+    except Exception as activation_error:
+        # An activation timeout may mean the new job is already active. Try to
+        # disable it if deletion fails. Restore independent schedules even if one
+        # cleanup fails, without enabling a pair whose new trigger is uncertain.
+        cleanup_errors = set()
+        uncertain = set()
+        for run_id, enabled, name in replacements:
+            try:
+                client.delete_recurring_run(run_id)
+            except Exception:
+                cleanup_errors.add(name)
+                if enabled:
+                    try:
+                        client.disable_recurring_run(run_id)
+                    except Exception:
+                        uncertain.add(name)
+        for run_id, name in suspended:
+            if name not in uncertain:
+                try:
+                    client.enable_recurring_run(run_id)
+                except Exception:
+                    cleanup_errors.add(name)
+        if cleanup_errors:
+            raise RuntimeError(f"Review recurring run rollback for {sorted(cleanup_errors)}") from activation_error
+        raise
+
+    for _, _, matching in changes:
+        for run in matching:
+            client.delete_recurring_run(run.recurring_run_id)
 
 
 def run_once(client, config: dict, name: str, overrides: dict) -> str:

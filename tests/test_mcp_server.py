@@ -507,6 +507,17 @@ def test_tools_refuse_injected_filters_without_searching(tool, kwargs, field, se
     search.assert_not_called()
 
 
+def test_thread_labels_are_json_serializable(search, sample_issues_milvus_hits):
+    from collections import deque
+
+    hits = sample_issues_milvus_hits[0]
+    hits[0]["entity"]["issue_labels"] = deque(["good first issue", "kind/bug"])
+    search.return_value = hits
+    result = server.search_github_issues("training")
+    assert result.structured_content["citations"][0]["issue_labels"] == ["good first issue", "kind/bug"]
+    assert "**Labels:** good first issue, kind/bug" in text_of(result)
+
+
 def test_issue_results_carry_structured_citations(search, sample_issues_milvus_hits):
     search.return_value = sample_issues_milvus_hits[0]
 
@@ -517,3 +528,90 @@ def test_issue_results_carry_structured_citations(search, sample_issues_milvus_h
         "https://github.com/kubeflow/kubeflow/issues/42",
         "https://github.com/kubeflow/pipelines/issues/100",
     ]
+
+
+def test_indexed_results_preserve_only_verified_links(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    search.return_value = [
+        docs_hit(1, content_text="See https://invalid.example/"),
+        docs_hit(2, citation_url="https://github.com@invalid.example/fake"),
+        docs_hit(3, citation_url="javascript:bad"),
+    ]
+    rejected = server.docs_evidence("how to cache")
+    assert rejected.structured_content["citations"] == []
+    assert "chunk 3" not in text_of(rejected)
+    search.return_value = search.return_value[:1]
+    result = server.docs_evidence("how to cache")
+    assert "invalid.example" not in text_of(result)
+    assert "[c1] https://www.kubeflow.org/docs/1/" in text_of(result)
+    assert [(c["id"], c["url"]) for c in result.structured_content["citations"]] == [
+        ("c1", "https://www.kubeflow.org/docs/1/")
+    ]
+    search.return_value = []
+    missing = server.docs_evidence("unknown")
+    assert missing.structured_content["citations"] == []
+    assert missing.structured_content["gaps"]
+
+
+def test_resource_overview_recovers_component_from_deeper_hits(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    search.return_value = [docs_hit(i, file_path="legacy/pipelines.md") for i in range(1, 7)] + [
+        docs_hit(7, file_path="katib/concepts.md", content_text="Experiment, Trial, Suggestion")
+    ]
+    result = server.search_kubeflow_docs("Katib core custom resources", top_k=2)
+    assert search.call_args.args[2] == 15
+    assert result.structured_content["citations"][0]["file_path"] == "katib/concepts.md"
+    assert len(result.structured_content["citations"]) == 2
+    assert "Suggestion" in text_of(result)
+    server.search_kubeflow_docs("error installing Katib CRDs", top_k=2)
+    assert search.call_args.args[2] == 2
+
+
+def test_resource_retry_is_bounded_and_survives_failure(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    first = docs_hit(1, section_path="Example Architecture > Tuning")
+    extra = docs_hit(2, section_path="Example Architecture > Control Plane Components")
+    search.side_effect = [[first], [first, extra], [first], RuntimeError("timeout")]
+    for expected in ("2", "1"):
+        result = server.search_kubeflow_docs("Example custom resources")
+        assert result.structured_content["citations"][0]["url"].endswith(f"/{expected}/")
+    assert search.call_count == 4
+    assert search.call_args.args[1] == "Example controller CRDs"
+
+
+def test_missing_sdk_source_does_not_cite_manifests(search):
+    search.return_value = []
+    result = server.search_kubeflow_code("Check the SDK source for this API")
+    assert "sdk/" in search.call_args.kwargs["filter_expr"]
+    assert not result.structured_content["citations"]
+    assert "could not be verified" in text_of(result)
+
+
+def test_exact_issue_page_skips_pr_and_preserves_next_page(monkeypatch):
+    from unittest.mock import Mock
+    from issue_listing import requests
+
+    response = Mock(status_code=200, links={"next": {"url": "https://invalid.example"}})
+    issue = {"id": 5, "state": "open", "number": 17, "title": "Try Katib", "labels": [{"name": "good first issue"}]}
+    response.json.return_value = [issue, issue, {"pull_request": {}}]
+    get = Mock(return_value=response)
+    monkeypatch.setattr(requests, "get", get)
+    result = server.list_github_issues("kubeflow/katib", "good first issue")
+    assert result.structured_content["retrieval"] == {"complete": False, "page": 1, "next_page": 2}
+    assert get.call_args.args[0] == "https://api.github.com/repos/kubeflow/katib/issues"
+    assert not get.call_args.kwargs["allow_redirects"]
+    assert len(result.structured_content["citations"]) == 2
+    assert "Partial list" in text_of(result)
+    response.status_code = 429
+    assert server.list_github_issues("katib", "good first issue").is_error
+
+
+def test_issue_listing_does_not_contact_unknown_repositories(monkeypatch):
+    from unittest.mock import Mock
+    from issue_listing import requests
+
+    get = Mock()
+    monkeypatch.setattr(requests, "get", get)
+    for repo in ("somewhere/katib", "../katib", "kubeflow/not-configured"):
+        assert server.list_github_issues(repo, "good first issue").is_error
+    get.assert_not_called()

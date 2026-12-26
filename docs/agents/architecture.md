@@ -18,11 +18,11 @@ Four-layer decoupling is live on the OCI demo cluster:
 
 Agents are Kubernetes-native (`Agent`, `ModelConfig`, `RemoteMCPServer`).
 Ingestion is idempotent (delete-by-id, then insert). The public edge is one Helm
-chart: TLS, 60 req/min, CORS allow-list, 30s timeout, anonymous session JWTs.
+chart: TLS, 60 req/min, CORS allow-list, configurable stream timeout, anonymous session JWTs.
 
-Not built: KEDA scale-to-zero, a guardrail model, a semantic router,
-prompt-injection classification, a golden-dataset regression suite, and
-distributed tracing.
+[Flo Research](../flo-research.md) is an optional runtime. Its proxy can export
+routing spans to an OTLP collector. Verify the deployed configuration before
+assuming that Research, CPU routing, Web or tracing is enabled.
 
 ## Namespace split
 
@@ -100,9 +100,11 @@ FastMCP Streamable HTTP on `:8000/mcp`. Tools are read-only.
 | `search_github_issues` | `issues_rag` | Bugs, stack traces, community fixes |
 | `search_kubeflow_code` | `code_rag` | Source, YAML, resource names |
 
-Routing is prompt-level in `docs-agent-mcp/manifests/kagent/setup.yaml`, not a
-semantic router. Tools return full Markdown, not the Thin Context contract
-(`source_url`, `<=150 token chunk_text`, `score`).
+Docs and Debug use their agent prompts to choose tools. For Research, inspect
+the [permission filter](../../flo_decision/permissions.py) before investigating
+the [CPU classifier](../../flo_decision/model.py). A tool absent from the
+permitted set cannot be restored by a model decision. The classifier selects
+sources. The MCP server decides how to search a selected collection.
 
 | Concern | File |
 | --- | --- |
@@ -110,13 +112,13 @@ semantic router. Tools return full Markdown, not the Thin Context contract
 | TEI client | `docs-agent-mcp/mcp-server/embeddings_client.py` |
 | Collection names | `docs-agent-mcp/mcp-server/rag_collections.py` |
 | Post-deploy smoke | `docs-agent-mcp/mcp-server/smoke_tools.py` |
-| MCP Deployment | `docs-agent-mcp/manifests/mcp-server/mcp-server.yaml` |
-| Agent CRDs | `docs-agent-mcp/manifests/kagent/setup.yaml` |
+| MCP Deployment | `docs-agent-mcp/charts/docs-agent/templates/deployment.yaml` |
+| Agent CRDs | `docs-agent-mcp/charts/docs-agent/templates/kagent.yaml` |
 
 ### 5. Frontend and edge — `area/frontend`, `area/gateway`
 
 Widget: `frontend/docs_scripts/chatbot.js`. Public path: widget → OCI LB →
-Istio gateway (TLS, rate limit, CORS, session JWT, 30s timeout) → kagent-ui →
+Istio gateway (TLS, rate limit, CORS, session JWT, configurable stream timeout) → kagent-ui →
 agent → MCP + KServe.
 
 | Concern | File |
@@ -132,7 +134,7 @@ kagent-ui still sends `*`); istiod can cache a failed JWKS fetch until restart.
 
 1. User asks a Kubeflow question in the widget or kagent UI.
 2. Request crosses the Istio gateway.
-3. kagent follows the Agent system message and selects MCP tools.
+3. Docs and Debug select MCP tools directly. Research validates scout calls through the proxy and kagent dispatches them.
 4. MCP embeds the query through TEI and searches Milvus.
 5. kagent sends retrieved context to the KServe LLM.
 6. Answer returns with citations.
@@ -160,10 +162,10 @@ fixes, widget UX that does not change retrieval.
 | KEDA scale-to-zero | `infra` | Issue #47, single GPU |
 | TEI 413 / token limits | `embeddings`, `pipelines` | Issue #181 |
 | Thin Context MCP mode | `mcp` | Appendix C.2 of the deep dive |
-| Semantic router | `kagent` | Prompt routing only |
+| Semantic router | `kagent` | Docs and Debug use prompts. Research adds optional lexical routing. |
 | Guardrail model | `kagent`, `gateway` | Edge stops volume, not content |
 | Golden dataset | `tests`, `frontend` | Needed for collection-strategy decision |
-| Tracing | `ci`, `mcp` | Cannot attribute p95 latency |
-| Chart personal defaults | `gateway` | Domain / ACME email in `values.yaml` |
+| Tracing | `ci`, `mcp` | Verify collector delivery and per-stage latency in the target environment |
+| Gateway installation inputs | `gateway` | Supply the domain and any required ACME contact through deployment configuration |
 | Pre-existing MCP Secret | `mcp`, `ci` | `mcp-server-secret` must exist |
 | Hand-applied cluster drift | `ci` | Pipeline is not the only deploy path |

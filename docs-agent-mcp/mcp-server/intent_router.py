@@ -267,3 +267,73 @@ def retrieval_metadata(plan: RetrievalPlan, **extra: object) -> dict:
 # ConfigMap env names (same values as the fetch limits above).
 AUTO_TEMPORAL_CANDIDATE_DEPTH = LATEST_RELEASE_FETCH_LIMIT
 AUTO_BM25_CANDIDATE_DEPTH = KEYWORD_FETCH_LIMIT
+
+
+def resource_overview(query: str) -> bool:
+    """Broaden only conceptual requests for a set of Kubernetes resources."""
+    return bool(
+        re.search(r"\b(?:custom resources?|crds?|resource types?|core resources?)\b", query, re.I)
+        and not ERROR_WORDS.search(query)
+        and not RELEASE_DATE_WORDS.search(query)
+        and not LATEST_OR_CURRENT_WORDS.search(query)
+    )
+
+
+def overview_retry(query: str, hits: list[dict]) -> str | None:
+    """Find a controller overview once when the initial hits only describe individual resources."""
+    if VERSION_NUMBER.search(query) or not hits:
+        return None
+    for hit in hits:
+        section = str(hit["entity"].get("section_path", "")).lower()
+        if "control plane" in section or "custom resource definitions" in section:
+            return None
+    # Reuse only a component name present in both the query and a returned heading.
+    terms = set(re.findall(r"[a-z0-9]+", query.lower()))
+    for hit in hits:
+        heading = str(hit["entity"].get("section_path", ""))
+        match = re.match(r"([a-zA-Z][\w-]+) (?:architecture|overview|concepts)\b", heading, re.I)
+        if match and match[1].lower() in terms:
+            return f"{match[1]} controller CRDs"
+    return None
+
+
+def rank_overview(query: str, hits: list[dict]) -> list[dict]:
+    """Prefer matching component paths and overview sections. Keep original order for ties."""
+    terms = set(re.findall(r"[a-z0-9]+", query.lower())) - {
+        "the",
+        "what",
+        "how",
+        "for",
+        "resources",
+        "resource",
+        "custom",
+        "core",
+        "docs",
+        "kubernetes",
+        "kubeflow",
+        "crds",
+        "crd",
+        "are",
+        "and",
+        "types",
+        "three",
+        "list",
+    }
+    versions = {v.lower().lstrip("v") for v in VERSION_NUMBER.findall(query)}
+
+    def score(hit):
+        row = hit["entity"]
+        heading = f"{row.get('file_path', '')} {row.get('section_path', '')}".lower()
+        words = set(re.findall(r"[a-z0-9]+", heading))
+        matches = terms & words
+        version = str(row.get("version") or "").lower().lstrip("v")
+        return (
+            bool(matches),
+            bool(versions and version in versions),
+            bool(matches and ("control plane components" in heading or "custom resource definitions" in heading)),
+            len(matches),
+            bool(matches and words & {"overview", "concepts", "introduction", "resources", "architecture"}),
+            "legacy" not in words,
+        )
+
+    return sorted(hits, key=score, reverse=True)

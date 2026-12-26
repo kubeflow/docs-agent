@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 470" role="img" aria-labelledby="title desc">
+  <title id="title">How Research chooses a tool</title>
+  <desc id="desc">Both the optional CPU decision service and generator fallback receive the same filtered set of tools. The proxy validates the choice before kagent dispatches a scout.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4 0 8Z" fill="#4674ce"/></marker>
+    <style>
+      text { font-family: "Segoe UI",Arial,sans-serif; fill:#112c58 }
+      .title {font-size:29px;font-weight:700;letter-spacing:-.6px}
+      .heading {font-size:20px;font-weight:650}
+      .caption {font-size:16px;fill:#435b7c}
+      .label {font-weight:700;font-size:14px;letter-spacing:1.6px;fill:#275dc1}
+      .line {fill:none;stroke:#4674ce;stroke-width:2.4;stroke-linejoin:round;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1120" height="470" rx="22" fill="#f1f6ff"/>
+  <path d="M34 30v23" stroke="#326ce5" stroke-width="6" stroke-linecap="round"/>
+  <text x="53" y="51" class="title">How Research chooses a tool</text>
+  <text x="930" y="47" class="label">RESEARCH</text>
+  <g transform="translate(32 95)">
+    <rect width="288" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M12 2l9 4v6q-1 6-9 10-8-4-9-10V6z M8 12l3 3 5-6" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Allowed tools</text>
+    <text x="72" y="65" class="caption">Apply server policy</text>
+  </g>
+  <g transform="translate(402 95)">
+    <rect width="330" height="92" rx="14" fill="#fff" stroke="#d5d0f6" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#eeeaff"/>
+    <path transform="translate(25 34)" d="M5 6h6v12h7M11 6h7M16 3l3 3-3 3m0 6 3 3-3 3" fill="none" stroke="#6251bf" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">CPU router</text>
+    <text x="72" y="65" class="caption">When enabled and confident</text>
+  </g>
+  <g transform="translate(402 253)">
+    <rect width="330" height="92" rx="14" fill="#fff" stroke="#cadaf4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#e5eeff"/>
+    <path transform="translate(25 34)" d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 19v3m6-3v3" fill="none" stroke="#205cd6" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Generator fallback</text>
+    <text x="72" y="65" class="caption">Off, unavailable or uncertain</text>
+  </g>
+  <g transform="translate(810 174)">
+    <rect width="278" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M3 6h18M3 12h10M3 18h6M13 17l3 3 6-7" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">Validate call</text>
+    <text x="72" y="65" class="caption">Check tool and inputs</text>
+  </g>
+  <path d="M320 141H396" class="line"/>
+  <path d="M320 141H360V299H396" class="line"/>
+  <path d="M732 141H770V220H804" class="line"/>
+  <path d="M732 299H770V220H804" class="line"/>
+  <path d="M949 266V357" class="line"/>
+  <g transform="translate(810 363)">
+    <rect width="278" height="92" rx="14" fill="#fff" stroke="#acdcd4" stroke-width="1.5"/>
+    <rect x="16" y="25" width="42" height="42" rx="12" fill="#d9f6ef"/>
+    <path transform="translate(25 34)" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6" fill="none" stroke="#00786c" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/>
+    <text x="72" y="40" class="heading">kagent</text>
+    <text x="72" y="65" class="caption">Run approved scouts</text>
+  </g>
+  <text x="32" y="398" class="label">WEB ACCESS</text>
+  <text x="32" y="428" class="caption">Web requires a deployed worker, server permission and an explicit request.</text>
+</svg>
