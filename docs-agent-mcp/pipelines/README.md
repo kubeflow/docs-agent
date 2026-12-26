@@ -12,7 +12,6 @@ Kubeflow Pipelines (KFP) definitions for indexing Kubeflow documentation and rel
 | **`utils/`** | Shared helpers used by the live pipelines: ingest, parsers, Milvus store, TEI |
 | **`ingest_schedule.py`** | Registers the pipelines as Kubeflow Pipelines recurring runs, or starts one run by hand |
 | **`Dockerfile.pipeline`** | Ingest image (`docs-rag-ingest`): the docs helpers as flat `/app` modules for the chunk and store steps, plus the pipelines and `ingest_schedule.py`. CI pushes it for every commit on main, tagged with the short SHA |
-| **`legacy/pipelines/`** (repo root) | Older pipelines, including **incremental** docs ingest — **not** the live v4 docs path |
 
 ## Recurring runs
 
@@ -85,9 +84,9 @@ python code-pipeline.py
 
 These pipelines are self-contained KFP components. Parsers and test helpers live in `utils/issues_utils.py` and `utils/code_utils.py`.
 
-## Incremental docs ingest
+## Production docs ingest
 
-The incremental GitHub docs pipeline lives under **`legacy/pipelines/incremental-pipeline.py`**. It predates v4 hybrid schema and is kept for reference only; use **`kubeflow-pipeline.py`** for production docs indexing.
+Use `kubeflow-pipeline.py` for production docs indexing with the v4 hybrid schema.
 
 ## Dependencies
 
