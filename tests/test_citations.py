@@ -31,3 +31,66 @@ def test_release_date_epoch_renders_as_iso_date():
 def test_release_date_passes_through_non_epoch_values():
     assert citations.format_release_date("2024-07-22") == "2024-07-22"
     assert citations.format_release_date(None) == "None"
+
+
+INSTALL_COMMAND = (
+    "kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml"
+)
+
+
+def test_docs_evidence_keeps_the_url_of_a_fenced_command():
+    content = f"Install cert-manager first.\n\n```bash\n{INSTALL_COMMAND}\n```\n"
+    hits = [
+        {
+            "distance": 0.5,
+            "entity": {
+                "content_text": content,
+                "citation_url": "https://www.kubeflow.org/docs/components/pipelines/operator-guides/installation/",
+            },
+        }
+    ]
+
+    text, _ = citations.format_docs_hits(hits)
+
+    assert INSTALL_COMMAND in text
+
+
+def test_docs_evidence_still_removes_prose_urls():
+    content = "See [the install guide](https://www.kubeflow.org/docs/x/) or https://example.com/raw for details."
+    hits = [{"distance": 0.5, "entity": {"content_text": content, "citation_url": "https://www.kubeflow.org/docs/x/"}}]
+
+    text, _ = citations.format_docs_hits(hits)
+
+    assert "https://example.com/raw" not in text
+    assert "the install guide" in text
+
+
+def test_issues_evidence_keeps_the_url_of_a_fenced_command():
+    content = "Repro:\n\n```bash\ncurl https://api.example.com/v1 | jq\n```\n"
+    hits = [
+        {
+            "distance": 0.5,
+            "entity": {
+                "content_text": content,
+                "citation_url": "https://github.com/kubeflow/kubeflow/issues/1",
+                "repo_name": "kubeflow/kubeflow",
+                "issue_number": 1,
+            },
+        }
+    ]
+
+    text, _ = citations.format_issues_hits(hits)
+
+    assert "curl https://api.example.com/v1 | jq" in text
+
+
+def test_tilde_fence_is_left_verbatim_too():
+    content = "~~~bash\nwget https://example.com/tool.sh\n~~~"
+
+    assert citations.sanitize_evidence_text(content) == content
+
+
+def test_unclosed_fence_is_treated_as_prose():
+    text = citations.sanitize_evidence_text("```bash\ncurl https://example.com/x\n")
+
+    assert "https://example.com/x" not in text
