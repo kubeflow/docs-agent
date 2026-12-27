@@ -208,6 +208,11 @@ def search_docs_auto(
     plan = pick_search_plan(query)
     _load(COLLECTION_NAME)
     planned_mode = plan.retrieval_mode
+    planned_release = (
+        plan.filter_expr,
+        plan.rerank_by_release_date,
+        plan.add_general_hits,
+    )
     plan = downgrade_plan_for_collection(
         plan,
         has_bm25=collection_has_bm25(COLLECTION_NAME),
@@ -217,6 +222,12 @@ def search_docs_auto(
     degradations: list[str] = []
     if plan.retrieval_mode != planned_mode:
         degradations.append("dense_only_fallback")
+    elif (
+        plan.filter_expr,
+        plan.rerank_by_release_date,
+        plan.add_general_hits,
+    ) != planned_release:
+        degradations.append("release_fields_unavailable")
 
     import reranker_client
 
@@ -321,9 +332,35 @@ def search_collection(
     output_fields: list[str],
     filter_expr: str = "",
 ) -> list[dict]:
+    """Search one collection, discarding degradation status."""
+    hits, _ = search_collection_with_status(
+        collection_name,
+        query,
+        top_k,
+        output_fields,
+        filter_expr=filter_expr,
+    )
+    return hits
+
+
+def search_collection_with_status(
+    collection_name: str,
+    query: str,
+    top_k: int,
+    output_fields: list[str],
+    filter_expr: str = "",
+) -> tuple[list[dict], list[str]]:
     """Embed the query and search (dense, or hybrid when that collection's mode is hybrid)."""
+    configured_mode = _search_mode_for(collection_name)
     mode = (
-        "hybrid" if _search_mode_for(collection_name) == "hybrid" and collection_has_bm25(collection_name) else "dense"
+        "hybrid"
+        if configured_mode == "hybrid" and collection_has_bm25(collection_name)
+        else "dense"
+    )
+    degradations = (
+        ["dense_only_fallback"]
+        if configured_mode == "hybrid" and mode == "dense"
+        else []
     )
     _load(collection_name)
     embedding = _require_embedding(query)
@@ -343,4 +380,4 @@ def search_collection(
     except Exception as exc:
         kind = "hybrid_search" if use_hybrid else "search"
         raise RuntimeError(f"Milvus {kind} failed for {collection_name}: {exc}") from exc
-    return hits
+    return hits, degradations
