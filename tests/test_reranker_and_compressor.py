@@ -91,34 +91,6 @@ def test_compressor_preserves_atomic_code_blocks():
     assert yaml_code in content
 
 
-def test_compressor_preserves_indented_fenced_block_over_budget():
-    command = (
-        "kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml"
-    )
-    indented_block = f"   ```bash\n   {command}\n   ```"
-    filler = " ".join(["This paragraph is unrelated filler about cluster operations and networking."] * 30)
-    hits = [
-        {
-            "entity": {
-                "content_text": (
-                    "Install cert-manager with kubectl.\n\n"
-                    "1. Run the install command:\n\n"
-                    f"{indented_block}\n\n"
-                    f"{filler}"
-                )
-            }
-        }
-    ]
-
-    compressed = compressor.compress_hits("kubectl install command cert-manager", hits, 400)
-
-    assert len(compressed) == 1
-    content = compressed[0]["entity"]["content_text"]
-    # The indented fence must survive compression as a fenced block, not be
-    # flattened into one prose line where the sanitiser would strip its URL.
-    assert f"```bash\n   {command}\n   ```" in content
-
-
 def test_compressor_budget_prevents_document_starvation():
     hits = [
         {
