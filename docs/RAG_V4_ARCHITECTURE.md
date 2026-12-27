@@ -199,7 +199,6 @@ Structured citations + no-URL Kagent prompt (`docs-agent-mcp/manifests/kagent/se
 | Explicit `SEARCH_MODE=bm25` bug | Does not reliably call `_bm25_search`; use `auto` or `hybrid` in production |
 | Personal Docker Hub image tag in some deploy manifests | Should revert to GHCR/OCI registry for team deploys |
 | versioned-component evidence weak (~30%) | Needs chunking or routing improvements for component semver pages |
-| Incremental pipeline (`incremental-pipeline.py`) | Still legacy dense schema; full rebuild via `kubeflow-pipeline.py` is the v4 path |
 
 ---
 

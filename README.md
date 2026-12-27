@@ -228,11 +228,8 @@ spec:
 - **Resource Allocation**: GPU memory utilization set to 90% for optimal performance
 - **HuggingFace Token**: Required for accessing the model
 
-**Connection Details**:
-```python
-KSERVE_URL = os.getenv("KSERVE_URL", "http://llama.docs-agent.svc.cluster.local/openai/v1/chat/completions")
-MODEL = os.getenv("MODEL", "llama3.1-8B")
-```
+Configure the chat model through Kagent. The MCP server uses the embedding
+service for retrieval. See [MCP environment variables](#mcp-environment-variables).
 
 For more details, refer to [KServe documentation](https://kserve.github.io/website/) and [vLLM documentation](https://docs.vllm.ai/).
 
@@ -348,103 +345,37 @@ The documentation widget sends chat requests to Kagent. The agent uses the
 
 ## Configuration
 
-### Environment Variables
+### MCP environment variables
 
-<table>
-<thead>
-<tr>
-<th>Variable</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>KSERVE_URL</code></td>
-<td><code>http://llama.docs-agent.svc.cluster.local/openai/v1/chat/completions</code></td>
-<td>KServe endpoint URL</td>
-</tr>
-<tr>
-<td><code>MODEL</code></td>
-<td><code>llama3.1-8B</code></td>
-<td>Model name</td>
-</tr>
-<tr>
-<td><code>PORT</code></td>
-<td><code>8000</code></td>
-<td>MCP server port</td>
-</tr>
-<tr>
-<td><code>MILVUS_HOST</code></td>
-<td><code>my-release-milvus.docs-agent.svc.cluster.local</code></td>
-<td>Milvus host</td>
-</tr>
-<tr>
-<td><code>MILVUS_PORT</code></td>
-<td><code>19530</code></td>
-<td>Milvus port</td>
-</tr>
-<tr>
-<td><code>MILVUS_COLLECTION</code></td>
-<td><code>kubeflow_docs</code></td>
-<td>Milvus collection name</td>
-</tr>
-<tr>
-<td><code>EMBEDDING_MODEL</code></td>
-<td><code>sentence-transformers/all-mpnet-base-v2</code></td>
-<td>Embedding model</td>
-</tr>
-</tbody>
-</table>
+These settings apply to the [MCP server](docs-agent-mcp/mcp-server/server.py).
+The [Helm chart](docs-agent-mcp/charts/docs-agent/values.yaml) supplies deployment-specific values.
+
+| Variable | Server default | Purpose |
+| --- | --- | --- |
+| PORT | 8000 | HTTP listening port |
+| MILVUS_URI | Unset | Milvus connection URI including the port, required for remote search |
+| MILVUS_USER | Unset | Username for authenticated Milvus connections |
+| MILVUS_PASSWORD | Unset | Password supplied through a Kubernetes Secret |
+| COLLECTION_NAME | kubeflow_docs | Documentation collection |
+| ISSUES_COLLECTION_NAME | issues_rag | GitHub issues collection |
+| CODE_COLLECTION_NAME | code_rag | Source code collection |
+| EMBEDDINGS_URL | Unset | Embedding endpoint including the /embed path, required for vector search |
 
 ### Pipeline Parameters
 
-<table>
-<thead>
-<tr>
-<th>Parameter</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>repo_owner</code></td>
-<td><code>kubeflow</code></td>
-<td>GitHub repository owner</td>
-</tr>
-<tr>
-<td><code>repo_name</code></td>
-<td><code>website</code></td>
-<td>GitHub repository name</td>
-</tr>
-<tr>
-<td><code>directory_path</code></td>
-<td><code>content/en</code></td>
-<td>Documentation directory path</td>
-</tr>
-<tr>
-<td><code>chunk_size</code></td>
-<td><code>1000</code></td>
-<td>Text chunk size for embedding</td>
-</tr>
-<tr>
-<td><code>chunk_overlap</code></td>
-<td><code>100</code></td>
-<td>Overlap between chunks</td>
-</tr>
-<tr>
-<td><code>base_url</code></td>
-<td><code>https://www.kubeflow.org/docs</code></td>
-<td>Base URL for citations</td>
-</tr>
-<tr>
-<td><code>milvus_host</code></td>
-<td><code>milvus-standalone-final.docs-agent.svc.cluster.local</code></td>
-<td>Milvus host (used by <code>kubeflow-pipeline.py</code> and <code>incremental-pipeline.py</code>)</td>
-</tr>
-</tbody>
-</table>
+The [docs pipeline](docs-agent-mcp/pipelines/kubeflow-pipeline.py) accepts these
+inputs separately from the MCP environment.
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| repo_owner | kubeflow | GitHub repository owner |
+| repo_name | website | Repository to ingest |
+| directory_path | content/en/docs | Documentation directory |
+| target_tokens | 350 | Target tokens per chunk |
+| overlap_tokens | 50 | Overlap between chunks |
+| base_url | https://www.kubeflow.org/docs | Citation base URL |
+| milvus_host | milvus-milvus.ml-infra.svc.cluster.local | Milvus service hostname |
+| milvus_port | 19530 | Milvus port |
 
 ## Chat History and Persistence
 
