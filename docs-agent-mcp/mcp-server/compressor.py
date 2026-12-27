@@ -90,8 +90,9 @@ STOP_WORDS = {
     "they",
 }
 
-# Regex to detect fenced code blocks (```...```)
-CODE_BLOCK_RE = re.compile(r"(```[a-zA-Z0-9_\-\.]*\n[\s\S]*?\n```)", re.MULTILINE)
+# Regex to detect fenced code blocks (```...```), including fences indented
+# under a list item, e.g. an install command nested in a numbered step.
+CODE_BLOCK_RE = re.compile(r"(^[ \t]*```[a-zA-Z0-9_\-\.]*\n[\s\S]*?\n[ \t]*```)", re.MULTILINE)
 
 # Sentence boundary regex
 SENTENCE_SPLIT_RE = re.compile(r'(?<=[.?!])\s+(?=[A-Z0-9"`\'])')
