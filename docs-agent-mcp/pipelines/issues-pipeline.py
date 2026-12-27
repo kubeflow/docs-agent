@@ -574,48 +574,32 @@ def store_issues_milvus(
             })
 
     if records:
-        # Delete existing chunks only when collection pre-existed and has an index loadable
+        batch_size = 1000
         if collection_existed and len(collection.indexes) > 0:
             collection.load()
-            unique_ids = sorted(set(r["file_unique_id"] for r in records))
-            current_batch_ids = None
-            batches_deleted = 0
-            try:
-                for i in range(0, len(unique_ids), DELETE_BATCH_SIZE):
-                    current_batch_ids = unique_ids[i:i + DELETE_BATCH_SIZE]
-                    quoted = ", ".join(f'"{uid}"' for uid in current_batch_ids)
-                    expr = f"file_unique_id in [{quoted}]"
-                    collection.delete(expr)
-                    batches_deleted += 1
-                collection.flush()
-                print(f"Deleted old chunks for {len(unique_ids)} issues across {batches_deleted} batches")
-            except Exception as e:
-                print(f"ERROR during delete phase: {e}")
-                print(f"Failed batch unique_ids ({len(current_batch_ids) if current_batch_ids else 0} ids): {current_batch_ids}")
-                print(f"Batches successfully deleted before failure (unflushed): {batches_deleted - 1}")
-                raise
+            document_ids = sorted(set(r["file_unique_id"] for r in records))
+            old_ids = []
+            for i in range(0, len(document_ids), 100):
+                quoted = ", ".join(f'"{uid}"' for uid in document_ids[i:i + 100])
+                hits = collection.query(
+                    expr=f"file_unique_id in [{quoted}]",
+                    output_fields=["id"],
+                    limit=16384,
+                )
+                if len(hits) >= 16384:
+                    raise RuntimeError("too many chunks for one batch of issues; refusing partial replace")
+                old_ids.extend(hit["id"] for hit in hits)
 
-        # Insert new chunks (failure-aware: capture failing batch inside the loop)
-        batch_size = 1000
-        inserted = 0
-        current_batch = None
-        current_batch_start = 0
-        try:
-            for i in range(0, len(records), batch_size):
-                current_batch_start = i
-                current_batch = records[i:i + batch_size]
-                collection.insert(current_batch)
-                inserted += len(current_batch)
-            current_batch = None  # successful insert phase
+        for i in range(0, len(records), batch_size):
+            collection.insert(records[i:i + batch_size])
+        collection.flush()
+
+        if collection_existed and len(collection.indexes) > 0:
+            for i in range(0, len(old_ids), 100):
+                batch = old_ids[i:i + 100]
+                collection.delete(f"id in [{', '.join(str(x) for x in batch)}]")
             collection.flush()
-        except Exception as e:
-            print(f"ERROR during insert/flush. Inserted={inserted}/{len(records)}. Error: {e}")
-            if current_batch is not None:
-                failed_ids = sorted(set(r["file_unique_id"] for r in current_batch))
-                print(f"Failed insert batch starts at record {current_batch_start}, file_unique_ids: {failed_ids}")
-            else:
-                print("Failure occurred during flush() after all batches were submitted")
-            raise
+            print(f"Replaced {len(old_ids)} old chunks for {len(document_ids)} issues")
 
         # Create index if not already present (post-flush so num_entities reflects total)
         if len(collection.indexes) == 0:
