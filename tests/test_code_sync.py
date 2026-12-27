@@ -250,3 +250,45 @@ def test_notebook_indexes_only_code_sources():
     source = json.dumps({"cells": [{"cell_type": "code", "source": ["a = 1"], "outputs": ["hidden"]}]})
     (row,) = list(records(REPO, "abc.ipynb", COMMIT, source, 600))
     assert row["content_text"] == "a = 1" and row["citation_url"].endswith("abc.ipynb")
+
+
+def test_secret_scan_handles_blank_lines_without_crossing_them():
+    blank = "\n" * 100_000
+    assert code_sync.SENSITIVE.search(blank) is None
+    found = code_sync.SENSITIVE.search(blank + "  \tkind: 'Secret'\n")
+    assert found and found.start() == len(blank)
+
+
+def test_lfs_and_invalid_notebooks_do_not_block_other_files(source, db, store):
+    source["example.ipynb"] = (
+        b"version https://git-lfs.github.com/spec/v1\r\noid sha256:" + b"1" * 64 + b"\nsize 4123\n"
+    )
+    source["broken.ipynb"] = b"{"
+    result = code_sync.sync_code(REPO, store, db)
+    assert result["lfs_pointers"] == 1
+    assert result["indexed_files"] == 2
+    assert set(store.inventory(REPO)) == {"core/run.py", "example.yaml"}
+    assert code_sync.sync_code(REPO, store, db)["changed"] == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["null", "[]", "{}", '{"cells":null}', '{"cells":"oops"}', "{", "version https://git-lfs.github.com/spec/v1\n"],
+)
+def test_invalid_notebook_has_no_chunks(text):
+    assert chunk_code_file(text, "demo.ipynb") == []
+
+
+def test_notebook_skips_invalid_cells_and_preserves_valid_code():
+    notebook = {
+        "cells": [
+            None,
+            {"cell_type": "code"},
+            {"cell_type": "code", "source": ["bad", 3]},
+            {"cell_type": "markdown", "source": "skip"},
+            {"cell_type": "code", "source": "x = 2", "outputs": ["hidden"]},
+            {"cell_type": "code", "source": ["y = ", "3"]},
+        ]
+    }
+    rows = chunk_code_file(json.dumps(notebook), "demo.ipynb")
+    assert [r["content"] for r in rows] == ["x = 2", "y = 3"]

@@ -165,26 +165,86 @@ def test_unchanged_source_repairs_milvus_drift_without_refetching_healthy_rows()
     j.db.close()
 
 
-def test_full_inventory_detects_missing_issue_even_after_journal_loss():
+def test_missing_issue_retained_and_recovered_after_restart(tmp_path):
     s = source()
     s.issues = Mock(return_value=[issue()])
     db = FakeMilvus()
     store = IssueStore(db, lambda texts: [[1] for _ in texts])
-    j = Journal(":memory:")
+    path = tmp_path / "sync.db"
+    j = Journal(path)
+    scope = f"{store.name}:{s.repo_id}"
     sync(s, store, j, NOW, 24)
-    checkpoint = j.checkpoint("threads:7:95700338")
+    prior = dict(db.rows)
     s.issues.return_value = []
-    for days, overlap in [(1, 0), (8, 0)]:
-        with pytest.raises(RuntimeError, match="missing from repository"):
-            sync(s, store, j, NOW + timedelta(days=days), overlap)
-        assert j.checkpoint("threads:7:95700338") == checkpoint
+    for days in (1, 8):
+        result = sync(s, store, j, NOW + timedelta(days=days), 0)
+        assert result["missing_issues"] == 1
+        assert j.checkpoint(scope) == result["through"]
+        assert db.rows == prior
+    assert j.db.execute("SELECT first_missing, last_missing FROM missing_issues").fetchone() == (
+        "2026-01-03T12:00:00Z",
+        "2026-01-10T12:00:00Z",
+    )
     j.db.close()
-    recovered = Journal(":memory:")
-    with pytest.raises(RuntimeError, match="missing from repository"):
-        sync(s, store, recovered, NOW + timedelta(days=9), 24)
-    assert recovered.checkpoint("threads:7:95700338") is None
-    assert len(db.rows) == 1
-    recovered.db.close()
+    j = Journal(path)
+    assert j.missing(scope) == {1}
+    assert not j.missing("other")
+    sync(s, store, j, NOW + timedelta(days=9), 24)
+    assert s.issues.call_args.args[0] == "2026-01-09T12:00:00Z"
+    assert j.missing(scope) == {1}
+    s.issues.return_value = [issue()]
+    assert sync(s, store, j, NOW + timedelta(days=10), 24)["missing_issues"] == 0
+    j.db.close()
+
+
+def test_lost_journal_recovers_missing_ids_from_milvus_only_after_matching_scans():
+    s = source()
+    store = IssueStore(FakeMilvus(), lambda texts: [[1] for _ in texts])
+    store.replace(1, list(chunks(s.repo, issue(), [])))
+    j = Journal(":memory:")
+    scope = f"{store.name}:{s.repo_id}"
+    s.issues = Mock(side_effect=[[], [issue()], [], []])
+    with pytest.raises(RuntimeError, match="Inventory moved"):
+        sync(s, store, j, NOW, 24)
+    assert j.missing(scope) == set() and j.checkpoint(scope) is None
+    result = sync(s, store, j, NOW, 24)
+    assert j.missing(scope) == {1} and j.checkpoint(scope) == result["through"]
+    assert store.inventory(1)
+    j.db.close()
+
+
+def test_failed_manual_run_does_not_expand_or_block_scheduled_window():
+    s = source()
+    store = IssueStore(FakeMilvus(), lambda texts: [[1] for _ in texts])
+    j = Journal(":memory:")
+    scope = f"{store.name}:{s.repo_id}"
+    s.issues = Mock(return_value=[issue()])
+    sync(s, store, j, NOW, 24)
+    s.issues.return_value = [issue(), issue(2)]
+    s.comments = Mock(side_effect=[[], IncompleteThread()])
+    with pytest.raises(RuntimeError, match="Checkpoint retained"):
+        sync(s, store, j, NOW + timedelta(days=3), 0)
+    assert j.pending(scope) == {2: "incomplete_comments"}
+    s.issues.return_value = []
+    result = sync(s, store, j, NOW + timedelta(days=4), 24)
+    assert s.issues.call_args.args[0] == "2026-01-01T12:00:00Z"
+    assert j.checkpoint(scope) == result["through"]
+    assert j.pending(scope) and j.audited_items(scope, result["through"])
+    s.issues.return_value = [issue()]
+    sync(s, store, j, NOW + timedelta(days=5), 0)
+    assert j.missing(scope) == {2}
+    assert not j.pending(scope)
+    j.db.close()
+
+
+def test_issue_updated_past_cutoff_is_not_missing():
+    s = source()
+    store = IssueStore(FakeMilvus(), lambda texts: [[1] for _ in texts])
+    store.replace(1, list(chunks(s.repo, issue(), [])))
+    j = Journal(":memory:")
+    s.get = Mock(return_value=[dict(issue(), updated_at="2026-01-02T12:00:30Z")])
+    assert sync(s, store, j, NOW, 0)["missing_issues"] == 0
+    j.db.close()
 
 
 def test_same_timestamp_changed_label_invalidates_window():
@@ -476,3 +536,12 @@ def test_unstable_or_duplicate_pages_still_block_checkpoint(first, second):
     assert j.checkpoint(f"{store.name}:{s.repo_id}") is None
     assert not store.client.rows
     j.db.close()
+
+
+def test_missing_issue_does_not_consume_comment_retry_slot():
+    journal = Journal(":memory:")
+    journal.db.execute("INSERT INTO comment_mismatches VALUES ('scope', 1, 42, 3, 2, 'now', 0)")
+    journal.advance("scope", "now", audited=True, missing={1}, recovered=set())
+    assert journal.comment_retries("scope") == {}
+    assert journal.mismatch_count("scope") == 1
+    journal.db.close()

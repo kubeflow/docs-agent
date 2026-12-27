@@ -57,6 +57,7 @@ class GitHub:
             page += 1
 
     def issues(self, since, until):
+        self.after_cutoff = set()
         page = 1
         seen = {}
         replay = set()
@@ -70,7 +71,10 @@ class GitHub:
                 # GitHub interleaves PRs and issues. A single newer row cannot
                 # establish that the remaining page lies outside this window.
                 updated = row["updated_at"]
-                if updated > until or "pull_request" in row:
+                if "pull_request" in row:
+                    continue
+                if updated > until:
+                    self.after_cutoff.add(row["id"])
                     continue
                 key = row["id"]
                 if key in seen:

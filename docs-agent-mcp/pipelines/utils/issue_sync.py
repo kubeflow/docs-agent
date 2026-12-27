@@ -65,6 +65,9 @@ class Journal:
         CREATE TABLE IF NOT EXISTS comment_mismatches(
           scope TEXT, item INTEGER, number INTEGER, expected INTEGER, received INTEGER,
           attempted_at TEXT, retries INTEGER, PRIMARY KEY(scope,item));
+        CREATE TABLE IF NOT EXISTS missing_issues(
+          scope TEXT, item INTEGER, first_missing TEXT NOT NULL, last_missing TEXT NOT NULL,
+          PRIMARY KEY(scope,item));
         CREATE TABLE IF NOT EXISTS audit_progress(scope TEXT, item INTEGER, checked_at TEXT NOT NULL,
           PRIMARY KEY(scope,item));
         """)
@@ -75,6 +78,9 @@ class Journal:
 
     def known_items(self, scope):
         return {row[0] for row in self.db.execute("SELECT item FROM revisions WHERE scope=?", (scope,))}
+
+    def missing(self, scope):
+        return {row[0] for row in self.db.execute("SELECT item FROM missing_issues WHERE scope=?", (scope,))}
 
     def pending(self, scope):
         return dict(self.db.execute("SELECT item, reason FROM gaps WHERE scope=?", (scope,)))
@@ -101,7 +107,8 @@ class Journal:
     def comment_retries(self, scope):
         return dict(
             self.db.execute(
-                """SELECT item, number FROM comment_mismatches WHERE scope=? AND retries<?
+                """SELECT item, number FROM comment_mismatches AS m WHERE scope=? AND retries<?
+            AND NOT EXISTS (SELECT 1 FROM missing_issues WHERE scope=m.scope AND item=m.item)
             ORDER BY attempted_at, item LIMIT ?""",
                 (scope, MAX_COMMENT_RETRIES, RETRIES_PER_RUN),
             )
@@ -134,8 +141,18 @@ class Journal:
                 (until, scope, item),
             )
 
-    def advance(self, scope, through, *, audited):
+    def advance(self, scope, through, *, audited, missing, recovered):
+        # Only publish absence and recovery after both source passes agree.
         with self.db:
+            self.db.executemany(
+                """INSERT INTO missing_issues VALUES (?,?,?,?)
+                   ON CONFLICT(scope,item) DO UPDATE SET last_missing=excluded.last_missing""",
+                ((scope, item, through, through) for item in missing),
+            )
+            self.db.executemany(
+                "DELETE FROM missing_issues WHERE scope=? AND item=?", ((scope, item) for item in recovered)
+            )
+            self.db.executemany("DELETE FROM gaps WHERE scope=? AND item=?", ((scope, item) for item in missing))
             self.db.execute("INSERT OR REPLACE INTO checkpoints VALUES (?,?)", (scope, through))
             if audited:
                 self.db.execute("DELETE FROM audit_progress WHERE scope=?", (scope,))
@@ -179,16 +196,18 @@ def sync(source, store, journal, now, overlap_hours):
     if overlap_hours < 0:
         raise ValueError("Negative overlap")
     pending = journal.pending(scope)
-    audited = journal.audited_items(scope, until)
-    # Only bootstrap, an explicit zero-hour request or an interrupted full pass scans all issues.
-    audit = not last or not overlap_hours or bool(audited)
+    # Only bootstrap or an explicit manual run may resume full-scan work.
+    audit = not last or not overlap_hours
+    audited = journal.audited_items(scope, until) if audit else set()
+    prior_missing = journal.missing(scope)
     since = None if audit else stamp(utc(last) - timedelta(hours=overlap_hours))
     # Keep the previous membership until two source scans agree. Never silently
     # prune missing, transferred, private or newly inaccessible issues.
-    known = journal.known_items(scope) | store.issue_ids(source.repo) if audit else set()
+    known = journal.known_items(scope) | store.issue_ids(source.repo) | set(pending) | prior_missing if audit else set()
     # Retry known shortfalls independently, even outside GitHub's since window.
     retries = {} if audit else journal.comment_retries(scope)
     seen = {}
+    blocked = {}
     changed = 0
     for row in source.issues(since, until):
         key = row["id"]
@@ -199,23 +218,28 @@ def sync(source, store, journal, now, overlap_hours):
         retry = retries.pop(key, None)
         if retry is not None:
             journal.attempted_retry(scope, key, until)
-        elif key not in pending and (not audit or key in audited) and journal.matches(scope, key, signature, store):
+        elif (
+            key not in prior_missing
+            and key not in pending
+            and (not audit or key in audited)
+            and journal.matches(scope, key, signature, store)
+        ):
             continue
         try:
             comments = source.comments(row)
         except IncompleteThread:
-            journal.defer(scope, key, "incomplete_comments", until)
+            blocked[key] = "incomplete_comments"
+            journal.defer(scope, key, blocked[key], until)
             continue
         manifest = _replace(store, source.repo, row, comments)
         if manifest is None:
-            journal.defer(scope, key, "embedding_too_large", until)
+            blocked[key] = "embedding_too_large"
+            journal.defer(scope, key, blocked[key], until)
             continue
         journal.remember(scope, row, signature, manifest, until=until, audit=audit, received=len(comments))
         changed += 1
-    if known.difference(seen):
-        raise RuntimeError(
-            "Existing issue missing from repository inventory. Review transfers or removals before cutover."
-        )
+    missing = known.difference(seen, getattr(source, "after_cutoff", ()))
+    recovered = prior_missing.intersection(seen)
     total = len(seen)
     remaining = seen
     for row in source.issues(since, until):
@@ -223,12 +247,14 @@ def sync(source, store, journal, now, overlap_hours):
             raise RuntimeError("Inventory moved, retry this window")
     if remaining:
         raise RuntimeError("Source window incomplete")
-    gaps = journal.pending(scope)
-    if gaps:
+    missing.difference_update(getattr(source, "after_cutoff", ()))
+    # A failed manual scan may have left old gaps outside this incremental window.
+    # Only failures encountered in the current window can hold its checkpoint.
+    if blocked:
         raise RuntimeError(
-            f"Checkpoint retained: {len(gaps)} unresolved issues "
-            f"({sum(reason == 'incomplete_comments' for reason in gaps.values())} incomplete threads, "
-            f"{sum(reason == 'embedding_too_large' for reason in gaps.values())} oversized inputs)"
+            f"Checkpoint retained: {len(blocked)} unresolved issues "
+            f"({sum(reason == 'incomplete_comments' for reason in blocked.values())} incomplete threads, "
+            f"{sum(reason == 'embedding_too_large' for reason in blocked.values())} oversized inputs)"
         )
     for key, number in retries.items():
         journal.attempted_retry(scope, key, until)
@@ -246,9 +272,10 @@ def sync(source, store, journal, now, overlap_hours):
         if manifest is not None:
             journal.remember(scope, row, revision(row), manifest, until=until, audit=False, received=len(comments))
             changed += 1
-    journal.advance(scope, until, audited=audit)
+    journal.advance(scope, until, audited=audit, missing=missing, recovered=recovered)
     return {
         "issues": total,
+        "missing_issues": len(journal.missing(scope)),
         "verified": changed,
         "through": until,
         "comment_mismatches": journal.mismatch_count(scope),

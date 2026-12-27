@@ -134,8 +134,15 @@ Key defaults: `target_tokens=350`, `overlap_tokens=50`, 768-d dense vectors, exp
 
 Keep the checkpoint volume mounted for every run. The first run scans full issue threads.
 Routine runs overlap the last verified checkpoint regardless of its age.
-Set updated_within_hours=0 for manual reconciliation. Interrupted full passes
-can resume from saved progress. Deletions may remain visible until reconciliation. Check per-repository progress and compare exact
+Set updated_within_hours=0 for manual reconciliation. Only another full scan
+resumes interrupted full-scan work. Scheduled runs with a checkpoint remain
+incremental even if the manual scan failed.
+
+A full scan records previously known issue IDs absent from both inventories in
+SQLite (missing_issues), scoped to the collection and repository. Issues newer
+than the cutoff are excluded from this comparison. Missing IDs do not block the
+checkpoint. Their indexed content stays searchable until separately retired.
+A verified reappearance clears the flag. Check per-repository progress and compare exact
 labels against GitHub before switching the search collection. Retain the old
 collection until a scheduled follow-up succeeds.
 

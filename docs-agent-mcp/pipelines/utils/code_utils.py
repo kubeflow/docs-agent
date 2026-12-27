@@ -58,7 +58,7 @@ DECLARATIONS = {
     ),
 }
 SENSITIVE = re.compile(
-    r"(?im)^(?:\s*kind:\s*['\"]?secret\b|.*-----BEGIN (?:\w+ )?PRIVATE KEY-----)"
+    r"(?im)^(?:[ \t]*kind:\s*['\"]?secret\b|.*-----BEGIN (?:\w+ )?PRIVATE KEY-----)"
     r"|\b(?:gh[pousr]_[a-zA-Z0-9]{30,}|github_pat_[a-zA-Z0-9_]{30,}|AKIA[0-9A-Z]{16})\b"
     r"|(?i:\b(?:password|client_secret|api_key|access_token)\b\s*[:=]\s*['\"][^'\"\n]{8,}['\"])"
 )
@@ -160,10 +160,22 @@ def _parse(content, path):
     if ext == "json":
         return parse_json_file(content, path)
     if ext == "ipynb":
-        notebook = json.loads(content)
-        return [
-            _unit("".join(cell["source"]), "notebook") for cell in notebook["cells"] if cell.get("cell_type") == "code"
-        ]
+        try:
+            notebook = json.loads(content)
+        except (ValueError, RecursionError):
+            return []
+        if not isinstance(notebook, dict) or not isinstance(notebook.get("cells"), list):
+            return []
+        units = []
+        for cell in notebook["cells"]:
+            if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+                continue
+            source = cell.get("source")
+            if isinstance(source, list) and all(isinstance(line, str) for line in source):
+                source = "".join(source)
+            if isinstance(source, str) and source and not re.search(r"[\ud800-\udfff]", source):
+                units.append(_unit(source, "notebook"))
+        return units
     if ext in {"go", "ts", "tsx", "js", "jsx", "mjs"}:
         pattern = DECLARATIONS["go" if ext == "go" else "web"]
         starts = [

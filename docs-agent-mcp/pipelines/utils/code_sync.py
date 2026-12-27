@@ -101,6 +101,9 @@ def _source(body, counts):
     if "\0" in text:
         counts["binary"] += 1
         return ""
+    if text.partition("\n")[0].rstrip("\r") == "version https://git-lfs.github.com/spec/v1":
+        counts["lfs_pointers"] += 1
+        return ""
     if SENSITIVE.search(text):
         counts["sensitive"] += 1
         return ""
