@@ -152,3 +152,46 @@ def test_unmatched_backtick_run_does_not_backtrack():
     started = time.perf_counter()
     assert citations.sanitize_evidence_text(text) == text
     assert time.perf_counter() - started < 0.5
+
+
+def test_indented_fence_in_numbered_list_keeps_command_url():
+    content = (
+        "1. Install it:\n\n"
+        "    ```bash\n"
+        "    kubectl apply -f https://example.com/install.yaml\n"
+        "    ```\n\n"
+        "See https://example.com/docs for details.\n"
+    )
+
+    result = citations.sanitize_evidence_text(content)
+
+    assert "https://example.com/install.yaml" in result
+    assert "https://example.com/docs" not in result
+
+
+def test_indented_closing_fence_keeps_command_url():
+    content = (
+        "```bash\n"
+        "kubectl apply -f https://example.com/keep.yaml\n"
+        "    ```\n"
+        "See https://example.com/remove for details.\n"
+    )
+
+    result = citations.sanitize_evidence_text(content)
+
+    assert "https://example.com/keep.yaml" in result
+    assert "https://example.com/remove" not in result
+
+
+def test_indented_opening_fence_keeps_command_url():
+    content = (
+        "    ```bash\n"
+        "kubectl apply -f https://example.com/keep.yaml\n"
+        "```\n"
+        "See https://example.com/remove for details.\n"
+    )
+
+    result = citations.sanitize_evidence_text(content)
+
+    assert "https://example.com/keep.yaml" in result
+    assert "https://example.com/remove" not in result
