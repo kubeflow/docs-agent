@@ -172,3 +172,9 @@ def test_an_indented_opening_fence_is_still_prose():
     content = "    ```bash\n    curl https://example.com/x\n    ```"
 
     assert "https://example.com/x" not in citations.sanitize_evidence_text(content)
+
+
+def test_a_deeper_fence_inside_an_outer_block_does_not_close_it():
+    content = "```text\n    ```\n    curl https://example.com/keep\n    ```\n```\n"
+
+    assert citations.sanitize_evidence_text(content) == content
