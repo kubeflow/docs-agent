@@ -22,7 +22,8 @@ def download_github_code(
     directory_paths: str,
     file_extensions: str,
     github_token: str,
-    code_data: dsl.Output[dsl.Dataset]
+    code_data: dsl.Output[dsl.Dataset],
+    crawl_state: dsl.Output[dsl.Dataset],
 ):
     """Fetch code files from GitHub repositories for RAG indexing.
 
@@ -58,10 +59,12 @@ def download_github_code(
 
     headers = {"Authorization": f"token {github_token}"} if github_token else {}
     extensions = [ext.strip().lstrip(".") for ext in file_extensions.split(",")]
-    # Any failed listing or file download makes the crawl incomplete. The
-    # dataset is not written then, so the store step can never prune chunks
-    # of files that still exist upstream.
-    failures = []
+    # Record crawl completeness in crawl_state rather than aborting ingestion:
+    # a failed listing skips pruning for that prefix, while a failed file fetch
+    # keeps that file's existing chunks by leaving it out of the stale set.
+    crawled_files = []
+    failed_files = []
+    failed_listings = []
 
     def api_request(url, params=None):
         """GitHub API request with rate limit handling and retries."""
@@ -98,7 +101,15 @@ def download_github_code(
         items = api_request(url)
 
         if items is None or not isinstance(items, list):
-            failures.append(f"{owner}/{name}:{path}")
+            failed_listings.append(f"{owner}/{name}:{path}")
+            return files
+
+        # The GitHub Contents API caps directory listings at 1000 entries.
+        # A capped response is indistinguishable from a complete one, so fail
+        # closed and skip pruning under this prefix.
+        if len(items) >= 1000:
+            print(f"Directory listing hit the 1000-entry API cap: {owner}/{name}:{path}")
+            failed_listings.append(f"{owner}/{name}:{path}")
             return files
 
         for item in items:
@@ -109,7 +120,14 @@ def download_github_code(
                 if ext in extensions or include_no_ext:
                     try:
                         file_resp = api_request(item["url"])
-                        if file_resp and "content" in file_resp:
+                        # Large blobs can return HTTP 200 with "encoding": "none"
+                        # and empty content. Only base64 bodies are decoded here;
+                        # a non-base64 body is a failed file, not an empty file.
+                        if (
+                            file_resp
+                            and "content" in file_resp
+                            and file_resp.get("encoding", "base64") == "base64"
+                        ):
                             content = base64.b64decode(file_resp["content"]).decode("utf-8")
                             files.append({
                                 "path": item["path"],
@@ -122,10 +140,11 @@ def download_github_code(
                                 # non-canonical citations even when retrieval is correct.
                                 "citation_url": file_resp.get("html_url") or item.get("html_url", ""),
                             })
+                            crawled_files.append(f"{owner}/{name}:{item['path']}")
                         else:
-                            failures.append(item["path"])
+                            failed_files.append(f"{owner}/{name}:{item['path']}")
                     except Exception as e:
-                        failures.append(item["path"])
+                        failed_files.append(f"{owner}/{name}:{item['path']}")
                         print(f"Error decoding {item['path']}: {e}")
             elif item["type"] == "dir":
                 files.extend(get_files_recursive(owner, name, item["path"]))
@@ -152,16 +171,26 @@ def download_github_code(
 
     print(f"Total code files fetched: {len(all_files)}")
 
-    if failures:
-        raise RuntimeError(
-            f"Code download incomplete: {len(failures)} listing(s)/file(s) failed "
-            f"({failures[:20]}). Refusing to write a partial dataset; pruning stale "
-            "chunks requires a complete crawl."
-        )
-
     with open(code_data.path, "w", encoding="utf-8") as f:
         for file_data in all_files:
             f.write(json.dumps(file_data, ensure_ascii=False) + "\n")
+
+    with open(crawl_state.path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "files": crawled_files,
+                "failed_files": failed_files,
+                "failed_listings": failed_listings,
+            },
+            f,
+            ensure_ascii=False,
+        )
+    if failed_listings or failed_files:
+        print(
+            f"Crawl incomplete: {len(failed_listings)} listing(s), {len(failed_files)} file(s) "
+            "failed. Pruning is skipped for prefixes with failed listings; failed files "
+            "keep their existing chunks."
+        )
 
 
 @dsl.component(
@@ -440,6 +469,7 @@ def store_code_milvus(
     repos: str = "",
     directory_paths: str = "",
     prune_removed: bool = True,
+    crawl_state: dsl.Input[dsl.Dataset] = None,
 ):
     """Store code embeddings in the code_rag Milvus collection.
 
@@ -452,6 +482,11 @@ def store_code_milvus(
     too, so files removed or renamed upstream leave the index. The prune
     is refused when more than 20% of a prefix is gone, which almost always
     means the download was incomplete rather than files being removed.
+
+    crawl_state carries the complete set of files returned by the download
+    (including files that produced zero chunks) plus any failed listings and
+    failed file fetches. Failed listings skip pruning for that prefix; failed
+    files keep their existing chunks.
     """
     from pymilvus import connections, utility, FieldSchema, CollectionSchema, DataType, Collection
     import json
@@ -537,16 +572,43 @@ def store_code_milvus(
                 "file_type": record.get("file_type", ""),
             })
 
+    # The complete download membership, not just embedded rows: a crawled file
+    # whose chunks were all excluded still exists upstream and must not be
+    # mistaken for a removed file.
+    has_crawl_state = False
+    crawl_files: set[str] = set()
+    failed_files: set[str] = set()
+    failed_listings: list[str] = []
+    if crawl_state is not None and os.path.exists(crawl_state.path):
+        has_crawl_state = True
+        with open(crawl_state.path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        crawl_files = set(state.get("files", []))
+        failed_files = set(state.get("failed_files", []))
+        failed_listings = [p.rstrip("/") for p in state.get("failed_listings", [])]
+
+    def listing_failed(prefix: str) -> bool:
+        normalized = prefix.rstrip("/")
+        return any(
+            failed == normalized
+            or failed.startswith(normalized + "/")
+            or normalized.startswith(failed + "/")
+            for failed in failed_listings
+        )
+
     if records:
         if collection_existed and len(collection.indexes) > 0:
             collection.load()
             unique_ids = sorted(set(r["file_unique_id"] for r in records))
+            current_ids = (crawl_files if has_crawl_state else set(unique_ids)) | failed_files
+            # Crawled files that produced no chunks still need their old chunks
+            # (e.g. from before an exclusion rule changed) removed.
+            zero_chunk_ids = sorted((crawl_files if has_crawl_state else set()) - set(unique_ids))
             stale_ids: list[str] = []
             try:
                 if prune_removed and repos:
                     # Discover stale files before any write, so a refused
                     # prune leaves the index untouched.
-                    current_ids = set(unique_ids)
                     prefixes = []
                     for repo_name in repos.split(","):
                         repo_name = repo_name.strip()
@@ -556,22 +618,24 @@ def store_code_milvus(
                             directory = directory.strip().strip("/")
                             prefixes.append(f"{repo_name}:{directory}/" if directory else f"{repo_name}:")
                     for prefix in sorted(set(prefixes)):
+                        if listing_failed(prefix):
+                            print(f"Skipping pruning under '{prefix}': directory listing failed")
+                            continue
                         indexed_ids: set[str] = set()
                         escaped_prefix = prefix.replace("\\", "\\\\").replace('"', '\\"')
-                        offset = 0
-                        while True:
-                            rows = collection.query(
-                                expr=f'file_unique_id like "{escaped_prefix}%"',
-                                output_fields=["file_unique_id"],
-                                limit=1000,
-                                offset=offset,
-                            )
-                            if not rows:
-                                break
-                            indexed_ids.update(row["file_unique_id"] for row in rows)
-                            offset += len(rows)
-                            if len(rows) < 1000:
-                                break
+                        iterator = collection.query_iterator(
+                            expr=f'file_unique_id like "{escaped_prefix}%"',
+                            output_fields=["file_unique_id"],
+                            batch_size=1000,
+                        )
+                        try:
+                            while True:
+                                rows = iterator.next()
+                                if not rows:
+                                    break
+                                indexed_ids.update(row["file_unique_id"] for row in rows)
+                        finally:
+                            iterator.close()
                         stale = sorted(indexed_ids - current_ids)
                         if indexed_ids and len(stale) > MAX_PRUNE_FRACTION * len(indexed_ids):
                             raise RuntimeError(
@@ -582,7 +646,7 @@ def store_code_milvus(
                         stale_ids.extend(stale)
                     stale_ids = sorted(set(stale_ids))
 
-                ids_to_delete = unique_ids + stale_ids
+                ids_to_delete = sorted(set(unique_ids) | set(stale_ids) | set(zero_chunk_ids))
                 deleted = 0
                 for i in range(0, len(ids_to_delete), DELETE_BATCH_SIZE):
                     batch_ids = ids_to_delete[i:i + DELETE_BATCH_SIZE]
@@ -686,6 +750,7 @@ def code_rag_pipeline(
         repos=repos,
         directory_paths=directory_paths,
         prune_removed=prune_removed,
+        crawl_state=download_task.outputs["crawl_state"],
     )
 
     if k8s is not None:

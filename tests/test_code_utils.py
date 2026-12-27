@@ -75,16 +75,22 @@ def test_code_pipeline_preserves_github_canonical_citation_url(monkeypatch, tmp_
 
     monkeypatch.setattr("requests.get", fake_get)
     downloaded_path = tmp_path / "downloaded.jsonl"
+    crawl_state_path = tmp_path / "crawl_state.json"
     module.download_github_code.python_func(
         repos="kubeflow/katib",
         directory_paths="examples/v1beta1/hp-tuning",
         file_extensions="yaml,yml",
         github_token="test-token",
         code_data=SimpleNamespace(path=str(downloaded_path)),
+        crawl_state=SimpleNamespace(path=str(crawl_state_path)),
     )
 
     downloaded = json.loads(downloaded_path.read_text())
     assert downloaded["citation_url"] == source_url
+    crawl_state = json.loads(crawl_state_path.read_text())
+    assert crawl_state["files"] == ["kubeflow/katib:examples/v1beta1/hp-tuning/random.yaml"]
+    assert crawl_state["failed_files"] == []
+    assert crawl_state["failed_listings"] == []
 
     monkeypatch.setattr("requests.post", lambda *args, **kwargs: FakeResponse([[0.1, 0.2]]))
     embedded_path = tmp_path / "embedded.jsonl"
@@ -282,12 +288,12 @@ class FailingResponse:
         return {"message": "boom"}
 
 
-def test_code_download_fails_rather_than_writing_a_partial_dataset(monkeypatch, tmp_path):
-    """A failed file download must abort the crawl: pruning stale chunks is
-    only safe on a complete crawl."""
+def test_code_download_records_failed_file_without_aborting(monkeypatch, tmp_path):
+    """A failed file fetch keeps its existing chunks by staying out of the stale set."""
     module = load_code_pipeline_module()
     contents_url = "https://api.github.com/repos/kubeflow/test/contents/applications"
-    file_api_url = "https://api.github.com/repos/kubeflow/test/contents/applications/a.yaml"
+    good_url = "https://api.github.com/repos/kubeflow/test/contents/applications/a.yaml"
+    bad_url = "https://api.github.com/repos/kubeflow/test/contents/applications/b.yaml"
 
     def fake_get(url, params=None, headers=None):
         if url == contents_url:
@@ -297,27 +303,111 @@ def test_code_download_fails_rather_than_writing_a_partial_dataset(monkeypatch, 
                         "type": "file",
                         "name": "a.yaml",
                         "path": "applications/a.yaml",
-                        "url": file_api_url,
+                        "url": good_url,
                         "html_url": "https://github.com/kubeflow/test/blob/main/applications/a.yaml",
-                    }
+                    },
+                    {
+                        "type": "file",
+                        "name": "b.yaml",
+                        "path": "applications/b.yaml",
+                        "url": bad_url,
+                        "html_url": "https://github.com/kubeflow/test/blob/main/applications/b.yaml",
+                    },
                 ]
             )
-        if url == file_api_url:
+        if url == good_url:
+            return FakeResponse({"content": base64.b64encode(b"kind: ConfigMap\n").decode(), "encoding": "base64"})
+        if url == bad_url:
             return FailingResponse()
         raise AssertionError(f"Unexpected GitHub URL: {url}")
 
     monkeypatch.setattr("requests.get", fake_get)
     downloaded_path = tmp_path / "downloaded.jsonl"
+    crawl_state_path = tmp_path / "crawl_state.json"
+    module.download_github_code.python_func(
+        repos="kubeflow/test",
+        directory_paths="applications",
+        file_extensions="yaml,yml",
+        github_token="test-token",
+        code_data=SimpleNamespace(path=str(downloaded_path)),
+        crawl_state=SimpleNamespace(path=str(crawl_state_path)),
+    )
 
-    with pytest.raises(RuntimeError, match="Code download incomplete"):
-        module.download_github_code.python_func(
-            repos="kubeflow/test",
-            directory_paths="applications",
-            file_extensions="yaml,yml",
-            github_token="test-token",
-            code_data=SimpleNamespace(path=str(downloaded_path)),
-        )
-    assert not downloaded_path.exists()
+    assert downloaded_path.read_text().count("\n") == 1
+    state = json.loads(crawl_state_path.read_text())
+    assert state["files"] == ["kubeflow/test:applications/a.yaml"]
+    assert state["failed_files"] == ["kubeflow/test:applications/b.yaml"]
+    assert state["failed_listings"] == []
+
+
+def test_code_download_rejects_none_encoding_but_accepts_empty_base64(monkeypatch, tmp_path):
+    """GitHub returns "encoding": "none" and empty content for large blobs."""
+    module = load_code_pipeline_module()
+    contents_url = "https://api.github.com/repos/kubeflow/test/contents/applications"
+    none_url = "https://api.github.com/repos/kubeflow/test/contents/applications/large.json"
+    empty_url = "https://api.github.com/repos/kubeflow/test/contents/applications/empty.yaml"
+
+    def fake_get(url, params=None, headers=None):
+        if url == contents_url:
+            return FakeResponse(
+                [
+                    {"type": "file", "name": "large.json", "path": "applications/large.json", "url": none_url},
+                    {"type": "file", "name": "empty.yaml", "path": "applications/empty.yaml", "url": empty_url},
+                ]
+            )
+        if url == none_url:
+            return FakeResponse({"encoding": "none", "content": "", "size": 3251491})
+        if url == empty_url:
+            return FakeResponse({"encoding": "base64", "content": ""})
+        raise AssertionError(f"Unexpected GitHub URL: {url}")
+
+    monkeypatch.setattr("requests.get", fake_get)
+    downloaded_path = tmp_path / "downloaded.jsonl"
+    crawl_state_path = tmp_path / "crawl_state.json"
+    module.download_github_code.python_func(
+        repos="kubeflow/test",
+        directory_paths="applications",
+        file_extensions="yaml,yml,json",
+        github_token="test-token",
+        code_data=SimpleNamespace(path=str(downloaded_path)),
+        crawl_state=SimpleNamespace(path=str(crawl_state_path)),
+    )
+
+    downloaded = [json.loads(line) for line in downloaded_path.read_text().splitlines()]
+    assert [item["path"] for item in downloaded] == ["applications/empty.yaml"]
+    assert downloaded[0]["content"] == ""
+    state = json.loads(crawl_state_path.read_text())
+    assert state["files"] == ["kubeflow/test:applications/empty.yaml"]
+    assert state["failed_files"] == ["kubeflow/test:applications/large.json"]
+
+
+def test_code_download_fails_closed_on_capped_directory_listing(monkeypatch, tmp_path):
+    """A 1000-entry listing may be truncated by the GitHub Contents API cap."""
+    module = load_code_pipeline_module()
+    contents_url = "https://api.github.com/repos/kubeflow/test/contents/applications"
+    monkeypatch.setattr(
+        "requests.get",
+        lambda url, params=None, headers=None: FakeResponse(
+            [{"type": "file", "name": f"{i}.yaml"} for i in range(1000)]
+            if url == contents_url
+            else (_ for _ in ()).throw(AssertionError(f"Unexpected GitHub URL: {url}"))
+        ),
+    )
+    downloaded_path = tmp_path / "downloaded.jsonl"
+    crawl_state_path = tmp_path / "crawl_state.json"
+    module.download_github_code.python_func(
+        repos="kubeflow/test",
+        directory_paths="applications",
+        file_extensions="yaml,yml",
+        github_token="test-token",
+        code_data=SimpleNamespace(path=str(downloaded_path)),
+        crawl_state=SimpleNamespace(path=str(crawl_state_path)),
+    )
+
+    assert downloaded_path.read_text() == ""
+    state = json.loads(crawl_state_path.read_text())
+    assert state["failed_listings"] == ["kubeflow/test:applications"]
+    assert state["files"] == []
 
 
 def make_fake_pymilvus(indexed_ids):
@@ -347,16 +437,39 @@ def make_fake_pymilvus(indexed_ids):
         def num_entities(self):
             return len(state["inserted"])
 
-        def query(self, expr=None, output_fields=None, limit=None, offset=0, **kwargs):
+        def _matching_ids(self, expr):
             if " like " in expr:
                 prefix = expr.split('"')[1].rstrip("%")
-                matched = sorted(uid for uid in state["ids"] if uid.startswith(prefix))
-                rows = [{"file_unique_id": uid} for uid in matched]
-            else:
-                wanted = set(re.findall(r'"([^"]+)"', expr))
-                rows = [{"id": index} for index, uid in enumerate(sorted(state["ids"] & wanted))]
+                return sorted(uid for uid in state["ids"] if uid.startswith(prefix))
+            wanted = set(re.findall(r'"([^"]+)"', expr))
+            return sorted(state["ids"] & wanted)
+
+        def query(self, expr=None, output_fields=None, limit=None, offset=0, **kwargs):
             start = offset or 0
+            if start + (limit or 0) > 16384:
+                raise RuntimeError("Milvus offset + limit exceeds 16384")
+            if " like " in expr:
+                rows = [{"file_unique_id": uid} for uid in self._matching_ids(expr)]
+                return rows[start : start + limit] if limit else rows[start:]
+            wanted = set(re.findall(r'"([^"]+)"', expr))
+            rows = [{"id": index} for index, uid in enumerate(sorted(state["ids"] & wanted))]
             return rows[start : start + limit] if limit else rows[start:]
+
+        def query_iterator(self, expr=None, output_fields=None, batch_size=1000, **kwargs):
+            ids = self._matching_ids(expr)
+            cursor = {"index": 0}
+
+            class Iterator:
+                def next(self):
+                    start = cursor["index"]
+                    batch = ids[start : start + batch_size]
+                    cursor["index"] += len(batch)
+                    return [{"file_unique_id": uid} for uid in batch]
+
+                def close(self):
+                    cursor["index"] = len(ids)
+
+            return Iterator()
 
         def delete(self, expr):
             state["deleted_exprs"].append(expr)
@@ -396,6 +509,20 @@ def write_embedded(path, repo, file_paths):
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def write_crawl_state(path, files=(), failed_files=(), failed_listings=()):
+    path.write_text(
+        json.dumps(
+            {
+                "files": list(files),
+                "failed_files": list(failed_files),
+                "failed_listings": list(failed_listings),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return SimpleNamespace(path=str(path))
+
+
 def test_store_code_milvus_prunes_removed_files(monkeypatch, tmp_path):
     module = load_code_pipeline_module()
     repo = "kubeflow/community-distribution"
@@ -409,6 +536,9 @@ def test_store_code_milvus_prunes_removed_files(monkeypatch, tmp_path):
 
     embedded_path = tmp_path / "embedded.jsonl"
     write_embedded(embedded_path, repo, current)
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json", files=[f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d", "e")]
+    )
     module.store_code_milvus.python_func(
         embedded_data=SimpleNamespace(path=str(embedded_path)),
         milvus_host="milvus.test",
@@ -417,6 +547,7 @@ def test_store_code_milvus_prunes_removed_files(monkeypatch, tmp_path):
         repos=repo,
         directory_paths="applications",
         prune_removed=True,
+        crawl_state=crawl_state,
     )
 
     deleted_exprs = " ".join(state["deleted_exprs"])
@@ -437,6 +568,7 @@ def test_store_code_milvus_refuses_to_prune_when_most_files_are_missing(monkeypa
 
     embedded_path = tmp_path / "embedded.jsonl"
     write_embedded(embedded_path, repo, ["applications/a.yaml"])
+    crawl_state = write_crawl_state(tmp_path / "crawl_state.json", files=[f"{repo}:applications/a.yaml"])
 
     with pytest.raises(RuntimeError, match="Refusing to prune 1 of 2"):
         module.store_code_milvus.python_func(
@@ -447,6 +579,136 @@ def test_store_code_milvus_refuses_to_prune_when_most_files_are_missing(monkeypa
             repos=repo,
             directory_paths="applications",
             prune_removed=True,
+            crawl_state=crawl_state,
         )
     assert state["deleted_exprs"] == []
     assert state["inserted"] == []
+
+
+def test_store_code_milvus_uses_crawl_membership_for_zero_chunk_files(monkeypatch, tmp_path):
+    """Files crawled but excluded at chunking are replacements, not removals."""
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    indexed = {f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d", "e")}
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, [f"applications/{name}.yaml" for name in ("a", "b", "c")])
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json",
+        files=[f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d", "e")],
+    )
+    module.store_code_milvus.python_func(
+        embedded_data=SimpleNamespace(path=str(embedded_path)),
+        milvus_host="milvus.test",
+        milvus_port="19530",
+        collection_name="code_rag",
+        repos=repo,
+        directory_paths="applications",
+        prune_removed=True,
+        crawl_state=crawl_state,
+    )
+
+    deleted = " ".join(state["deleted_exprs"])
+    assert f"{repo}:applications/d.yaml" in deleted
+    assert f"{repo}:applications/e.yaml" in deleted
+    assert len(state["inserted"]) == 3
+
+
+def test_store_code_milvus_keeps_chunks_of_failed_files(monkeypatch, tmp_path):
+    """A file whose fetch failed must keep its indexed chunks."""
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    indexed = {f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d", "failed", "removed")}
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, ["applications/a.yaml"])
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json",
+        files=[f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d")],
+        failed_files=[f"{repo}:applications/failed.yaml"],
+    )
+    module.store_code_milvus.python_func(
+        embedded_data=SimpleNamespace(path=str(embedded_path)),
+        milvus_host="milvus.test",
+        milvus_port="19530",
+        collection_name="code_rag",
+        repos=repo,
+        directory_paths="applications",
+        prune_removed=True,
+        crawl_state=crawl_state,
+    )
+
+    deleted = " ".join(state["deleted_exprs"])
+    assert f"{repo}:applications/failed.yaml" not in deleted
+    assert f"{repo}:applications/removed.yaml" in deleted
+    assert f"{repo}:applications/failed.yaml" in state["ids"]
+
+
+def test_store_code_milvus_skips_prune_only_for_failed_listing_prefix(monkeypatch, tmp_path):
+    """A failed listing only disables pruning for its own prefix."""
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    indexed = {f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d", "removed")} | {
+        f"{repo}:common/{name}.yaml" for name in ("a", "b", "c", "d", "removed")
+    }
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, ["applications/a.yaml", "common/b.yaml"])
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json",
+        files=[f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d")]
+        + [f"{repo}:common/{name}.yaml" for name in ("a", "b", "c", "d")],
+        failed_listings=[f"{repo}:applications/sub"],
+    )
+    module.store_code_milvus.python_func(
+        embedded_data=SimpleNamespace(path=str(embedded_path)),
+        milvus_host="milvus.test",
+        milvus_port="19530",
+        collection_name="code_rag",
+        repos=repo,
+        directory_paths="applications,common",
+        prune_removed=True,
+        crawl_state=crawl_state,
+    )
+
+    deleted = " ".join(state["deleted_exprs"])
+    assert f"{repo}:applications/removed.yaml" not in deleted
+    assert f"{repo}:common/removed.yaml" in deleted
+
+
+def test_store_code_milvus_scans_large_prefix_with_query_iterator(monkeypatch, tmp_path):
+    """More than 16384 chunk rows under a prefix must not hit the offset cap."""
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    indexed = {f"{repo}:applications/file-{i}.yaml" for i in range(17000)}
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, ["applications/file-0.yaml"])
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json",
+        files=[f"{repo}:applications/file-0.yaml"],
+    )
+    with pytest.raises(RuntimeError, match="Refusing to prune"):
+        module.store_code_milvus.python_func(
+            embedded_data=SimpleNamespace(path=str(embedded_path)),
+            milvus_host="milvus.test",
+            milvus_port="19530",
+            collection_name="code_rag",
+            repos=repo,
+            directory_paths="applications",
+            prune_removed=True,
+            crawl_state=crawl_state,
+        )
+    assert state["deleted_exprs"] == []
