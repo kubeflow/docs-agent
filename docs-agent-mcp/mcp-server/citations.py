@@ -39,12 +39,24 @@ def sanitize_evidence_text(text):
             i += 1
             continue
         marker = m.group(2)
+        opener_indent = len(m.group(1))
+        # A closing fence at or above the opener's indentation wins, so an outer block
+        # that contains a deeper fence is not cut short. Only when there is none do we
+        # take a deeper one, which is the shape the ingest leaves for a block that sat
+        # inside a list item: the first line is dedented, the lines inside it are not.
         close = None
+        deeper = None
         for j in range(i + 1, len(lines)):
-            cm = re.match(r"^[ \t]*(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
-            if cm and cm.group(1)[0] == marker[0] and len(cm.group(1)) >= len(marker):
+            cm = re.match(r"^([ \t]*)(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
+            if not cm or cm.group(2)[0] != marker[0] or len(cm.group(2)) < len(marker):
+                continue
+            if len(cm.group(1)) <= opener_indent:
                 close = j
                 break
+            if deeper is None:
+                deeper = j
+        if close is None:
+            close = deeper
         if close is None:
             prose.extend(lines[i:])
             break
