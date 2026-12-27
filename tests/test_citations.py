@@ -64,6 +64,8 @@ def test_docs_evidence_still_removes_prose_urls():
 
     assert "https://example.com/raw" not in text
     assert "the install guide" in text
+    assert "[the install guide](" not in text
+    assert "()" not in text
 
 
 def test_issues_evidence_keeps_the_url_of_a_fenced_command():
@@ -152,3 +154,21 @@ def test_unmatched_backtick_run_does_not_backtrack():
     started = time.perf_counter()
     assert citations.sanitize_evidence_text(text) == text
     assert time.perf_counter() - started < 0.5
+
+
+def test_indented_closing_fence_keeps_its_command_url():
+    content = "```shell\n    sudo k3s agent --server https://myserver:6443 --token {YOUR_NODE_TOKEN}\n    ```"
+
+    assert "https://myserver:6443" in citations.sanitize_evidence_text(content)
+
+
+def test_indented_look_alike_inside_a_block_does_not_close_it():
+    content = "```text\n    ```python\n    curl https://example.com/keep\n```"
+
+    assert "https://example.com/keep" in citations.sanitize_evidence_text(content)
+
+
+def test_an_indented_opening_fence_is_still_prose():
+    content = "    ```bash\n    curl https://example.com/x\n    ```"
+
+    assert "https://example.com/x" not in citations.sanitize_evidence_text(content)
