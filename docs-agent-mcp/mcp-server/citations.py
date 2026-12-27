@@ -24,7 +24,7 @@ def sanitize_evidence_text(text):
 
     while i < len(lines):
         line = lines[i].rstrip("\r\n")
-        m = re.match(r"^( {0,3})(`{3,}|~{3,})(.*)$", line)
+        m = re.match(r"^([ \t]*)(`{3,}|~{3,})(.*)$", line)
         if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
             prose.append(lines[i])
             i += 1
@@ -32,7 +32,7 @@ def sanitize_evidence_text(text):
         marker = m.group(2)
         close = None
         for j in range(i + 1, len(lines)):
-            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
+            cm = re.match(r"^[ \t]*(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
             if cm and cm.group(1)[0] == marker[0] and len(cm.group(1)) >= len(marker):
                 close = j
                 break
