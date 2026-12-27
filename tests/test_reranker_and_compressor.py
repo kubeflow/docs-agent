@@ -183,3 +183,24 @@ def test_reranker_not_configured_is_not_degradation():
         reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
     assert reranked == hits
     assert degradation is None
+
+
+
+def test_reranker_malformed_json_reports_degradation():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post") as mock_post:
+        mock_post.return_value.json.side_effect = ValueError("bad json")
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
+    assert reranked == hits
+    assert degradation == "reranker_failed"
+
+
+def test_reranker_empty_reply_reports_degradation():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post") as mock_post:
+        mock_post.return_value.json.return_value = []
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
+    assert reranked == hits
+    assert degradation == "reranker_unexpected_format"
