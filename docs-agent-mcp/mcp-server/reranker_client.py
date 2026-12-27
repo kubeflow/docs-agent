@@ -16,13 +16,27 @@ def enabled() -> bool:
 
 def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC) -> list[dict]:
     """Score Milvus hits using the cross-encoder and reorder them."""
+    reranked, _ = rerank_hits_with_status(query, hits, timeout)
+    return reranked
+
+
+def rerank_hits_with_status(
+    query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC
+) -> tuple[list[dict], str | None]:
+    """Rerank hits, also reporting degradation instead of failing silently.
+
+    Returns (hits, degradation): degradation is "reranker_failed" or
+    "reranker_unexpected_format" when the reranker was configured but could
+    not be used, and None when reranking worked or no reranker is configured
+    (a deliberate configuration, not a degradation).
+    """
     if not hits:
-        return []
+        return [], None
 
     service_url = (os.getenv("RERANKER_URL") or "").strip()
     if not service_url:
         # If no reranker is configured, just return hits as-is.
-        return hits
+        return hits, None
 
     # Extract text to rerank
     texts = [str(hit.get("entity", {}).get("content_text", "")) for hit in hits]
@@ -37,12 +51,12 @@ def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC
         response.raise_for_status()
     except Exception as exc:
         print(f"Reranker failed: {exc}")
-        return hits
+        return hits, "reranker_failed"
 
     payload = response.json()
     if not isinstance(payload, list):
         print(f"Reranker returned unexpected format: {type(payload)}")
-        return hits
+        return hits, "reranker_unexpected_format"
 
     # TEI /rerank returns a list of {"index": int, "score": float}
     # It returns them sorted by score.
@@ -66,4 +80,4 @@ def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC
     # Sort strictly by the new cross-encoder score descending
     reranked.sort(key=lambda x: x.get("distance", -float("inf")), reverse=True)
     print(f"Reranker: scored and reordered {len(reranked)} hits via cross-encoder")
-    return reranked
+    return reranked, None
