@@ -62,6 +62,24 @@ def seed(client):
             repo=repo, repo_id=key, issues=lambda since, until: [issue], comments=lambda row: [comment]
         )
         sync(source, issues, journal, datetime(2026, 1, 2, tzinfo=timezone.utc), 1)
+        # The issue body and a new comment remain indexable even if the old
+        # comment disappears from the response. A later complete read heals it.
+        issue.update(body="Storage volume unavailable", comments=2)
+        visible = dict(id=key + 200, body="Temporary workaround", updated_at=issue["updated_at"])
+        source.comments = lambda row: [visible]
+        partial = sync(source, issues, journal, datetime(2026, 1, 3, tzinfo=timezone.utc), 1)
+        assert partial["comment_mismatches"] == 1
+        assert journal.checkpoint(f"{issues.name}:{key}") == partial["through"]
+        rows = client.query(
+            COLLECTION, filter=f"issue_id == {key}", output_fields=["comment_id"], consistency_level="Strong"
+        )
+        assert {row["comment_id"] for row in rows} == {0, comment["id"], visible["id"]}
+        source.comments = lambda row: [comment, visible]
+        healed = sync(source, issues, journal, datetime(2026, 1, 4, tzinfo=timezone.utc), 1)
+        assert healed["comment_mismatches"] == 0
+        issue["comments"] = 1
+        source.comments = lambda row: [comment]
+        sync(source, issues, journal, datetime(2026, 1, 5, tzinfo=timezone.utc), 1)
         comment["body"] = "Use repair for this volume"
         # Manual audit must catch a same-count comment edit even with unchanged issue metadata.
         audit = sync(source, issues, journal, datetime(2026, 1, 9, tzinfo=timezone.utc), 0)

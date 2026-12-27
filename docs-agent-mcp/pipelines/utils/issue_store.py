@@ -106,11 +106,21 @@ class IssueStore:
         rows = self._rows(f"issue_id == {int(key)}", ["id", "fingerprint"])
         return {row["id"]: row["fingerprint"] for row in rows}
 
-    def replace(self, key, records):
-        before = self.inventory(key)
+    def replace(self, key, records, *, partial=False):
         expected = {r["id"]: digest(r) for r in records}
         if not expected or len(expected) != len(records) or any(r["issue_id"] != key for r in records):
             raise ValueError("Invalid issue replacement")
+        if partial:
+            # Replace the body and visible comments normally, including obsolete
+            # chunks of edited text. Absence alone cannot retire unseen comments.
+            visible = {r["comment_id"] for r in records}
+            before = {}
+            for row in self._rows(f"issue_id == {int(key)}", ["id", "comment_id", "fingerprint"]):
+                before[row["id"]] = row["fingerprint"]
+                if row["comment_id"] not in visible:
+                    expected[row["id"]] = row["fingerprint"]
+        else:
+            before = self.inventory(key)
         if before == expected:
             return digest(expected)
         # Finish embedding before the first write. A later 413 must not leave

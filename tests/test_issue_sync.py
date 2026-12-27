@@ -50,9 +50,9 @@ def test_paginate_beyond_cap_skip_pr_and_future_keep_full_precision():
     assert s.get.call_args.kwargs["page"] == 3
 
 
-def test_partial_thread_does_not_reach_store():
+def test_changed_thread_does_not_reach_store():
     s = source()
-    s.get = Mock(return_value=[{"id": 9}])
+    s.get = Mock(side_effect=[[{"id": 9}], [{"id": 9}], dict(issue(), comments=3)])
     with pytest.raises(RuntimeError, match="Incomplete"):
         s.comments(dict(issue(), comments=2))
 
@@ -273,16 +273,23 @@ def test_partial_comments_isolate_gap_and_resume_after_restart(tmp_path):
     thread["body"] = "edited"
     s.issues.return_value = [thread, issue(2)]
     s.get.side_effect = [comments[:1], comments[:1], thread]
-    with pytest.raises(RuntimeError, match="1 incomplete threads"):
-        sync(s, store, j, NOW + timedelta(hours=6), 24)
-    assert {k: db.rows[k] for k in previous} == previous
+    result = sync(s, store, j, NOW + timedelta(hours=6), 24)
+    assert result["comment_mismatches"] == 1
+    assert all(db.rows[k] == r for k, r in previous.items() if r["comment_id"] == 9)
+    assert any("edited" in r["content_text"] for r in db.rows.values())
+    assert not any(
+        r["issue_id"] == 1 and r["comment_id"] == 0 and "body" in r["content_text"] for r in db.rows.values()
+    )
     assert any(r["issue_id"] == 2 for r in db.rows.values())
-    assert j.checkpoint(scope) == last
+    assert j.checkpoint(scope) > last
     j.db.close()
     j = Journal(dbpath)
-    assert j.pending(scope) == {1: "incomplete_comments"}
-    s.get.side_effect = [comments, thread]
+    assert j.pending(scope) == {}
+    assert j.comment_retries(scope) == {1: 1}
+    s.issues.return_value = []
+    s.get.side_effect = [thread, comments, thread]
     assert sync(s, store, j, NOW + timedelta(hours=12), 24)["verified"] == 1
+    assert j.mismatch_count(scope) == 0
     assert j.pending(scope) == {}
     assert j.checkpoint(scope) > last
     assert any("edited" in r["content_text"] for r in db.rows.values())
@@ -421,3 +428,51 @@ def test_incompatible_collection_stops_before_any_issue_write():
     with pytest.raises(RuntimeError, match="indexes"):
         IssueStore(db, Mock())
     assert not db.rows
+
+
+@pytest.mark.parametrize("expected,received", [(3, 2), (45, 44), (1, 0)])
+def test_stable_shortfall_indexes_all_visible_comments_and_bounds_retry(expected, received):
+    s = source()
+    store = IssueStore(FakeMilvus(), Mock(side_effect=lambda texts: [[1] for _ in texts]))
+    journal = Journal(":memory:")
+    scope = f"{store.name}:{s.repo_id}"
+    thread = dict(issue(123), number=42, comments=expected)
+    visible = [dict(id=i + 1, body=f"text {i}", updated_at=thread["updated_at"]) for i in range(received)]
+    s.issues = Mock(return_value=[thread])
+    s.get = Mock(side_effect=lambda path, **kw: visible if path.endswith("/comments") else thread)
+    # A gap written by the old worker must become non-blocking after a verified partial write.
+    journal.defer(scope, 123, "incomplete_comments", "2026-01-01T00:00:00Z")
+    result = sync(s, store, journal, NOW, 24)
+    assert result["comment_mismatches"] == 1
+    assert journal.checkpoint(scope) == result["through"]
+    assert not journal.pending(scope)
+    assert journal.db.execute("SELECT number,expected,received FROM comment_mismatches").fetchone() == (
+        42,
+        expected,
+        received,
+    )
+    assert {r["comment_id"] for r in store.client.rows.values()} == set(range(received + 1))
+    writes = store.embed.call_count
+    s.issues.return_value = []
+    for i in range(1, 5):
+        sync(s, store, journal, NOW + timedelta(hours=6 * i), 24)
+    assert journal.mismatch_count(scope) == 1
+    assert journal.comment_retries(scope) == {}
+    assert s.get.call_count == 3 + 3 * 4
+    assert store.embed.call_count == writes
+    journal.db.close()
+
+
+@pytest.mark.parametrize("first,second", [([1], [2]), ([1, 1], [1, 1]), ([1, 2, 3], [1, 2, 3])])
+def test_unstable_or_duplicate_pages_still_block_checkpoint(first, second):
+    s = source()
+    thread = dict(issue(), comments=2)
+    s.issues = Mock(return_value=[thread])
+    s.get = Mock(side_effect=[[{"id": x} for x in page] for page in (first, second)])
+    store = IssueStore(FakeMilvus(), Mock())
+    j = Journal(":memory:")
+    with pytest.raises(RuntimeError, match="Checkpoint retained"):
+        sync(s, store, j, NOW, 24)
+    assert j.checkpoint(f"{store.name}:{s.repo_id}") is None
+    assert not store.client.rows
+    j.db.close()

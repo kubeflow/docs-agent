@@ -70,9 +70,18 @@ The writer holds an exclusive file lock across inventory, embedding and verifica
 
 The first run builds `issues_rag_threads` separately. Later runs use GitHub's
 UTC `since` filter. A second traversal checks for shifting pages. Each repository
-advances independently after a successful comparison. Incomplete comments, API
-limits or missing writes prevent advancement. Rerun the standard schedule to
-resume. A zero-hour overlap explicitly rechecks every issue and thread.
+advances independently after a successful comparison. When two reads return
+the same unique comment IDs below GitHub's reported count and the issue remains
+unchanged, the writer verifies the body and available comments, retains previously
+indexed missing comments and advances the checkpoint. SQLite records the issue
+number, expected and received counts, timestamp and retry count in
+`comment_mismatches`. Incremental runs retry up to ten mismatches per repository,
+at most three times per outstanding issue, even outside the overlap window.
+A complete read clears the mismatch. Changed issues and explicit full scans
+remain eligible after retries are exhausted.
+
+Unstable pagination, API failures during the main scan and unverified writes
+still prevent advancement. Set the overlap to zero for manual reconciliation.
 
 Each issue body and comment has its own chunks and permalink. Content hashes
 allow reuse of vectors when labels or state change. Retire old chunk IDs only

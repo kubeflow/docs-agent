@@ -98,10 +98,18 @@ class GitHub:
         if not count:
             return []
         path = f"/issues/{int(row['number'])}"
+        previous = None
         for _ in range(2):
             comments = list(self.pages(path + "/comments"))
-            if len(comments) == count and len({c["id"] for c in comments}) == count:
+            ids = [comment["id"] for comment in comments]
+            if len(ids) == len(set(ids)) == count:
                 break
+            if len(ids) < count and len(set(ids)) == len(ids) and ids == previous:
+                # Stable shortfall: GitHub can count comments hidden from this reader.
+                break
+            previous = ids
+        else:
+            raise IncompleteThread("Incomplete thread: inconsistent comment pages")
         current = self.get(path)
         if not isinstance(current, dict) or (current["id"], current["updated_at"], current["comments"]) != (
             row["id"],
@@ -109,6 +117,4 @@ class GitHub:
             count,
         ):
             raise IncompleteThread("Incomplete thread: issue changed during retrieval")
-        if len(comments) != count or len({c["id"] for c in comments}) != count:
-            raise IncompleteThread("Incomplete comment thread")
         return comments

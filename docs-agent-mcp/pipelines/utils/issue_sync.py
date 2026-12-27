@@ -6,7 +6,11 @@ import json
 import sqlite3
 from requests import HTTPError
 
+from github_budget import BudgetDeferred
 from issue_source import IncompleteThread, stamp, utc
+
+MAX_COMMENT_RETRIES = 3
+RETRIES_PER_RUN = 10
 
 
 def digest(value):
@@ -58,6 +62,9 @@ class Journal:
           PRIMARY KEY(scope,item));
         CREATE TABLE IF NOT EXISTS gaps(scope TEXT, item INTEGER, reason TEXT NOT NULL, attempted_at TEXT NOT NULL,
           PRIMARY KEY(scope,item));
+        CREATE TABLE IF NOT EXISTS comment_mismatches(
+          scope TEXT, item INTEGER, number INTEGER, expected INTEGER, received INTEGER,
+          attempted_at TEXT, retries INTEGER, PRIMARY KEY(scope,item));
         CREATE TABLE IF NOT EXISTS audit_progress(scope TEXT, item INTEGER, checked_at TEXT NOT NULL,
           PRIMARY KEY(scope,item));
         """)
@@ -91,12 +98,41 @@ class Journal:
         # Old journals have no manifest hash. Recheck them before trusting a cache hit.
         return previous == signature and bool(manifest) and digest(store.inventory(item)) == manifest
 
-    def remember(self, scope, item, signature, manifest, *, audit_time):
+    def comment_retries(self, scope):
+        return dict(
+            self.db.execute(
+                """SELECT item, number FROM comment_mismatches WHERE scope=? AND retries<?
+            ORDER BY attempted_at, item LIMIT ?""",
+                (scope, MAX_COMMENT_RETRIES, RETRIES_PER_RUN),
+            )
+        )
+
+    def mismatch_count(self, scope):
+        return self.db.execute("SELECT count(*) FROM comment_mismatches WHERE scope=?", (scope,)).fetchone()[0]
+
+    def remember(self, scope, row, signature, manifest, *, until, audit, received):
+        item = row["id"]
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO revisions VALUES (?,?,?)", (scope, item, f"{signature}:{manifest}"))
             self.db.execute("DELETE FROM gaps WHERE scope=? AND item=?", (scope, item))
-            if audit_time:
-                self.db.execute("INSERT OR REPLACE INTO audit_progress VALUES (?,?,?)", (scope, item, audit_time))
+            if received < row["comments"]:
+                self.db.execute(
+                    """INSERT INTO comment_mismatches VALUES (?,?,?,?,?,?,0)
+                    ON CONFLICT(scope,item) DO UPDATE SET number=excluded.number,
+                    expected=excluded.expected, received=excluded.received, attempted_at=excluded.attempted_at""",
+                    (scope, item, row["number"], row["comments"], received, until),
+                )
+            else:
+                self.db.execute("DELETE FROM comment_mismatches WHERE scope=? AND item=?", (scope, item))
+            if audit:
+                self.db.execute("INSERT OR REPLACE INTO audit_progress VALUES (?,?,?)", (scope, item, until))
+
+    def attempted_retry(self, scope, item, until):
+        with self.db:
+            self.db.execute(
+                "UPDATE comment_mismatches SET retries=retries+1, attempted_at=? WHERE scope=? AND item=?",
+                (until, scope, item),
+            )
 
     def advance(self, scope, through, *, audited):
         with self.db:
@@ -125,7 +161,9 @@ def _replace(store, repo, row, comments):
     # record was too large. Regenerate text and IDs together, never truncate.
     for width in (440, 220, 110, 55):
         try:
-            return store.replace(row["id"], list(chunks(repo, row, comments, width)))
+            return store.replace(
+                row["id"], list(chunks(repo, row, comments, width)), partial=len(comments) < row["comments"]
+            )
         except HTTPError as exc:
             if exc.response is None or exc.response.status_code != 413:
                 raise
@@ -148,6 +186,8 @@ def sync(source, store, journal, now, overlap_hours):
     # Keep the previous membership until two source scans agree. Never silently
     # prune missing, transferred, private or newly inaccessible issues.
     known = journal.known_items(scope) | store.issue_ids(source.repo) if audit else set()
+    # Retry known shortfalls independently, even outside GitHub's since window.
+    retries = {} if audit else journal.comment_retries(scope)
     seen = {}
     changed = 0
     for row in source.issues(since, until):
@@ -156,7 +196,10 @@ def sync(source, store, journal, now, overlap_hours):
             raise RuntimeError("Pagination shifted")
         signature = revision(row)
         seen[key] = signature
-        if key not in pending and (not audit or key in audited) and journal.matches(scope, key, signature, store):
+        retry = retries.pop(key, None)
+        if retry is not None:
+            journal.attempted_retry(scope, key, until)
+        elif key not in pending and (not audit or key in audited) and journal.matches(scope, key, signature, store):
             continue
         try:
             comments = source.comments(row)
@@ -167,7 +210,7 @@ def sync(source, store, journal, now, overlap_hours):
         if manifest is None:
             journal.defer(scope, key, "embedding_too_large", until)
             continue
-        journal.remember(scope, key, signature, manifest, audit_time=until if audit else None)
+        journal.remember(scope, row, signature, manifest, until=until, audit=audit, received=len(comments))
         changed += 1
     if known.difference(seen):
         raise RuntimeError(
@@ -187,5 +230,26 @@ def sync(source, store, journal, now, overlap_hours):
             f"({sum(reason == 'incomplete_comments' for reason in gaps.values())} incomplete threads, "
             f"{sum(reason == 'embedding_too_large' for reason in gaps.values())} oversized inputs)"
         )
+    for key, number in retries.items():
+        journal.attempted_retry(scope, key, until)
+        try:
+            row = source.get(f"/issues/{number}")
+            if row["id"] != key or row["number"] != number or "pull_request" in row or row["updated_at"] > until:
+                continue
+            comments = source.comments(row)
+        except BudgetDeferred:
+            break
+        except RuntimeError:
+            # An unavailable old thread must not block a verified incremental window.
+            continue
+        manifest = _replace(store, source.repo, row, comments)
+        if manifest is not None:
+            journal.remember(scope, row, revision(row), manifest, until=until, audit=False, received=len(comments))
+            changed += 1
     journal.advance(scope, until, audited=audit)
-    return {"issues": total, "verified": changed, "through": until}
+    return {
+        "issues": total,
+        "verified": changed,
+        "through": until,
+        "comment_mismatches": journal.mismatch_count(scope),
+    }
