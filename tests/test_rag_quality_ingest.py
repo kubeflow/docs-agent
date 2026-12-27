@@ -92,7 +92,7 @@ def search(monkeypatch):
     monkeypatch.setattr(milvus_search, "_require_embedding", lambda query: [0.0])
     monkeypatch.setattr(milvus_search, "bm25_search", bm25)
     monkeypatch.setattr(milvus_search, "hybrid_search", hybrid)
-    monkeypatch.setattr(reranker_client, "rerank_hits", lambda query, hits: hits)
+    monkeypatch.setattr(reranker_client, "rerank_hits_with_status", lambda query, hits: (hits, None))
     return calls
 
 
@@ -123,7 +123,7 @@ def test_reranker_gets_more_candidates_than_top_k(search, monkeypatch):
         return [hit(f"g{i}") for i in range(limit)]
 
     monkeypatch.setattr(milvus_search, "hybrid_search", hybrid)
-    monkeypatch.setattr(reranker_client, "rerank_hits", lambda query, hits: list(reversed(hits)))
+    monkeypatch.setattr(reranker_client, "rerank_hits_with_status", lambda query, hits: (list(reversed(hits)), None))
 
     monkeypatch.setenv("RERANKER_URL", "")
     hits, _ = milvus_search.search_docs_auto("Kubeflow Workspaces overview", 5, [])
