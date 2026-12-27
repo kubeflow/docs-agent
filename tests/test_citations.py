@@ -178,3 +178,22 @@ def test_a_deeper_fence_inside_an_outer_block_does_not_close_it():
     content = "```text\n    ```\n    curl https://example.com/keep\n    ```\n```\n"
 
     assert citations.sanitize_evidence_text(content) == content
+
+
+def test_a_later_block_does_not_override_an_indented_closer():
+    content = (
+        "```sh\n"
+        "curl https://example.com/one\n"
+        " ```\n"
+        "\n"
+        "See https://example.com/docs\n"
+        "```\n"
+        "curl https://example.com/two\n"
+        "```\n"
+    )
+
+    sanitised = citations.sanitize_evidence_text(content)
+
+    assert "https://example.com/one" in sanitised
+    assert "https://example.com/two" in sanitised
+    assert "https://example.com/docs" not in sanitised
