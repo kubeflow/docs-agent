@@ -207,11 +207,16 @@ def search_docs_auto(
     """Plan → search → rerank. Used when SEARCH_MODE=auto."""
     plan = pick_search_plan(query)
     _load(COLLECTION_NAME)
+    planned_mode = plan.retrieval_mode
     plan = downgrade_plan_for_collection(
         plan,
         has_bm25=collection_has_bm25(COLLECTION_NAME),
         has_release_fields=collection_has_release_fields(COLLECTION_NAME),
     )
+
+    degradations: list[str] = []
+    if plan.retrieval_mode != planned_mode:
+        degradations.append("dense_only_fallback")
 
     import reranker_client
 
