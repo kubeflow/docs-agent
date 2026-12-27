@@ -13,6 +13,15 @@ def _sanitize_prose(text: str) -> str:
 
 
 def sanitize_evidence_text(text):
+    """Strip URLs from prose and leave fenced code blocks as written.
+
+    A chunk is not a whole Markdown document: the ingest strips the indent of a
+    block's first line but keeps the indentation of the lines inside it, so a block
+    that sat inside a list arrives with its opening fence at the margin and its
+    closing fence still indented. The opener keeps CommonMark's three-space rule;
+    a closing fence is accepted at any indentation, which is the shape the ingest
+    leaves behind. A block whose fence never closes is still treated as prose.
+    """
     lines = text.splitlines(keepends=True)
     out, prose = [], []
     i = 0
@@ -32,7 +41,7 @@ def sanitize_evidence_text(text):
         marker = m.group(2)
         close = None
         for j in range(i + 1, len(lines)):
-            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
+            cm = re.match(r"^[ \t]*(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
             if cm and cm.group(1)[0] == marker[0] and len(cm.group(1)) >= len(marker):
                 close = j
                 break
