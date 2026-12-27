@@ -5,7 +5,6 @@ from fastmcp.tools import ToolResult
 
 MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\(\s*https?://[^)]+\)")
 BARE_HTTP_URL = re.compile(r"https?://[^\s<>()]+")
-FENCED_CODE = re.compile(r"(?P<fence>`{3,}|~{3,})[ \t]*[^\n]*\n[\s\S]*?\n[ \t]*(?P=fence)")
 
 
 def _sanitize_prose(text: str) -> str:
@@ -13,22 +12,38 @@ def _sanitize_prose(text: str) -> str:
     return BARE_HTTP_URL.sub("", text)
 
 
-def sanitize_evidence_text(value: object) -> str:
-    """Keep URLs out of LLM-facing evidence; structured citations retain them.
+def sanitize_evidence_text(text):
+    lines = text.splitlines(keepends=True)
+    out, prose = [], []
+    i = 0
 
-    A fenced code block is left verbatim: docs pages and issues carry install
-    commands whose argument is a URL (``kubectl apply -f https://...``), and
-    deleting it leaves the model with a command that cannot run.
-    """
-    text = str(value or "")
-    parts: list[str] = []
-    last_end = 0
-    for match in FENCED_CODE.finditer(text):
-        parts.append(_sanitize_prose(text[last_end : match.start()]))
-        parts.append(match.group(0))
-        last_end = match.end()
-    parts.append(_sanitize_prose(text[last_end:]))
-    return "".join(parts)
+    def flush():
+        if prose:
+            out.append(_sanitize_prose("".join(prose)))
+            prose.clear()
+
+    while i < len(lines):
+        line = lines[i].rstrip("\r\n")
+        m = re.match(r"^( {0,3})(`{3,}|~{3,})(.*)$", line)
+        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
+            prose.append(lines[i])
+            i += 1
+            continue
+        marker = m.group(2)
+        close = None
+        for j in range(i + 1, len(lines)):
+            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
+            if cm and cm.group(1)[0] == marker[0] and len(cm.group(1)) >= len(marker):
+                close = j
+                break
+        if close is None:
+            prose.extend(lines[i:])
+            break
+        flush()
+        out.extend(lines[i : close + 1])
+        i = close + 1
+    flush()
+    return "".join(out)
 
 
 def format_release_date(value: object) -> str:
