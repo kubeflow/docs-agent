@@ -249,7 +249,9 @@ def search_docs_auto(
     if plan.retrieval_mode == "bm25":
         hits = rerank_hits_after_search(plan, hits, query, fetch_limit)
         if not plan.rerank_by_release_date:
-            hits = reranker_client.rerank_hits(query, hits)
+            hits, reranker_degradation = reranker_client.rerank_hits_with_status(query, hits)
+            if reranker_degradation:
+                degradations.append(reranker_degradation)
         general_added = 0
         if plan.add_general_hits and not filter_fallback:
             general_depth = max(top_k, RERANK_CANDIDATE_DEPTH) if reranker_client.enabled() else top_k
@@ -264,14 +266,20 @@ def search_docs_auto(
             except Exception as exc:
                 # The release-note hits are still a valid answer to a "latest" question.
                 print(f"General search for a latest/current query failed: {exc}")
+                degradations.append("general_search_failed")
                 general = []
-            general = reranker_client.rerank_hits(query, general)
+            general, reranker_degradation = reranker_client.rerank_hits_with_status(query, general)
+            if reranker_degradation:
+                degradations.append(reranker_degradation)
             merged = merge_release_and_general_hits(hits[:top_k], general, top_k)
             general_added = sum(1 for hit in merged if hit.get("entity", {}).get("doc_type") != "release")
             hits = merged
         hits = hits[:top_k]
+        if filter_fallback:
+            degradations.append("filter_fallback")
         meta = retrieval_metadata(
             plan,
+            degradations=degradations,
             candidate_depth=fetch_limit,
             filter_expr=filter_expr or None,
             filter_fallback=filter_fallback,
@@ -279,16 +287,21 @@ def search_docs_auto(
         )
         return hits, meta
     if plan.retrieval_mode == "hybrid":
-        hits = reranker_client.rerank_hits(query, hits)[:top_k]
+        hits, reranker_degradation = reranker_client.rerank_hits_with_status(query, hits)
+        if reranker_degradation:
+            degradations.append(reranker_degradation)
         meta = retrieval_metadata(
             plan,
+            degradations=degradations,
             candidate_depth=fetch_limit,
             filter_expr=filter_expr or None,
         )
-        return hits, meta
+        return hits[:top_k], meta
 
-    hits = reranker_client.rerank_hits(query, hits)[:top_k]
-    return hits, retrieval_metadata(plan)
+    hits, reranker_degradation = reranker_client.rerank_hits_with_status(query, hits)
+    if reranker_degradation:
+        degradations.append(reranker_degradation)
+    return hits[:top_k], retrieval_metadata(plan, degradations=degradations)
 
 
 @flo_tracing.traced(
