@@ -94,3 +94,57 @@ def test_unclosed_fence_is_treated_as_prose():
     text = citations.sanitize_evidence_text("```bash\ncurl https://example.com/x\n")
 
     assert "https://example.com/x" not in text
+
+
+def test_fence_inside_sentence():
+    content = (
+        "Install it first.\n\n"
+        "```bash\n"
+        "curl https://example.com/install.sh\n"
+        "```\n\n"
+        "Then read https://example.com/docs for details.\n"
+    )
+
+    result = citations.sanitize_evidence_text(content)
+
+    assert "curl https://example.com/install.sh" in result
+    assert "https://example.com/docs" not in result
+
+
+def test_empty_fenced_block():
+    content = "```bash\n```\nSee https://example.com/docs for details.\n"
+
+    result = citations.sanitize_evidence_text(content)
+
+    assert result == "```bash\n```\nSee  for details.\n"
+
+
+def test_closing_fence_must_be_clean():
+    content = (
+        "```bash\n"
+        "curl https://example.com/keep\n"
+        "```python\n"
+        "curl https://example.com/also-keep\n"
+        "```\n"
+        "See https://example.com/remove for details.\n"
+    )
+
+    result = citations.sanitize_evidence_text(content)
+
+    assert "https://example.com/keep" in result
+    assert "https://example.com/also-keep" in result
+    assert "https://example.com/remove" not in result
+
+
+def test_longer_closing_fence():
+    content = (
+        "```bash\n"
+        "curl https://example.com/keep\n"
+        "````\n"
+        "See https://example.com/remove for details.\n"
+    )
+
+    result = citations.sanitize_evidence_text(content)
+
+    assert "https://example.com/keep" in result
+    assert "https://example.com/remove" not in result
