@@ -5,13 +5,25 @@ from fastmcp.tools import ToolResult
 
 MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\(\s*https?://[^)]+\)")
 BARE_HTTP_URL = re.compile(r"https?://[^\s<>()]+")
+FENCED_BLOCK = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[`~]*[ \t]*$", re.DOTALL | re.MULTILINE)
+
+
+def _strip_urls(text: str) -> str:
+    text = MARKDOWN_LINK.sub(r"\1", text)
+    return BARE_HTTP_URL.sub("", text)
 
 
 def sanitize_evidence_text(value: object) -> str:
-    """Keep URLs out of LLM-facing evidence; structured citations retain them."""
+    """Keep URLs out of prose; code blocks pass through so commands keep their links."""
     text = str(value or "")
-    text = MARKDOWN_LINK.sub(r"\1", text)
-    return BARE_HTTP_URL.sub("", text)
+    parts: list[str] = []
+    pos = 0
+    for block in FENCED_BLOCK.finditer(text):
+        parts.append(_strip_urls(text[pos:block.start()]))
+        parts.append(block.group(0))
+        pos = block.end()
+    parts.append(_strip_urls(text[pos:]))
+    return "".join(parts)
 
 
 def format_release_date(value: object) -> str:
