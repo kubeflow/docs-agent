@@ -5,6 +5,10 @@ from fastmcp.tools import ToolResult
 
 MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\(\s*https?://[^)]+\)")
 BARE_HTTP_URL = re.compile(r"https?://[^\s<>()]+")
+# A fence line: optional indent, a run of three or more backticks or tildes, then an
+# info string. A backtick fence's info string may not contain a backtick, so an inline
+# ```snippet``` in a sentence is not an opener.
+FENCE_OPEN = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$")
 
 
 def _sanitize_prose(text: str) -> str:
@@ -12,38 +16,56 @@ def _sanitize_prose(text: str) -> str:
     return BARE_HTTP_URL.sub("", text)
 
 
-def sanitize_evidence_text(text):
-    lines = text.splitlines(keepends=True)
-    out, prose = [], []
-    i = 0
+def _closer(fence: str) -> re.Pattern[str]:
+    """A closing fence: the same character, at least as long, nothing else on the line."""
+    return re.compile(r"^[ \t]*" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}[ \t]*$")
 
-    def flush():
-        if prose:
-            out.append(_sanitize_prose("".join(prose)))
-            prose.clear()
 
-    while i < len(lines):
-        line = lines[i].rstrip("\r\n")
-        m = re.match(r"^( {0,3})(`{3,}|~{3,})(.*)$", line)
-        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
-            prose.append(lines[i])
-            i += 1
+def _split_fenced_blocks(text: str) -> list[tuple[bool, str]]:
+    """Split text into (is_fenced_code, segment) pairs, one pass over the lines.
+
+    A closer must be the same character as the opener, at least as long, with only
+    whitespace after it, so a line like ```not-a-close inside a block does not end it
+    and an empty block closes on the next line. An opener with no closer is prose, so
+    an unclosed fence never protects a URL.
+    """
+    segments: list[tuple[bool, str]] = []
+    prose: list[str] = []
+    code: list[str] | None = None
+    closer: re.Pattern[str] | None = None
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        if code is not None:
+            code.append(line)
+            if closer is not None and closer.match(stripped):
+                if prose:
+                    segments.append((False, "".join(prose)))
+                    prose = []
+                segments.append((True, "".join(code)))
+                code, closer = None, None
             continue
-        marker = m.group(2)
-        close = None
-        for j in range(i + 1, len(lines)):
-            cm = re.match(r"^ {0,3}(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
-            if cm and cm.group(1)[0] == marker[0] and len(cm.group(1)) >= len(marker):
-                close = j
-                break
-        if close is None:
-            prose.extend(lines[i:])
-            break
-        flush()
-        out.extend(lines[i : close + 1])
-        i = close + 1
-    flush()
-    return "".join(out)
+        match = FENCE_OPEN.match(stripped)
+        if match and not (match.group("fence")[0] == "`" and "`" in match.group("info")):
+            code = [line]
+            closer = _closer(match.group("fence"))
+            continue
+        prose.append(line)
+    if code is not None:
+        prose.extend(code)
+    if prose:
+        segments.append((False, "".join(prose)))
+    return segments
+
+
+def sanitize_evidence_text(value: object) -> str:
+    """Keep URLs out of LLM-facing evidence; structured citations retain them.
+
+    A fenced code block is left verbatim: docs pages and issues carry install
+    commands whose argument is a URL (``kubectl apply -f https://...``), and
+    deleting it leaves the model with a command that cannot run.
+    """
+    text = str(value or "")
+    return "".join(part if is_code else _sanitize_prose(part) for is_code, part in _split_fenced_blocks(text))
 
 
 def format_release_date(value: object) -> str:
