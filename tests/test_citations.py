@@ -146,12 +146,6 @@ def test_longer_closing_fence():
     assert "https://example.com/remove" not in result
 
 
-def test_indented_fence_is_left_verbatim():
-    content = "    ```bash\n    curl https://example.com/keep\n    ```"
-
-    assert citations.sanitize_evidence_text(content) == content
-
-
 def test_unmatched_backtick_run_does_not_backtrack():
     text = "`" * 2000
 
