@@ -44,6 +44,9 @@ def sanitize_evidence_text(text):
         # that contains a deeper fence is not cut short. Only when there is none do we
         # take a deeper one, which is the shape the ingest leaves for a block that sat
         # inside a list item: the first line is dedented, the lines inside it are not.
+               # But a shallower fence after unindented prose is a later block's opener, not
+                # this block's closer: the deeper fence already closed this block, and the
+                # prose between the two blocks must still be sanitised.
         close = None
         deeper = None
         for j in range(i + 1, len(lines)):
@@ -51,7 +54,12 @@ def sanitize_evidence_text(text):
             if not cm or cm.group(2)[0] != marker[0] or len(cm.group(2)) < len(marker):
                 continue
             if len(cm.group(1)) <= opener_indent:
-                close = j
+                if deeper is not None and any(
+                    line.strip() and not line[0].isspace() for line in lines[deeper + 1 : j]
+                ):
+                    close = deeper
+                else:
+                    close = j
                 break
             if deeper is None:
                 deeper = j
