@@ -123,9 +123,10 @@ Key defaults: `target_tokens=350`, `overlap_tokens=50`, 768-d dense vectors, exp
 
 ## Issue sync recovery
 
-Keep the checkpoint volume mounted for every run. The first run, a weekly audit
-and an explicit zero-hour backfill scan full issue threads. Routine runs overlap
-the last verified checkpoint. Check per-repository progress and compare exact
+Keep the checkpoint volume mounted for every run. The first run scans full issue threads.
+Routine runs overlap the last verified checkpoint regardless of its age.
+Set updated_within_hours=0 for manual reconciliation. Interrupted full passes
+can resume from saved progress. Deletions may remain visible until reconciliation. Check per-repository progress and compare exact
 labels against GitHub before switching the search collection. Retain the old
 collection until a scheduled follow-up succeeds.
 

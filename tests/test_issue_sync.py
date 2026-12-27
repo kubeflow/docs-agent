@@ -174,7 +174,7 @@ def test_full_inventory_detects_missing_issue_even_after_journal_loss():
     sync(s, store, j, NOW, 24)
     checkpoint = j.checkpoint("threads:7:95700338")
     s.issues.return_value = []
-    for days, overlap in [(1, 0), (8, 24)]:
+    for days, overlap in [(1, 0), (8, 0)]:
         with pytest.raises(RuntimeError, match="missing from repository"):
             sync(s, store, j, NOW + timedelta(days=days), overlap)
         assert j.checkpoint("threads:7:95700338") == checkpoint
@@ -289,7 +289,7 @@ def test_partial_comments_isolate_gap_and_resume_after_restart(tmp_path):
     j.db.close()
 
 
-def test_weekly_audit_repairs_same_count_comment_even_with_stable_metadata():
+def test_checkpoint_age_never_forces_full_scan_but_manual_scan_repairs_comments():
     s = source()
     db = FakeMilvus()
     store = IssueStore(db, lambda texts: [[1] for _ in texts])
@@ -298,7 +298,12 @@ def test_weekly_audit_repairs_same_count_comment_even_with_stable_metadata():
     s.issues = Mock(return_value=[row])
     s.comments = Mock(side_effect=[[dict(id=5, body=body, updated_at=row["updated_at"])] for body in ("old", "new")])
     sync(s, store, j, NOW, 24)
-    sync(s, store, j, NOW + timedelta(days=7), 24)
+    for days in (7, 30, 365):
+        sync(s, store, j, NOW + timedelta(days=days), 24)
+        assert s.issues.call_args.args[0] is not None
+        assert s.comments.call_count == 1
+    sync(s, store, j, NOW + timedelta(days=366), 0)
+    assert s.issues.call_args.args[0] is None
     assert s.comments.call_count == 2
     assert [r["content_text"].split("\n", 1)[1] for r in db.rows.values() if r["comment_id"]] == ["new"]
     j.db.close()

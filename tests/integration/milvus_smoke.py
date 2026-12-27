@@ -63,8 +63,8 @@ def seed(client):
         )
         sync(source, issues, journal, datetime(2026, 1, 2, tzinfo=timezone.utc), 1)
         comment["body"] = "Use repair for this volume"
-        # Weekly audit must catch a same-count comment edit even with unchanged issue metadata.
-        audit = sync(source, issues, journal, datetime(2026, 1, 9, tzinfo=timezone.utc), 1)
+        # Manual audit must catch a same-count comment edit even with unchanged issue metadata.
+        audit = sync(source, issues, journal, datetime(2026, 1, 9, tzinfo=timezone.utc), 0)
         replay = sync(source, issues, journal, datetime(2026, 1, 10, tzinfo=timezone.utc), 1)
         assert audit["verified"] == 1 and replay["verified"] == 0
         assert len(issues.inventory(key)) == 2

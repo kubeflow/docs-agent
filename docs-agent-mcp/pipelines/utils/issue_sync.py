@@ -54,7 +54,6 @@ class Journal:
         self.db = sqlite3.connect(path, timeout=0)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS checkpoints(scope TEXT PRIMARY KEY, through TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS audits(scope TEXT PRIMARY KEY, through TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS revisions(scope TEXT, item INTEGER, fingerprint TEXT,
           PRIMARY KEY(scope,item));
         CREATE TABLE IF NOT EXISTS gaps(scope TEXT, item INTEGER, reason TEXT NOT NULL, attempted_at TEXT NOT NULL,
@@ -66,10 +65,6 @@ class Journal:
     def checkpoint(self, scope):
         row = self.db.execute("SELECT through FROM checkpoints WHERE scope=?", (scope,)).fetchone()
         return row[0] if row else None
-
-    def needs_audit(self, scope, until):
-        row = self.db.execute("SELECT through FROM audits WHERE scope=?", (scope,)).fetchone()
-        return not row or utc(until) - utc(row[0]) >= timedelta(days=7)
 
     def known_items(self, scope):
         return {row[0] for row in self.db.execute("SELECT item FROM revisions WHERE scope=?", (scope,))}
@@ -83,7 +78,7 @@ class Journal:
 
     def audited_items(self, scope, until):
         # Resume an interrupted full pass without downloading already checked comments.
-        # A persistent gap must not exempt the rest of the repository from future audits.
+        # Expire stale partial work only. This cutoff never schedules a scan.
         cutoff = stamp(utc(until) - timedelta(days=7))
         rows = self.db.execute("SELECT item FROM audit_progress WHERE scope=? AND checked_at>?", (scope, cutoff))
         return {row[0] for row in rows}
@@ -107,7 +102,6 @@ class Journal:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO checkpoints VALUES (?,?)", (scope, through))
             if audited:
-                self.db.execute("INSERT OR REPLACE INTO audits VALUES (?,?)", (scope, through))
                 self.db.execute("DELETE FROM audit_progress WHERE scope=?", (scope,))
 
 
@@ -148,7 +142,8 @@ def sync(source, store, journal, now, overlap_hours):
         raise ValueError("Negative overlap")
     pending = journal.pending(scope)
     audited = journal.audited_items(scope, until)
-    audit = not last or not overlap_hours or bool(audited) or journal.needs_audit(scope, until)
+    # Only bootstrap, an explicit zero-hour request or an interrupted full pass scans all issues.
+    audit = not last or not overlap_hours or bool(audited)
     since = None if audit else stamp(utc(last) - timedelta(hours=overlap_hours))
     # Keep the previous membership until two source scans agree. Never silently
     # prune missing, transferred, private or newly inaccessible issues.
