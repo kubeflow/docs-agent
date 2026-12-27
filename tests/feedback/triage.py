@@ -285,8 +285,12 @@ def probe(question: str) -> dict:
             r, _ = _mcp_post(
                 {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": tool, "arguments": args}}, sid
             )
-            content = (r.get("result") or {}).get("content") or []
-            res[key] = split_chunks(content[0].get("text", "") if content else "")
+            result = r.get("result") or {}
+            content = result.get("content") or []
+            text = content[0].get("text", "") if content else ""
+            if result.get("isError") or text.startswith(("Search failed:", "Search rejected:")):
+                raise ValueError(text)
+            res[key] = split_chunks(text)
         except (urllib.error.URLError, TimeoutError, ValueError) as e:  # reported, not fatal
             res[key + "_error"] = str(e)[:120]
     return res
@@ -351,6 +355,7 @@ def diagnose(trace_id: str) -> dict:
         return {**base, "layer": "agent_skipped_retrieval", "reason": "No retrieval tool call in the trace."}
 
     p = probe(q)
+    probe_errors = [v for k, v in p.items() if k.endswith("_error")]
     agent_rel = relevant(q, t["chunks"])
     docs_rel = relevant(q, p["docs"])
     issues_rel = relevant(q, p["issues"])
@@ -365,6 +370,8 @@ def diagnose(trace_id: str) -> dict:
         layer, reason = "retrieval", "A relevant doc exists in the index but the agent's search did not surface it."
     elif issues_rel and not used_issues:
         layer, reason = "tool_routing", "A relevant GitHub issue exists but the agent never searched issues."
+    elif probe_errors:
+        layer, reason = "unknown", f"Could not search the index to check for a content gap: {probe_errors[0]}"
     else:
         handled = bool(chk.get("admits_not_found"))
         layer = "content_gap_handled" if handled else "content_gap_hallucination"
@@ -378,7 +385,7 @@ def diagnose(trace_id: str) -> dict:
         "agent_relevant": len(agent_rel),
         "docs_relevant": len(docs_rel),
         "issues_relevant": len(issues_rel),
-        "probe_errors": [v for k, v in p.items() if k.endswith("_error")],
+        "probe_errors": probe_errors,
     }
 
 
