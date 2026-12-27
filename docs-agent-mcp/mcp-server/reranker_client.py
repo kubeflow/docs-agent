@@ -49,15 +49,23 @@ def rerank_hits_with_status(
             timeout=timeout,
         )
         response.raise_for_status()
+        payload = response.json()
     except Exception as exc:
         print(f"Reranker failed: {exc}")
         return hits, "reranker_failed"
 
-    payload = response.json()
-    if not isinstance(payload, list):
+    if not isinstance(payload, list) or not payload:
         print(f"Reranker returned unexpected format: {type(payload)}")
         return hits, "reranker_unexpected_format"
 
+    if any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("index"), int)
+        or not isinstance(item.get("score"), (int, float))
+        for item in payload
+    ):
+        print("Reranker returned malformed items")
+        return hits, "reranker_unexpected_format"
     # TEI /rerank returns a list of {"index": int, "score": float}
     # It returns them sorted by score.
     reranked = []
