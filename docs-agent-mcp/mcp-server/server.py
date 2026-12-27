@@ -16,7 +16,11 @@ from citations import (
 from intent_router import RetrievalPlan, retrieval_metadata
 import flo_tracing
 import milvus_search
-from milvus_search import search_collection, search_docs_auto
+from milvus_search import (
+    search_collection,
+    search_collection_with_status,
+    search_docs_auto,
+)
 
 PORT = int(os.getenv("PORT", "8000"))
 MAX_QUERY_CHARS = int(os.getenv("MAX_QUERY_CHARS", "512"))
@@ -70,13 +74,16 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
         if milvus_search.SEARCH_MODE == "auto":
             hits, retrieval_meta = search_docs_auto(query, top_k, DOCS_OUTPUT_FIELDS)
         else:
-            hits = search_collection(milvus_search.COLLECTION_NAME, query, top_k, DOCS_OUTPUT_FIELDS)
+            hits, degradations = search_collection_with_status(
+                milvus_search.COLLECTION_NAME, query, top_k, DOCS_OUTPUT_FIELDS
+            )
             retrieval_meta = retrieval_metadata(
                 RetrievalPlan(
                     intent="explicit",
                     retrieval_mode=milvus_search.SEARCH_MODE,
                     reason=f"SEARCH_MODE={milvus_search.SEARCH_MODE}",
-                )
+                ),
+                degradations=degradations,
             )
     except RuntimeError as exc:
         return text_tool_result(f"Search failed: {exc}")
