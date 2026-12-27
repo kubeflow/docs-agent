@@ -7,7 +7,7 @@ from pathlib import Path
 from kfp import compiler, dsl, kubernetes
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "utils"))
-from issue_source import REPOSITORIES
+from repo_catalog import repositories
 
 IMAGE = os.environ.get("DOCS_INGEST_IMAGE")
 if not IMAGE or IMAGE.endswith(":latest"):
@@ -46,19 +46,26 @@ def sync_repository(repo: str, updated_within_hours: int):
             source.session.close()
 
 
+def _schedule(repo, updated_within_hours):
+    task = sync_repository(repo=repo, updated_within_hours=updated_within_hours)
+    task.set_caching_options(False)
+    task.set_cpu_request("100m").set_cpu_limit("1").set_memory_request("256Mi").set_memory_limit("1Gi")
+    kubernetes.mount_pvc(task, pvc_name="flo-ingest-state", mount_path="/state")
+    kubernetes.use_secret_as_env(task, secret_name="github-pat", secret_key_to_env={"Github_Pat": "Github_Pat"})
+    kubernetes.use_secret_as_env(
+        task,
+        secret_name="milvus-auth",
+        secret_key_to_env={"MILVUS_USER": "MILVUS_USER", "MILVUS_PASSWORD": "MILVUS_PASSWORD"},
+    )
+
+
 @dsl.pipeline(name="github-issues-rag", description="Incremental issue and comment ingestion")
-def github_issues_rag_pipeline(updated_within_hours: int = 24):
-    with dsl.ParallelFor(items=list(REPOSITORIES), parallelism=1) as repo:
-        task = sync_repository(repo=repo, updated_within_hours=updated_within_hours)
-        task.set_caching_options(False)
-        task.set_cpu_request("100m").set_cpu_limit("1").set_memory_request("256Mi").set_memory_limit("1Gi")
-        kubernetes.mount_pvc(task, pvc_name="flo-ingest-state", mount_path="/state")
-        kubernetes.use_secret_as_env(task, secret_name="github-pat", secret_key_to_env={"Github_Pat": "Github_Pat"})
-        kubernetes.use_secret_as_env(
-            task,
-            secret_name="milvus-auth",
-            secret_key_to_env={"MILVUS_USER": "MILVUS_USER", "MILVUS_PASSWORD": "MILVUS_PASSWORD"},
-        )
+def github_issues_rag_pipeline(updated_within_hours: int = 24, repo: str = ""):
+    with dsl.If(repo != ""):
+        _schedule(repo, updated_within_hours)
+    with dsl.Else():
+        with dsl.ParallelFor(items=list(repositories("issues")), parallelism=1) as item:
+            _schedule(item, updated_within_hours)
 
 
 if __name__ == "__main__":

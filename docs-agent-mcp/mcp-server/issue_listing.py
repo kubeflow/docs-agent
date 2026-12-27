@@ -4,25 +4,23 @@ import re
 from urllib.parse import urlencode
 import requests
 
-REPOS = frozenset(
-    "pipelines trainer notebooks katib sdk hub spark-operator community-distribution dashboard website".split()
-)
+from retrieval import resolve_repo
 
 
 def issue_page(repo, label, state, page):
-    name = repo.strip().lower().removeprefix("kubeflow/")
-    if name not in REPOS or state not in {"open", "closed", "all"} or not 1 <= page <= 10000:
+    name = resolve_repo(repo, "issues")
+    if state not in {"open", "closed", "all"} or not 1 <= page <= 10000:
         raise ValueError("Use a configured Kubeflow repository, a valid state and a positive page.")
     label = label.strip()
     if not re.fullmatch(r"[\w /.+:-]{1,50}", label):
         raise ValueError("Provide one exact label, such as good first issue.")
-    base = f"https://github.com/kubeflow/{name}/issues"
+    base = f"https://github.com/{name}/issues"
     query = f'is:issue label:"{label}"'
     if state != "all":
         query += " is:" + state
     link = base + "?" + urlencode({"q": query})
     response = requests.get(
-        f"https://api.github.com/repos/kubeflow/{name}/issues",
+        f"https://api.github.com/repos/{name}/issues",
         params={"labels": label, "state": state, "page": page, "per_page": 25, "sort": "created", "direction": "asc"},
         timeout=(3, 8),
         allow_redirects=False,

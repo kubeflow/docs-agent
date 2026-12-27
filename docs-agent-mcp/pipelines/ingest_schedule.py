@@ -48,6 +48,11 @@ PIPELINES = {
 }
 
 
+def _check_arguments(arguments):
+    if any(any(word in key.lower() for word in ("token", "password", "secret", "github_pat")) for key in arguments):
+        raise ValueError("Use Kubernetes secret references for credentials")
+
+
 def load_config(path: str) -> dict:
     config = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(config.get("preserveExisting", False), bool):
@@ -65,6 +70,7 @@ def load_config(path: str) -> dict:
             raise ValueError(f"{schedule['name']}: cron needs six fields (seconds first)")
         if not isinstance(schedule.get("arguments", {}), dict):
             raise ValueError(f"{schedule['name']}: arguments must be an object")
+        _check_arguments(schedule.get("arguments", {}))
     config.setdefault("experiment", "flo-ingest")
     return config
 
@@ -210,6 +216,7 @@ def run_once(client, config: dict, name: str, overrides: dict) -> str:
     if schedule is None:
         raise SystemExit(f"no schedule named {name!r}; have {[s['name'] for s in config['schedules']]}")
     arguments = {**schedule.get("arguments", {}), **overrides}
+    _check_arguments(arguments)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     with tempfile.TemporaryDirectory() as out_dir:
         result = client.create_run_from_pipeline_package(
@@ -219,7 +226,7 @@ def run_once(client, config: dict, name: str, overrides: dict) -> str:
             experiment_name=config["experiment"],
             enable_caching=False,
         )
-    print(f"started run {result.run_id} ({name}) with {arguments}")
+    print(f"started run {result.run_id} ({name})")
     return result.run_id
 
 

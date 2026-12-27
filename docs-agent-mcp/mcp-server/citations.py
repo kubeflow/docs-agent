@@ -123,6 +123,8 @@ def format_issues_hits(hits: list[dict]) -> tuple[str, list[dict]]:
             citation["issue_number"] = issue_num
         if issue_state:
             citation["issue_state"] = issue_state
+        if "comment_id" in entity:
+            citation["comment_id"] = entity["comment_id"]
         if labels:
             citation["issue_labels"] = labels
         citations.append(citation)
@@ -200,7 +202,18 @@ def search_tool_result(
 def indexed_packet(corpus: str, result: ToolResult) -> ToolResult:
     """Keep source provenance in MCP metadata. IDs are local to this tool result."""
     rows = (result.structured_content or {}).get("citations", [])
-    text = result.content[0].text if rows else ""
+    metadata = (result.structured_content or {}).get("retrieval", {})
+    if not rows:
+        return ToolResult(
+            content=result.content[0].text,
+            structured_content={
+                "corpus": corpus,
+                "citations": [],
+                "gaps": [metadata.get("status", "no_match")],
+                "retrieval": metadata,
+            },
+        )
+    text = result.content[0].text
     selected = []
     for row in rows:
         url = row.get("url", "")
@@ -252,6 +265,7 @@ def indexed_packet(corpus: str, result: ToolResult) -> ToolResult:
         structured_content={
             "corpus": corpus,
             "citations": selected,
+            "retrieval": metadata,
             "gaps": [] if selected else ["No verified sources"],
         },
     )

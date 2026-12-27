@@ -1,271 +1,217 @@
-"""
-Utilities for YAML-aware and Python AST-aware code chunking.
-
-Splits Kubernetes YAML manifests at document boundaries (---) and extracts
-resource metadata (apiVersion, kind, name, namespace). For Python files,
-uses the ast module to split at function/class boundaries.
-
-Falls back to RecursiveCharacterTextSplitter when parsing fails.
-"""
+"""Code and manifest parsers shared by local tests and the KFP ingest image."""
 
 import ast
+import json
 import re
+from pathlib import PurePosixPath
+
 import yaml
 
 
-def parse_yaml_documents(content: str, file_path: str = "") -> list[dict]:
-    """Parse a YAML file into per-document chunks with extracted K8s metadata.
-
-    Each YAML document separated by '---' becomes one chunk. Metadata fields
-    (apiVersion, kind, metadata.name, metadata.namespace) are extracted for
-    searchable storage in Milvus.
-
-    For kustomization.yaml files, the entire file is kept as a single chunk
-    since they are typically small.
-
-    Args:
-        content: Raw YAML file content.
-        file_path: Original file path (used for kustomization detection).
-
-    Returns:
-        List of dicts with keys: content, resource_kind, resource_name,
-        resource_namespace, file_type.
-    """
-    chunks = []
-    file_name = file_path.rsplit("/", 1)[-1] if file_path else ""
-
-    # Determine file_type
-    if file_name == "kustomization.yaml" or file_name == "kustomization.yml":
-        file_type = "kustomize"
-    elif file_name.endswith((".yaml", ".yml")):
-        file_type = "yaml"
-    else:
-        file_type = "yaml"
-
-    # Split on YAML document boundaries
-    raw_docs = re.split(r'^---\s*$', content, flags=re.MULTILINE)
-
-    for raw_doc in raw_docs:
-        raw_doc = raw_doc.strip()
-        if not raw_doc or len(raw_doc) < 10:
-            continue
-
-        resource_kind = ""
-        resource_name = ""
-        resource_namespace = ""
-
-        try:
-            parsed = yaml.safe_load(raw_doc)
-            if isinstance(parsed, dict):
-                resource_kind = str(parsed.get("kind", ""))
-                metadata = parsed.get("metadata", {})
-                if isinstance(metadata, dict):
-                    resource_name = str(metadata.get("name", ""))
-                    resource_namespace = str(metadata.get("namespace", ""))
-                # Also capture apiVersion in the content header for context
-        except yaml.YAMLError:
-            # Likely a Helm template or invalid YAML — still index as text
-            pass
-
-        chunks.append({
-            "content": raw_doc,
-            "resource_kind": resource_kind,
-            "resource_name": resource_name,
-            "resource_namespace": resource_namespace,
-            "file_type": file_type,
-        })
-
-    return chunks
+# Only source and configuration families. Documentation is indexed separately.
+EXTENSIONS = set(
+    "py pyi go rs java kt scala proto cpp c h hpp cs rb sql ts tsx js jsx mjs vue svelte html css scss "
+    "yaml yml json jsonnet toml ini xml cfg cue sh bash ps1 tf hcl tpl ipynb".split()
+)
+EXCLUDED_DIRS = {
+    ".git",
+    ".agents",
+    ".claude",
+    ".codex",
+    ".cursor",
+    "node_modules",
+    "vendor",
+    "dist",
+    "build",
+    "third_party",
+    "generated",
+    "__pycache__",
+    ".venv",
+    ".terraform",
+    ".ipynb_checkpoints",
+}
+EXCLUDED_FILES = {
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "npm-shrinkwrap.json",
+    "credentials.json",
+    "secrets.yaml",
+    "secrets.yml",
+    "owners",
+    "owners_aliases",
+    "contributors",
+    "codeowners",
+    "agents",
+    "skill",
+    "contributing",
+    "code_of_conduct",
+    "governance",
+    "maintainers",
+    "authors",
+    "security",
+    "support",
+}
+DECLARATIONS = {
+    "go": re.compile(r"^(?:func\s+(?:\([^\n)]*\)\s*)?|type\s+)(\w+)"),
+    "web": re.compile(
+        r"^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|interface|type|const)\s+([\w$]+)"
+    ),
+}
+SENSITIVE = re.compile(
+    r"(?im)^(?:\s*kind:\s*['\"]?secret\b|.*-----BEGIN (?:\w+ )?PRIVATE KEY-----)"
+    r"|\b(?:gh[pousr]_[a-zA-Z0-9]{30,}|github_pat_[a-zA-Z0-9_]{30,}|AKIA[0-9A-Z]{16})\b"
+    r"|(?i:\b(?:password|client_secret|api_key|access_token)\b\s*[:=]\s*['\"][^'\"\n]{8,}['\"])"
+)
 
 
-def parse_python_ast(content: str, file_path: str = "") -> list[dict]:
-    """Parse a Python file into per-function/class chunks using the ast module.
-
-    Each top-level function or class becomes one chunk. Module-level code
-    (imports, constants) is grouped into a single "module_header" chunk.
-
-    Args:
-        content: Raw Python file content.
-        file_path: Original file path for metadata.
-
-    Returns:
-        List of dicts with keys: content, resource_kind, resource_name,
-        resource_namespace, file_type.
-    """
-    chunks = []
-    lines = content.split("\n")
-
-    try:
-        tree = ast.parse(content)
-    except SyntaxError:
-        # Can't parse — return whole file as one chunk
-        return [{
-            "content": content,
-            "resource_kind": "",
-            "resource_name": "",
-            "resource_namespace": "",
-            "file_type": "python",
-        }]
-
-    # Collect top-level function/class nodes with their line ranges
-    nodes = []
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            nodes.append(node)
-
-    if not nodes:
-        # No functions/classes — return whole file as one chunk
-        return [{
-            "content": content,
-            "resource_kind": "module",
-            "resource_name": file_path.rsplit("/", 1)[-1] if file_path else "",
-            "resource_namespace": "",
-            "file_type": "python",
-        }]
-
-    # Extract module header (everything before first function/class)
-    first_node_line = nodes[0].lineno  # 1-indexed
-    if first_node_line > 1:
-        header = "\n".join(lines[:first_node_line - 1]).strip()
-        if header and len(header) >= 10:
-            chunks.append({
-                "content": header,
-                "resource_kind": "module_header",
-                "resource_name": file_path.rsplit("/", 1)[-1] if file_path else "",
-                "resource_namespace": "",
-                "file_type": "python",
-            })
-
-    # Extract each function/class
-    for i, node in enumerate(nodes):
-        start_line = node.lineno - 1  # Convert to 0-indexed
-
-        # Include decorators if present
-        if node.decorator_list:
-            start_line = node.decorator_list[0].lineno - 1
-
-        # End line: start of next node or end of file
-        if i + 1 < len(nodes):
-            next_start = nodes[i + 1].lineno - 1
-            if nodes[i + 1].decorator_list:
-                next_start = nodes[i + 1].decorator_list[0].lineno - 1
-            end_line = next_start
-        else:
-            end_line = len(lines)
-
-        chunk_content = "\n".join(lines[start_line:end_line]).rstrip()
-        if not chunk_content or len(chunk_content) < 10:
-            continue
-
-        if isinstance(node, ast.ClassDef):
-            kind = "class"
-        elif isinstance(node, ast.AsyncFunctionDef):
-            kind = "async_function"
-        else:
-            kind = "function"
-
-        chunks.append({
-            "content": chunk_content,
-            "resource_kind": kind,
-            "resource_name": node.name,
-            "resource_namespace": "",
-            "file_type": "python",
-        })
-
-    return chunks
+def eligible(path):
+    p = PurePosixPath(path.lower())
+    if p.is_absolute() or ".." in p.parts or set(p.parts) & EXCLUDED_DIRS:
+        return False
+    if (
+        p.name in EXCLUDED_FILES
+        or p.stem in EXCLUDED_FILES
+        or p.name.endswith((".pb.go", ".min.js", ".min.css", ".generated.go", ".gen.go", ".lock.json"))
+    ):
+        return False
+    if p.name.startswith(("zz_generated.", ".env")) or p.parts[:2] in (
+        (".github", "skills"),
+        (".github", "instructions"),
+        (".github", "issue_template"),
+        (".github", "pull_request_template"),
+    ):
+        return False
+    return p.suffix[1:] in EXTENSIONS or p.name.split(".")[0] in {"dockerfile", "makefile", "kustomization"}
 
 
-def parse_json_file(content: str, file_path: str = "") -> list[dict]:
-    """Return a JSON file as a single chunk.
-
-    JSON config files (e.g., package.json, tsconfig.json) are typically small
-    and should be indexed whole.
-
-    Args:
-        content: Raw JSON file content.
-        file_path: Original file path for metadata.
-
-    Returns:
-        Single-element list with the file as one chunk.
-    """
-    return [{
-        "content": content,
-        "resource_kind": "",
-        "resource_name": file_path.rsplit("/", 1)[-1] if file_path else "",
-        "resource_namespace": "",
-        "file_type": "json",
-    }]
-
-
-def chunk_code_file(
-    content: str,
-    file_path: str,
-    chunk_size: int = 1000,
-    chunk_overlap: int = 100,
-) -> list[dict]:
-    """Route a code file to the appropriate parser based on extension.
-
-    Supports .yaml/.yml (YAML-aware), .py (AST-aware), .json, and
-    generic text fallback for other extensions.
-
-    If the parser produces chunks larger than chunk_size, they are
-    sub-split using RecursiveCharacterTextSplitter.
-
-    Args:
-        content: Raw file content.
-        file_path: File path (used for extension detection and metadata).
-        chunk_size: Maximum chunk size in characters.
-        chunk_overlap: Overlap between sub-split chunks.
-
-    Returns:
-        List of dicts with keys: content, resource_kind, resource_name,
-        resource_namespace, file_type.
-    """
-    try:
-        from langchain.text_splitter import RecursiveCharacterTextSplitter
-    except ImportError:
-        from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-    ext = file_path.rsplit(".", 1)[-1].lower() if "." in file_path else ""
-
-    if ext in ("yaml", "yml"):
-        raw_chunks = parse_yaml_documents(content, file_path)
-    elif ext == "py":
-        raw_chunks = parse_python_ast(content, file_path)
-    elif ext == "json":
-        raw_chunks = parse_json_file(content, file_path)
-    else:
-        # Generic text fallback (Dockerfile, Makefile, .sh, .go, etc.)
-        raw_chunks = [{
-            "content": content,
-            "resource_kind": "",
-            "resource_name": file_path.rsplit("/", 1)[-1] if file_path else "",
-            "resource_namespace": "",
-            "file_type": ext if ext else "text",
-        }]
-
-    # Sub-split oversized chunks
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        length_function=len,
-        separators=["\n\n", "\n", ". ", " ", ""],
+def _unit(content, file_type, kind="", name="", namespace=""):
+    return dict(
+        content=content, file_type=file_type, resource_kind=kind, resource_name=name, resource_namespace=namespace
     )
 
-    result = []
-    for chunk in raw_chunks:
-        text = chunk["content"]
-        if len(text) <= chunk_size:
-            result.append(chunk)
-        else:
-            sub_texts = splitter.split_text(text)
-            for sub_text in sub_texts:
-                result.append({
-                    "content": sub_text,
-                    "resource_kind": chunk["resource_kind"],
-                    "resource_name": chunk["resource_name"],
-                    "resource_namespace": chunk["resource_namespace"],
-                    "file_type": chunk["file_type"],
-                })
 
+def parse_yaml_documents(content, file_path=""):
+    kustomize = PurePosixPath(file_path).stem.lower() == "kustomization"
+    chunks = []
+    for raw in re.split(r"^---[ \t]*(?:#[^\n]*)?$", content, flags=re.MULTILINE):
+        raw = raw.strip()
+        if not raw:
+            continue
+        entry = _unit(raw, "kustomize" if kustomize else "yaml")
+        try:
+            data = yaml.safe_load(raw)
+        except (yaml.YAMLError, RecursionError, ValueError):
+            # Helm and other templates are source text. Never render them.
+            data = None
+        if isinstance(data, dict):
+            meta = data.get("metadata")
+            meta = meta if isinstance(meta, dict) else {}
+            for key, value in (
+                ("resource_kind", data.get("kind")),
+                ("resource_name", meta.get("name")),
+                ("resource_namespace", meta.get("namespace")),
+            ):
+                if isinstance(value, str):
+                    entry[key] = value
+        chunks.append(entry)
+    return chunks
+
+
+def _declarations(content, file_path, file_type, starts):
+    if not starts:
+        return [_unit(content, file_type, "module", PurePosixPath(file_path).name)]
+    lines = content.split("\n")
+    if starts[0][0] > 0:
+        starts.insert(0, (0, "module_header", PurePosixPath(file_path).name))
+    chunks = []
+    for i, (start, kind, name) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(lines)
+        text = "\n".join(lines[start:end]).rstrip()
+        if text:
+            chunks.append(_unit(text, file_type, kind, name))
+    return chunks
+
+
+def parse_python_ast(content, file_path=""):
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        return [_unit(content, "python")]
+    kinds = {ast.FunctionDef: "function", ast.AsyncFunctionDef: "async_function", ast.ClassDef: "class"}
+    starts = [
+        ((node.decorator_list or [node])[0].lineno - 1, kinds[type(node)], node.name)
+        for node in tree.body
+        if type(node) in kinds
+    ]
+    return _declarations(content, file_path, "python", starts)
+
+
+def parse_json_file(content, file_path=""):
+    return [_unit(content, "json", name=PurePosixPath(file_path).name)]
+
+
+def _parse(content, path):
+    p = PurePosixPath(path)
+    ext = p.suffix.lower().lstrip(".")
+    if ext in {"yaml", "yml"} or p.name == "Kustomization":
+        return parse_yaml_documents(content, path)
+    if ext in {"py", "pyi"}:
+        return parse_python_ast(content, path)
+    if ext == "json":
+        return parse_json_file(content, path)
+    if ext == "ipynb":
+        notebook = json.loads(content)
+        return [
+            _unit("".join(cell["source"]), "notebook") for cell in notebook["cells"] if cell.get("cell_type") == "code"
+        ]
+    if ext in {"go", "ts", "tsx", "js", "jsx", "mjs"}:
+        pattern = DECLARATIONS["go" if ext == "go" else "web"]
+        starts = [
+            (i, "declaration", match[1]) for i, line in enumerate(content.split("\n")) if (match := pattern.match(line))
+        ]
+        return _declarations(content, path, ext, starts)
+    return [_unit(content, ext or "text", name=p.name)]
+
+
+def chunk_code_file(content, file_path, chunk_size=600, chunk_overlap=60):
+    """Keep source locations through splits. Notebook cells point to the file, never output lines."""
+    if not 0 <= chunk_overlap < chunk_size <= 1000:
+        raise ValueError("Invalid code chunk size or overlap")
+    content = content.replace("\r\n", "\n")
+    result = []
+    cursor = 0
+    line = 1
+    for unit in _parse(content, file_path):
+        text = unit["content"]
+        notebook = unit["file_type"] == "notebook"
+        if not notebook:
+            offset = content.index(text, cursor)
+            line += content.count("\n", cursor, offset)
+            cursor = offset
+        start_line = line
+        pos = 0
+        while pos < len(text):
+            end = min(pos + chunk_size, len(text))
+            # Milvus VARCHAR limits bytes, not characters. Do not truncate a code point.
+            end = pos + len(text[pos:end].encode()[:2000].decode(errors="ignore"))
+            if end < len(text):
+                boundary = text.rfind("\n", pos + max(chunk_overlap, (end - pos) // 2), end)
+                if boundary != -1:
+                    end = boundary + 1
+            part = text[pos:end]
+            if part.strip():
+                row = dict(unit, content=part)
+                if not notebook:
+                    row["line_start"] = line
+                    row["line_end"] = line + part.rstrip("\n").count("\n")
+                result.append(row)
+            if end == len(text):
+                break
+            nxt = end - min(chunk_overlap, (end - pos) // 2)
+            if not notebook:
+                line += text.count("\n", pos, nxt)
+            pos = nxt
+        if not notebook:
+            cursor += len(text)
+            line = start_line + text.count("\n")
     return result

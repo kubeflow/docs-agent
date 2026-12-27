@@ -156,7 +156,7 @@ jobs:
       - name: Build and Push MCP Image
         uses: docker/build-push-action@v5
         with:
-          context: ./docs-agent-mcp/mcp-server
+          context: ./docs-agent-mcp
           file: ./docs-agent-mcp/mcp-server/Dockerfile
           push: true
           tags: |

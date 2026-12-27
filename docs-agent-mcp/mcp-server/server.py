@@ -1,5 +1,6 @@
 """MCP tools: search docs, issues, and code."""
 
+import json
 import os
 import re
 
@@ -19,6 +20,7 @@ import requests
 from issue_listing import issue_page
 from citations import sanitize_evidence_text
 import flo_tracing
+import retrieval
 import milvus_search
 from milvus_search import search_collection, search_docs_auto
 
@@ -27,7 +29,6 @@ MAX_QUERY_CHARS = int(os.getenv("MAX_QUERY_CHARS", "512"))
 MAX_TOP_K = int(os.getenv("MAX_TOP_K", "20"))
 DOCS_CONTEXT_MAX_CHARS = int(os.getenv("DOCS_CONTEXT_MAX_CHARS", "4000"))
 
-SDK_SOURCE = re.compile(r"\bsdk\s+(?:source|code|implementation)\b", re.I)
 SAFE_FILTER = re.compile(r"^[A-Za-z0-9_/.\-]+$")
 
 DOCS_OUTPUT_FIELDS = [
@@ -85,11 +86,11 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
                     reason=f"SEARCH_MODE={milvus_search.SEARCH_MODE}",
                 )
             )
-    except RuntimeError as exc:
-        return text_tool_result(f"Search failed: {exc}")
+    except RuntimeError:
+        return _gap("Documentation search unavailable. Retry later.", "backend_error")
 
     if not hits:
-        return text_tool_result("No results found for your query.")
+        return _gap("No results found for your query.", "no_match")
 
     import compressor
 
@@ -113,108 +114,132 @@ def search_kubeflow_docs(query: str, top_k: int = 5) -> ToolResult:
     return search_tool_result(body, citations, retrieval=retrieval_meta)
 
 
+def _gap(message, status):
+    return search_tool_result(message, [], retrieval={"status": status})
+
+
+def _empty(corpus, collection, names):
+    # Only report absent coverage after checking the repository, without the
+    # user's other constraints. A missing file or issue is not an empty index.
+    if len({retrieval.resolve_repo(n, corpus) for n in names}) == 1:
+        rows = milvus_search.query_rows(collection, "repo_name in " + json.dumps(names), ["id"], 1)
+        if not rows:
+            return _gap("No indexed coverage for the requested repository.", "missing_coverage")
+    label = "issues" if corpus == "issues" else "code results"
+    return _gap(f"No {label} found for your query.", "no_match")
+
+
 @mcp.tool()
 @flo_tracing.traced("tool", inputs=("query", "top_k", "repo", "state"))
 def search_github_issues(query: str, top_k: int = 5, repo: str = "", state: str = "") -> ToolResult:
-    """Search Kubeflow GitHub issues."""
+    """Search discussions. Set repo to owner/name for explicit scope. Use #number for exact issues."""
     try:
         query, top_k = _search_args(query, top_k)
+        names, expr = retrieval.scope(query, repo, "issues")
+        if state and state != "all":
+            if state not in ("open", "closed"):
+                raise ValueError("Invalid state filter value")
+            expr += f' and issue_state == "{state}"'
+        numbers = set(retrieval.ISSUE.findall(query))
+        if numbers:
+            if len(numbers) != 1 or len({retrieval.resolve_repo(n, "issues") for n in names}) != 1:
+                return _gap("Specify one repository and issue number.", "ambiguous_scope")
+            expr += f" and issue_number == {int(next(iter(numbers)))}"
     except ValueError as exc:
-        return text_tool_result(f"Search rejected: {exc}")
-    filters = []
-    if repo:
-        repo = _safe_filter_value("repo", repo)
-        filters.append(f'repo_name == "{repo}"')
-    if state:
-        state = _safe_filter_value("state", state)
-        filters.append(f'issue_state == "{state}"')
-    filter_expr = " and ".join(filters)
+        return _gap(f"Search rejected: {exc}", "invalid_scope")
 
+    collection = milvus_search.ISSUES_COLLECTION_NAME
     try:
-        hits = search_collection(
-            milvus_search.ISSUES_COLLECTION_NAME,
-            query,
-            top_k,
-            ["content_text", "citation_url", "repo_name", "issue_number", "issue_state", "issue_labels"],
-            filter_expr=filter_expr,
-        )
-    except RuntimeError as exc:
-        return text_tool_result(f"Search failed: {exc}")
-
-    if not hits:
-        return text_tool_result("No issues found for your query.")
-
-    body, citations = format_issues_hits(hits)
-    return search_tool_result(body, citations)
-
-
-def _config_path_hint(query: str) -> str:
-    """Prefer the configuration source for defaults, then fall back to normal retrieval."""
-    if re.search(r"\bkatib[-_]config(?:\.ya?ml)?\b", query, re.I):
-        return 'file_path like "%/katib-config.yaml"'
-    if re.search(r"\b(?:notebooks?|jupyter|spawner)\b", query, re.I) and re.search(
-        r"\b(?:pvc|storageclass|storage|workspace|volume|persistentvolumeclaim)\b", query, re.I
-    ):
-        return 'file_path like "%/spawner_ui_config.yaml"'
-    return ""
+        threaded = milvus_search.supports_threads()
+        fields = retrieval.ISSUE_FIELDS + (retrieval.THREAD_FIELDS if threaded else [])
+        depth = retrieval.limit("ISSUE_CANDIDATES", 20, 100) if threaded else top_k
+        # An issue number narrows the search. For follow-up questions rank
+        # within that thread instead of taking its first arbitrary N rows.
+        exact_lookup = not re.search(r"\w", retrieval.ISSUE.sub("", retrieval.REPO.sub("", query)).strip())
+        if numbers and (exact_lookup or retrieval.GITHUB_REPO.match(query) and " " not in query):
+            rows = milvus_search.query_rows(collection, expr, fields, depth)
+            hits = [{"entity": row, "distance": 1.0} for row in rows]
+            if threaded:
+                hits.sort(key=lambda h: (h["entity"]["comment_order"], h["entity"]["chunk_index"]))
+        else:
+            hits = search_collection(collection, query, depth, fields, filter_expr=expr)
+        if not hits:
+            return _empty("issues", collection, names)
+        valid = [
+            h
+            for h in hits
+            if retrieval.verified(h["entity"], names, "issues")
+            and (not state or state == "all" or h["entity"]["issue_state"] == state)
+            and (not numbers or str(h["entity"]["issue_number"]) in numbers)
+        ]
+        if not valid:
+            return _gap("Unverified issue sources.", "untrusted_source")
+        if threaded:
+            groups, degraded = retrieval.issue_context(valid, expr, top_k)
+            body, citations = retrieval.issue_packet(groups)
+            if not citations:
+                return _gap("No excerpt fits the issue context budget.", "context_limit")
+            return search_tool_result(
+                body,
+                citations,
+                retrieval={
+                    "partial": True,
+                    "context_degraded": degraded,
+                    "thread_count": len({(c["repo_name"], c["issue_number"]) for c in citations}),
+                },
+            )
+        body, citations = format_issues_hits(valid[:top_k])
+        return search_tool_result(body, citations)
+    except RuntimeError:
+        return _gap("Issue search unavailable. Retry later.", "backend_error")
 
 
 @mcp.tool()
 @flo_tracing.traced("tool", inputs=("query", "top_k", "resource_kind", "repo"))
 def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", repo: str = "") -> ToolResult:
-    """Search Kubeflow code and YAML manifests."""
+    """Search source and manifests. Set repo to owner/name and resource_kind only when explicitly specified."""
     try:
         query, top_k = _search_args(query, top_k)
+        names, expr = retrieval.scope(query, repo, "code")
+        if resource_kind:
+            expr += " and resource_kind == " + json.dumps(_safe_filter_value("resource_kind", resource_kind))
+        paths = set(retrieval.FILE.findall(query))
+        if paths:
+            clauses = []
+            for path in sorted(paths):
+                key = "file_path" if "/" in path else "file_name"
+                clauses.append(key + " == " + json.dumps(path))
+            expr += " and (" + " or ".join(clauses) + ")"
     except ValueError as exc:
-        return text_tool_result(f"Search rejected: {exc}")
-    filters = []
-    if SDK_SOURCE.search(query):
-        # A deployment manifest cannot verify an SDK API or method signature.
-        filters.append('(file_path like "sdk/%" or file_path like "%/sdk/%")')
-    if resource_kind:
-        resource_kind = _safe_filter_value("resource_kind", resource_kind)
-        filters.append(f"resource_kind == '{resource_kind}'")
-    if repo:
-        repo = _safe_filter_value("repo", repo)
-        filters.append(f'repo_name == "{repo}"')
-    filter_expr = " and ".join(filters)
-
+        return _gap(f"Search rejected: {exc}", "invalid_scope")
+    collection = milvus_search.CODE_COLLECTION_NAME
     try:
-        fields = [
-            "content_text",
-            "citation_url",
-            "file_path",
-            "repo_name",
-            "resource_kind",
-            "resource_name",
-            "resource_namespace",
-            "file_type",
-        ]
-        hint = _config_path_hint(query) if not resource_kind and not SDK_SOURCE.search(query) else ""
-        hits = []
-        if hint:
-            hits = search_collection(
-                milvus_search.CODE_COLLECTION_NAME,
-                query,
-                top_k,
-                fields,
-                filter_expr=" and ".join([*filters, hint]),
-            )
+        depth = max(top_k, retrieval.limit("CODE_CANDIDATES", 20, 100))
+        hits = search_collection(collection, query, depth, retrieval.CODE_FIELDS, filter_expr=expr)
         if not hits:
-            hits = search_collection(milvus_search.CODE_COLLECTION_NAME, query, top_k, fields, filter_expr=filter_expr)
-    except RuntimeError as exc:
-        return text_tool_result(f"Search failed: {exc}")
-
-    if not hits:
-        if SDK_SOURCE.search(query):
-            return search_tool_result("SDK implementation could not be verified. Report missing coverage.", [])
-        return text_tool_result("No code results found for your query.")
-
-    body, citations = format_code_hits(hits)
-    return search_tool_result(body, citations)
+            return _empty("code", collection, names)
+        valid = []
+        for h in hits:
+            row = h["entity"]
+            if (
+                not retrieval.verified(row, names, "code")
+                or resource_kind
+                and resource_kind != row.get("resource_kind")
+            ):
+                continue
+            if paths and not paths.intersection({row["file_path"], row["file_path"].rsplit("/", 1)[-1]}):
+                continue
+            valid.append(h)
+        if not valid:
+            return _gap("Unverified code sources.", "untrusted_source")
+        body, citations = format_code_hits(retrieval.rank_code(query, valid)[:top_k])
+        return search_tool_result(body, citations)
+    except RuntimeError:
+        return _gap("Code search unavailable. Retry later.", "backend_error")
 
 
 @mcp.tool()
+@flo_tracing.traced("tool", inputs=("repo", "state", "page"))
 def list_github_issues(repo: str, label: str, state: str = "open", page: int = 1) -> ToolResult:
     """List a page of GitHub issues by exact label in one Kubeflow repo. Excludes PRs."""
     try:
@@ -253,8 +278,6 @@ def issue_evidence(query: str, repo: str = "", state: str = "") -> ToolResult:
 def code_evidence(query: str, resource_kind: str = "", repo: str = "") -> ToolResult:
     """Retrieve implementation excerpts and references for the Code scout."""
     result = search_kubeflow_code(query, top_k=3, resource_kind=resource_kind, repo=repo)
-    if SDK_SOURCE.search(query) and not (result.structured_content or {}).get("citations"):
-        return search_tool_result("SDK implementation could not be verified. Report missing coverage.", [])
     return indexed_packet("code", result)
 
 

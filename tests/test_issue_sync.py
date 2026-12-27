@@ -1,15 +1,16 @@
 """Exercise the modules shipped in the actual pipeline image, with no network access."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 from unittest.mock import Mock
 import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs-agent-mcp/pipelines/utils"))
-from issue_source import GitHub
+from issue_source import GitHub, IncompleteThread
 from issue_sync import Journal, chunks, digest, sync
-from issue_store import IssueStore
+from issue_store import INT_FIELDS, TEXT_FIELDS, IssueStore
 
 NOW = datetime(2026, 1, 2, 12, 0, 30, tzinfo=timezone.utc)
 
@@ -92,11 +93,19 @@ class FakeMilvus:
         pass
 
     def describe_collection(self, *a):
-        return {"collection_id": 7}
+        fields = [
+            {"name": name} for name in (*INT_FIELDS, *TEXT_FIELDS, "issue_labels", "content_text", "sparse_vector")
+        ]
+        fields.extend([{"name": "id", "is_primary": True}, {"name": "vector", "params": {"dim": 768}}])
+        return {"collection_id": 7, "fields": fields}
+
+    def list_indexes(self, *a):
+        return ["vector", "sparse_vector", "issue_id"]
 
     def query_iterator(self, **kwargs):
         cursor = Mock()
-        cursor.next.side_effect = [list(self.rows.values()), []]
+        field, value = kwargs["filter"].split(" == ")
+        cursor.next.side_effect = [[row for row in self.rows.values() if row[field] == json.loads(value)], []]
         return cursor
 
     def get(self, ids, **kwargs):
@@ -244,3 +253,166 @@ def test_mixed_page_keeps_older_rows_after_future_entry():
     s = source()
     s.get = Mock(return_value=[dict(issue(2), updated_at="2026-01-03T00:00:00Z"), issue(1)])
     assert list(s.issues(None, "2026-01-02T12:00:00Z")) == [issue(1)]
+
+
+def test_partial_comments_isolate_gap_and_resume_after_restart(tmp_path):
+    """An incomplete issue must neither erase its last good rows nor block later issues."""
+    s = source()
+    db = FakeMilvus()
+    store = IssueStore(db, lambda texts: [[1] for _ in texts])
+    dbpath = tmp_path / "issues.sqlite"
+    j = Journal(dbpath)
+    scope = f"{store.name}:{s.repo_id}"
+    thread = dict(issue(), comments=2)
+    comments = [dict(id=i, body=f"comment {i}", updated_at=thread["updated_at"]) for i in (8, 9)]
+    s.issues = Mock(return_value=[thread])
+    s.get = Mock(side_effect=[comments, thread])
+    sync(s, store, j, NOW, 24)
+    previous = dict(db.rows)
+    last = j.checkpoint(scope)
+    thread["body"] = "edited"
+    s.issues.return_value = [thread, issue(2)]
+    s.get.side_effect = [comments[:1], comments[:1], thread]
+    with pytest.raises(RuntimeError, match="1 incomplete threads"):
+        sync(s, store, j, NOW + timedelta(hours=6), 24)
+    assert {k: db.rows[k] for k in previous} == previous
+    assert any(r["issue_id"] == 2 for r in db.rows.values())
+    assert j.checkpoint(scope) == last
+    j.db.close()
+    j = Journal(dbpath)
+    assert j.pending(scope) == {1: "incomplete_comments"}
+    s.get.side_effect = [comments, thread]
+    assert sync(s, store, j, NOW + timedelta(hours=12), 24)["verified"] == 1
+    assert j.pending(scope) == {}
+    assert j.checkpoint(scope) > last
+    assert any("edited" in r["content_text"] for r in db.rows.values())
+    j.db.close()
+
+
+def test_weekly_audit_repairs_same_count_comment_even_with_stable_metadata():
+    s = source()
+    db = FakeMilvus()
+    store = IssueStore(db, lambda texts: [[1] for _ in texts])
+    j = Journal(":memory:")
+    row = dict(issue(), comments=1)
+    s.issues = Mock(return_value=[row])
+    s.comments = Mock(side_effect=[[dict(id=5, body=body, updated_at=row["updated_at"])] for body in ("old", "new")])
+    sync(s, store, j, NOW, 24)
+    sync(s, store, j, NOW + timedelta(days=7), 24)
+    assert s.comments.call_count == 2
+    assert [r["content_text"].split("\n", 1)[1] for r in db.rows.values() if r["comment_id"]] == ["new"]
+    j.db.close()
+
+
+def test_forced_audit_resumes_after_quota_but_partial_thread_never_advances(tmp_path):
+    from github_budget import BudgetDeferred
+
+    s = source()
+    store = IssueStore(FakeMilvus(), lambda texts: [[1] for _ in texts])
+    path = tmp_path / "progress.db"
+    j = Journal(path)
+    scope = f"{store.name}:{s.repo_id}"
+    s.issues = Mock(return_value=[issue(1), issue(2)])
+    s.comments = Mock(side_effect=[[], BudgetDeferred("retry later")])
+    with pytest.raises(BudgetDeferred):
+        sync(s, store, j, NOW, 0)
+    j.db.close()
+    j = Journal(path)
+    s.comments.side_effect = [IncompleteThread()]
+    with pytest.raises(RuntimeError, match="1 unresolved"):
+        sync(s, store, j, NOW + timedelta(hours=6), 0)
+    assert s.comments.call_args.args[0]["id"] == 2
+    assert j.checkpoint(scope) is None
+    s.comments.side_effect = [[], []]
+    sync(s, store, j, NOW + timedelta(days=8), 24)
+    assert s.comments.call_count == 5  # expired checks were refreshed
+    assert not j.pending(scope)
+    j.db.close()
+
+
+def test_single_413_regenerates_overlapping_chunks_without_losing_unicode(monkeypatch):
+    from requests import Response
+    from utils import embed_texts
+
+    s = source()
+    db = FakeMilvus()
+    store = IssueStore(db, lambda texts: embed_texts(texts, "https://example.test/embed"))
+    j = Journal(":memory:")
+    body = "漢字🙂" * 280
+    row = dict(issue(), body=body)
+    s.issues = Mock(return_value=[row])
+
+    def tei(url, json, **kwargs):
+        if any(len(t) > 145 for t in json["inputs"]):
+            response = Response()
+            response.status_code = 413
+            return response
+        response = Mock(status_code=200)
+        response.json.return_value = [[0.5] for _ in json["inputs"]]
+        return response
+
+    monkeypatch.setattr("requests.post", tei)
+    sync(s, store, j, NOW, 24)
+    expected = list(chunks(s.repo, row, [], width=110))
+    assert set(db.rows) == {r["id"] for r in expected}
+    texts = [r["content_text"].split("\n", 1)[1] for r in expected]
+    assert texts[0] + "".join(t[27:] for t in texts[1:]) == body
+    assert all(x["citation_url"].endswith("/issues/1") for x in db.rows.values())
+    j.db.close()
+
+
+def test_unsplittable_413_does_not_leave_a_partial_write():
+    from requests import HTTPError, Response
+
+    s = source()
+    j = Journal(":memory:")
+    db = FakeMilvus()
+    store = IssueStore(db, lambda texts: [[1] for _ in texts])
+    s.issues = Mock(return_value=[issue()])
+    sync(s, store, j, NOW, 24)
+    before = dict(db.rows)
+    s.issues.return_value = [dict(issue(), body="A" * 29000 + "B"), issue(2)]
+
+    def embed(texts):
+        if any(t.endswith("B") for t in texts):
+            response = Response()
+            response.status_code = 413
+            raise HTTPError(response=response)
+        return [[1] for _ in texts]
+
+    store.embed = embed
+    with pytest.raises(RuntimeError, match="1 oversized"):
+        sync(s, store, j, NOW + timedelta(hours=6), 24)
+    assert j.pending(f"{store.name}:{s.repo_id}") == {1: "embedding_too_large"}
+    assert {k: r for k, r in db.rows.items() if r["issue_id"] == 1} == before
+    assert any(r["issue_id"] == 2 for r in db.rows.values())
+    j.db.close()
+
+
+def test_catalog_rejects_unknown_repositories_and_changed_identity(monkeypatch):
+    api = Mock()
+    monkeypatch.setattr("issue_source.github_get", api)
+    with pytest.raises(ValueError):
+        GitHub("untrusted/repo", "")
+    api.assert_not_called()
+    info = {"id": 1, "private": False, "full_name": "kubeflow/trainer", "has_issues": True}
+    api.return_value.json.return_value = info
+    with pytest.raises(RuntimeError, match="identity"):
+        GitHub("kubeflow/training-operator", "")
+    info["id"] = 95700338
+    source = GitHub("kubeflow/training-operator", "")
+    assert source.repo == "kubeflow/trainer"
+    source.session.close()
+
+
+def test_incompatible_collection_stops_before_any_issue_write():
+    db = FakeMilvus()
+    info = db.describe_collection()
+    db.describe_collection = Mock(return_value=dict(info, auto_id=True))
+    with pytest.raises(RuntimeError, match="schema"):
+        IssueStore(db, Mock())
+    db.describe_collection.return_value = info
+    db.list_indexes = Mock(return_value=["vector"])
+    with pytest.raises(RuntimeError, match="indexes"):
+        IssueStore(db, Mock())
+    assert not db.rows

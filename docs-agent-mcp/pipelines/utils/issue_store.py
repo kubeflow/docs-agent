@@ -2,9 +2,23 @@
 
 import json
 import time
+from array import array
 from issue_sync import digest
 
 COLLECTION = "issues_rag_threads"
+INT_FIELDS = ("issue_id", "issue_number", "chunk_index", "comment_id", "comment_order", "last_updated")
+TEXT_FIELDS = (
+    "file_unique_id",
+    "repo_name",
+    "issue_state",
+    "citation_url",
+    "source_type",
+    "title",
+    "issue_type",
+    "updated_at",
+    "comment_updated_at",
+    "fingerprint",
+)
 
 
 def create_collection(client):
@@ -12,20 +26,9 @@ def create_collection(client):
 
     schema = MilvusClient.create_schema(auto_id=False, enable_dynamic_field=False)
     schema.add_field("id", DataType.VARCHAR, max_length=160, is_primary=True)
-    for key in ("issue_id", "issue_number", "chunk_index", "comment_id", "comment_order", "last_updated"):
+    for key in INT_FIELDS:
         schema.add_field(key, DataType.INT64)
-    for key in (
-        "file_unique_id",
-        "repo_name",
-        "issue_state",
-        "citation_url",
-        "source_type",
-        "title",
-        "issue_type",
-        "updated_at",
-        "comment_updated_at",
-        "fingerprint",
-    ):
+    for key in TEXT_FIELDS:
         schema.add_field(key, DataType.VARCHAR, max_length=4096)
     schema.add_field("issue_labels", DataType.ARRAY, element_type=DataType.VARCHAR, max_capacity=256, max_length=512)
     schema.add_field("content_text", DataType.VARCHAR, max_length=4096, enable_analyzer=True)
@@ -53,14 +56,33 @@ def batches(items):
         yield items[i : i + 64]
 
 
+def _verify_collection(client):
+    """Refuse to write against an incompatible target. Never rebuild it implicitly."""
+    info = client.describe_collection(COLLECTION)
+    fields = {f["name"]: f for f in info["fields"]}
+    required = {*INT_FIELDS, *TEXT_FIELDS, "id", "issue_labels", "content_text", "vector", "sparse_vector"}
+    if (
+        not info.get("collection_id")
+        or info.get("auto_id")
+        or set(fields) != required
+        or not fields["id"].get("is_primary")
+        or int(fields["vector"]["params"]["dim"]) != 768
+    ):
+        raise RuntimeError("Incompatible issue collection schema")
+    if not {"vector", "sparse_vector", "issue_id"}.issubset(client.list_indexes(COLLECTION)):
+        raise RuntimeError("Issue collection missing required indexes")
+    return info["collection_id"]
+
+
 class IssueStore:
     def __init__(self, client, embed):
         self.client = client
         self.embed = embed
         if not client.has_collection(COLLECTION):
             create_collection(client)
+        identity = _verify_collection(client)
         client.load_collection(COLLECTION)
-        self.name = f"{COLLECTION}:{client.describe_collection(COLLECTION)['collection_id']}"
+        self.name = f"{COLLECTION}:{identity}"
 
     def _rows(self, expression, fields):
         cursor = self.client.query_iterator(
@@ -91,7 +113,12 @@ class IssueStore:
             raise ValueError("Invalid issue replacement")
         if before == expected:
             return digest(expected)
-        for batch in batches([r for r in records if before.get(r["id"]) != expected[r["id"]]]):
+        # Finish embedding before the first write. A later 413 must not leave
+        # a partial thread visible alongside its last verified version. Keep
+        # vectors compact while staging one issue (768 float32s per chunk).
+        changed = [r for r in records if before.get(r["id"]) != expected[r["id"]]]
+        staged = {}
+        for batch in batches(changed):
             reuse = [r["id"] for r in batch if r["id"] in before]
             vectors = {}
             if reuse:
@@ -104,8 +131,12 @@ class IssueStore:
                 vectors.update(
                     zip([r["id"] for r in fresh], self.embed([r["content_text"] for r in fresh]), strict=True)
                 )
+            staged.update((key, array("f", vector)) for key, vector in vectors.items())
+        for batch in batches(changed):
             data = [
-                dict(r, vector=vectors[r["id"]], fingerprint=expected[r["id"]], last_updated=int(time.time()))
+                dict(
+                    r, vector=staged.pop(r["id"]).tolist(), fingerprint=expected[r["id"]], last_updated=int(time.time())
+                )
                 for r in batch
             ]
             self.client.upsert(collection_name=COLLECTION, data=data)

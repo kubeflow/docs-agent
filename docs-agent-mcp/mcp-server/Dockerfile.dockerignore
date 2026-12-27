@@ -1,0 +1,8 @@
+**
+!mcp-server/
+!mcp-server/*.py
+!mcp-server/requirements.txt
+!pipelines/
+!pipelines/utils/
+!pipelines/utils/repo_catalog.py
+!pipelines/utils/repositories.yaml

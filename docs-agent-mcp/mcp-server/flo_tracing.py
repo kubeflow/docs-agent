@@ -1,8 +1,8 @@
 """Langfuse tracing for the MCP tools. No-op unless LANGFUSE_PUBLIC_KEY is set.
 
 Each tool call, retrieval and query embedding becomes a Langfuse observation
-(TOOL, RETRIEVER, EMBEDDING) with truncated inputs and a small output summary
-(hit count, mode, top scores). Tracing errors never break a search.
+(TOOL, RETRIEVER, EMBEDDING) with only aggregate metrics, catalog repositories
+and bounded status categories. Tracing errors never break a search.
 """
 
 from __future__ import annotations
@@ -10,11 +10,10 @@ from __future__ import annotations
 import functools
 import inspect
 import os
-import sys
+import math
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
-_TRUNC = 300
 _DEFAULT_BASE_URL = "http://langfuse-web.langfuse.svc.cluster.local:3000"
 
 
@@ -22,14 +21,59 @@ def enabled() -> bool:
     return bool((os.getenv("LANGFUSE_PUBLIC_KEY") or "").strip())
 
 
-def _truncate(value: Any) -> Any:
-    if isinstance(value, str):
-        if len(value) <= _TRUNC:
-            return value
-        return value[:_TRUNC] + "..."
-    if isinstance(value, dict):
-        return {k: _truncate(v) for k, v in value.items()}
-    return value
+_CATEGORIES = {
+    "mode": {"dense", "hybrid", "bm25"},
+    "intent": {"comparison", "release_date", "temporal", "exact", "conceptual", "general", "explicit"},
+    "status": {
+        "ok",
+        "no_match",
+        "invalid_scope",
+        "ambiguous_scope",
+        "missing_coverage",
+        "untrusted_source",
+        "backend_error",
+        "context_limit",
+        "error",
+    },
+}
+
+
+def _safe_input(values):
+    result = {k: v for k, v in values.items() if k in {"top_k", "page"} and type(v) is int and 1 <= v <= 10000}
+    if isinstance(values.get("repo"), str) and values["repo"]:
+        from repo_catalog import resolve_repo
+
+        for corpus in ("issues", "code"):
+            try:
+                result["repo"] = resolve_repo(values["repo"], corpus)
+                break
+            except ValueError:
+                continue
+    return result
+
+
+def _safe_output(values):
+    counts = {"dimension", "hit_count", "citation_count", "source_count", "thread_count", "gap_count"}
+    result = {k: v for k, v in values.items() if k in counts and type(v) is int and v >= 0}
+    for key, allowed in _CATEGORIES.items():
+        if values.get(key) in allowed:
+            result[key] = values[key]
+    if "top_scores" in values:
+        result["top_scores"] = [s for s in values["top_scores"][:5] if type(s) in (float, int) and math.isfinite(s)]
+    return result
+
+
+def _tool_output(result):
+    data = getattr(result, "structured_content", None) or {}
+    citations = data.get("citations", [])
+    meta = data.get("retrieval", {})
+    return {
+        "citation_count": len(citations),
+        "source_count": len({row["url"] for row in citations if row.get("url")}),
+        "thread_count": meta.get("thread_count"),
+        "gap_count": len(data.get("gaps", [])) or int(not citations or meta.get("context_degraded", False)),
+        "status": meta.get("status", "ok" if citations else "error"),
+    }
 
 
 def _client():
@@ -74,7 +118,7 @@ def _set_output(obs: Any, output: dict[str, Any]) -> None:
         return
     try:
         if hasattr(obs, "update"):
-            obs.update(output=output)
+            obs.update(output=_safe_output(output))
     except Exception:
         pass
 
@@ -90,8 +134,7 @@ def _observe(as_type: str, name: str, input: dict[str, Any], **extra: Any) -> It
         cm = langfuse.start_as_current_observation(
             as_type=as_type,
             name=name,
-            input=_truncate(input),
-            **extra,
+            input=_safe_input(input),
         )
         obs = cm.__enter__()
     except Exception:
@@ -99,10 +142,14 @@ def _observe(as_type: str, name: str, input: dict[str, Any], **extra: Any) -> It
         return
     try:
         yield obs
+    except BaseException:
+        _set_output(obs, {"status": "error"})
+        raise
     finally:
         if cm is not None:
             try:
-                cm.__exit__(*sys.exc_info())
+                # Never hand the SDK exception messages or stack frames.
+                cm.__exit__(None, None, None)
             except Exception:
                 pass
 
@@ -153,9 +200,12 @@ def traced(
                 record = {}
             with _observe(as_type, fn.__name__, record, **extra) as obs:
                 result = fn(*args, **kwargs)
-                if output is not None and obs is not None:
+                if obs is not None:
                     try:
-                        _set_output(obs, output(result))
+                        if output is not None:
+                            _set_output(obs, output(result))
+                        elif as_type == "tool":
+                            _set_output(obs, _tool_output(result))
                     except Exception:
                         pass
                 return result

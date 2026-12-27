@@ -283,10 +283,6 @@ def overview_retry(query: str, hits: list[dict]) -> str | None:
     """Find a controller overview once when the initial hits only describe individual resources."""
     if VERSION_NUMBER.search(query) or not hits:
         return None
-    for hit in hits:
-        section = str(hit["entity"].get("section_path", "")).lower()
-        if "control plane" in section or "custom resource definitions" in section:
-            return None
     # Reuse only a component name present in both the query and a returned heading.
     terms = set(re.findall(r"[a-z0-9]+", query.lower()))
     for hit in hits:
@@ -316,7 +312,6 @@ def rank_overview(query: str, hits: list[dict]) -> list[dict]:
         "are",
         "and",
         "types",
-        "three",
         "list",
     }
     versions = {v.lower().lstrip("v") for v in VERSION_NUMBER.findall(query)}
@@ -328,9 +323,9 @@ def rank_overview(query: str, hits: list[dict]) -> list[dict]:
         matches = terms & words
         version = str(row.get("version") or "").lower().lstrip("v")
         return (
-            bool(matches),
             bool(versions and version in versions),
-            bool(matches and ("control plane components" in heading or "custom resource definitions" in heading)),
+            bool(matches),
+            bool(matches and words & {"resources", "resource", "definitions", "crds", "components"}),
             len(matches),
             bool(matches and words & {"overview", "concepts", "introduction", "resources", "architecture"}),
             "legacy" not in words,

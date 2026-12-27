@@ -4,14 +4,16 @@ from datetime import timedelta
 import hashlib
 import json
 import sqlite3
-from issue_source import stamp, utc
+from requests import HTTPError
+
+from issue_source import IncompleteThread, stamp, utc
 
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def chunks(repo, issue, comments):
+def chunks(repo, issue, comments, width=440):
     number = int(issue["number"])
     base = f"https://github.com/{repo}/issues/{number}"
     title = issue["title"]
@@ -27,13 +29,14 @@ def chunks(repo, issue, comments):
         file_unique_id=f"github:{issue['id']}",
         source_type="issue",
     )
-    prefix = f"{repo} #{number} {title[:120]}\n"
+    prefix = f"{repo} #{number} {title[: min(120, width // 2)]}\n"
+    overlap = min(40, width // 4)
     for order, entry in enumerate([issue, *comments]):
         cid = int(entry["id"]) if order else 0
         body = entry.get("body") or ""
         url = base + (f"#issuecomment-{cid}" if cid else "")
-        for index, start in enumerate(range(0, max(1, len(body) - 40), 400)):
-            text = prefix + body[start : start + 440]
+        for index, start in enumerate(range(0, max(1, len(body) - overlap), width - overlap)):
+            text = prefix + body[start : start + width]
             yield dict(
                 common,
                 comment_id=cid,
@@ -54,6 +57,10 @@ class Journal:
         CREATE TABLE IF NOT EXISTS audits(scope TEXT PRIMARY KEY, through TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS revisions(scope TEXT, item INTEGER, fingerprint TEXT,
           PRIMARY KEY(scope,item));
+        CREATE TABLE IF NOT EXISTS gaps(scope TEXT, item INTEGER, reason TEXT NOT NULL, attempted_at TEXT NOT NULL,
+          PRIMARY KEY(scope,item));
+        CREATE TABLE IF NOT EXISTS audit_progress(scope TEXT, item INTEGER, checked_at TEXT NOT NULL,
+          PRIMARY KEY(scope,item));
         """)
 
     def checkpoint(self, scope):
@@ -67,6 +74,20 @@ class Journal:
     def known_items(self, scope):
         return {row[0] for row in self.db.execute("SELECT item FROM revisions WHERE scope=?", (scope,))}
 
+    def pending(self, scope):
+        return dict(self.db.execute("SELECT item, reason FROM gaps WHERE scope=?", (scope,)))
+
+    def defer(self, scope, item, reason, attempted_at):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO gaps VALUES (?,?,?,?)", (scope, item, reason, attempted_at))
+
+    def audited_items(self, scope, until):
+        # Resume an interrupted full pass without downloading already checked comments.
+        # A persistent gap must not exempt the rest of the repository from future audits.
+        cutoff = stamp(utc(until) - timedelta(days=7))
+        rows = self.db.execute("SELECT item FROM audit_progress WHERE scope=? AND checked_at>?", (scope, cutoff))
+        return {row[0] for row in rows}
+
     def matches(self, scope, item, signature, store):
         saved = self.db.execute("SELECT fingerprint FROM revisions WHERE scope=? AND item=?", (scope, item)).fetchone()
         if not saved:
@@ -75,15 +96,19 @@ class Journal:
         # Old journals have no manifest hash. Recheck them before trusting a cache hit.
         return previous == signature and bool(manifest) and digest(store.inventory(item)) == manifest
 
-    def remember(self, scope, item, signature, manifest):
+    def remember(self, scope, item, signature, manifest, *, audit_time):
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO revisions VALUES (?,?,?)", (scope, item, f"{signature}:{manifest}"))
+            self.db.execute("DELETE FROM gaps WHERE scope=? AND item=?", (scope, item))
+            if audit_time:
+                self.db.execute("INSERT OR REPLACE INTO audit_progress VALUES (?,?,?)", (scope, item, audit_time))
 
     def advance(self, scope, through, *, audited):
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO checkpoints VALUES (?,?)", (scope, through))
             if audited:
                 self.db.execute("INSERT OR REPLACE INTO audits VALUES (?,?)", (scope, through))
+                self.db.execute("DELETE FROM audit_progress WHERE scope=?", (scope,))
 
 
 def revision(row):
@@ -101,6 +126,18 @@ def revision(row):
     )
 
 
+def _replace(store, repo, row, comments):
+    # embed_texts already halves batches. A remaining 413 means even one
+    # record was too large. Regenerate text and IDs together, never truncate.
+    for width in (440, 220, 110, 55):
+        try:
+            return store.replace(row["id"], list(chunks(repo, row, comments, width)))
+        except HTTPError as exc:
+            if exc.response is None or exc.response.status_code != 413:
+                raise
+    return None
+
+
 def sync(source, store, journal, now, overlap_hours):
     scope = f"{store.name}:{source.repo_id}"
     last = journal.checkpoint(scope)
@@ -109,7 +146,9 @@ def sync(source, store, journal, now, overlap_hours):
         raise RuntimeError("Clock has not advanced")
     if overlap_hours < 0:
         raise ValueError("Negative overlap")
-    audit = not last or not overlap_hours or journal.needs_audit(scope, until)
+    pending = journal.pending(scope)
+    audited = journal.audited_items(scope, until)
+    audit = not last or not overlap_hours or bool(audited) or journal.needs_audit(scope, until)
     since = None if audit else stamp(utc(last) - timedelta(hours=overlap_hours))
     # Keep the previous membership until two source scans agree. Never silently
     # prune missing, transferred, private or newly inaccessible issues.
@@ -122,11 +161,18 @@ def sync(source, store, journal, now, overlap_hours):
             raise RuntimeError("Pagination shifted")
         signature = revision(row)
         seen[key] = signature
-        if overlap_hours and journal.matches(scope, key, signature, store):
+        if key not in pending and (not audit or key in audited) and journal.matches(scope, key, signature, store):
             continue
-        records = list(chunks(source.repo, row, source.comments(row)))
-        manifest = store.replace(key, records)
-        journal.remember(scope, key, signature, manifest)
+        try:
+            comments = source.comments(row)
+        except IncompleteThread:
+            journal.defer(scope, key, "incomplete_comments", until)
+            continue
+        manifest = _replace(store, source.repo, row, comments)
+        if manifest is None:
+            journal.defer(scope, key, "embedding_too_large", until)
+            continue
+        journal.remember(scope, key, signature, manifest, audit_time=until if audit else None)
         changed += 1
     if known.difference(seen):
         raise RuntimeError(
@@ -139,5 +185,12 @@ def sync(source, store, journal, now, overlap_hours):
             raise RuntimeError("Inventory moved, retry this window")
     if remaining:
         raise RuntimeError("Source window incomplete")
+    gaps = journal.pending(scope)
+    if gaps:
+        raise RuntimeError(
+            f"Checkpoint retained: {len(gaps)} unresolved issues "
+            f"({sum(reason == 'incomplete_comments' for reason in gaps.values())} incomplete threads, "
+            f"{sum(reason == 'embedding_too_large' for reason in gaps.values())} oversized inputs)"
+        )
     journal.advance(scope, until, audited=audit)
     return {"issues": total, "verified": changed, "through": until}

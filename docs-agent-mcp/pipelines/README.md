@@ -32,13 +32,34 @@ removing the entry. Removing a name alone leaves the existing trigger unchanged.
 |---|---|---|---|
 | `docs-website` | docs | daily 02:00 | `kubeflow/website` `content/en/docs` |
 | `docs-distribution` | docs | daily 02:30 | `kubeflow/community-distribution` Markdown (README, Helm chart READMEs, releases, proposals), `doc_type: distribution` |
-| `issues` | issues | every 6 h | ten repositories since each verified checkpoint, with a 24-hour overlap |
-| `code` | code | Sunday 03:00 | `kubeflow/community-distribution` manifests and Helm charts, without CRDs |
+| `issues` | issues | every 6 h | 16 repositories since each verified checkpoint, with a 24-hour overlap |
+| `code` | code | daily 03:00 | changed source files and manifests across the same 16 repositories |
 
 Both docs schedules write to `kubeflow_docs`. Each re-downloads its whole source, replaces
 the chunks of every file, and removes files that are gone upstream. If more than 20% of a
 source's indexed files would be removed, the run fails before writing anything: that
 is a broken download, not upstream deleting its docs.
+
+### Shared inventory and rollout
+
+Edit [repositories.yaml](utils/repositories.yaml) once for both images. Each entry
+has a GitHub ID and expected default branch. Use aliases for renames, pin for an
+intentional branch override and enabled/code/issues switches to narrow coverage.
+Rebuild both images together. Removing a repository from the catalog excludes it
+from searches and future syncs. It does not authorize deleting a collection.
+
+Code keeps the existing code_rag schema. Verify changed, renamed and removed files
+and commit links on a staging copy before enabling the schedule. Code and issue
+tasks share the claim and writer lock. Mount github-pat in the KFP namespace.
+The API client checks quota before work and reserves 20 percent. After a deferral
+check the next run resumes from the last verified checkpoint.
+
+Before replacing an additive install, inspect the effective Helm values and
+existing KFP owners, wait for active writers to drain and set ingest.preserveExisting
+to false. Confirm exactly one enabled trigger per name. Validate a full backfill
+and a subsequent scheduled run for every repository before switching reads.
+Keep issues_rag available for rollback. Drop obsolete collections manually only
+after merge and verification.
 
 ### Issue index cutover
 
@@ -114,7 +135,7 @@ changing it. Never delete other pipelines in the experiment.
 
 ## Issues and code pipelines
 
-Compile from the pipelines directory (same as CI):
+Compile from the pipelines directory with DOCS_INGEST_IMAGE set to the immutable ingest image tag used for docs.
 
 ```bash
 python issues-pipeline.py

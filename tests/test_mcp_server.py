@@ -403,6 +403,7 @@ def test_safe_filter_value_rejects_expression_injection(value):
 
 @pytest.fixture
 def search(monkeypatch):
+    monkeypatch.setattr(milvus_search, "query_rows", MagicMock(return_value=[]))
     fake = MagicMock(return_value=[])
     monkeypatch.setattr(server, "search_collection", fake)
     return fake
@@ -466,7 +467,7 @@ def test_tools_report_search_failures_as_text(search, monkeypatch):
     monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
     search.side_effect = RuntimeError("Milvus search failed for kubeflow_docs: down")
 
-    assert text_of(server.search_kubeflow_docs("q")) == "Search failed: Milvus search failed for kubeflow_docs: down"
+    assert server.search_kubeflow_docs("q").structured_content["retrieval"]["status"] == "backend_error"
 
 
 def test_issues_tool_builds_repo_and_state_filter(search):
@@ -482,14 +483,22 @@ def test_code_tool_builds_kind_and_repo_filter(search):
 
     args, kwargs = search.call_args
     assert args[0] == milvus_search.CODE_COLLECTION_NAME
-    assert kwargs["filter_expr"] == "resource_kind == 'Deployment' and repo_name == \"kubeflow/manifests\""
+    assert 'resource_kind == "Deployment"' in kwargs["filter_expr"]
+    assert "kubeflow/manifests" in kwargs["filter_expr"]
+    assert "kubeflow/community-distribution" in kwargs["filter_expr"]
+    assert "kubeflow/trainer" not in kwargs["filter_expr"]
 
 
-def test_tools_without_filters_send_empty_filter(search):
+def test_tools_without_repo_limit_hits_to_catalog(search):
+    from retrieval import allowed_names
+    import json
+
     server.search_github_issues("q")
     server.search_kubeflow_code("q")
 
-    assert [c.kwargs["filter_expr"] for c in search.call_args_list] == ["", ""]
+    assert [c.kwargs["filter_expr"] for c in search.call_args_list] == [
+        "repo_name in " + json.dumps(allowed_names(c)) for c in ("issues", "code")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -502,8 +511,9 @@ def test_tools_without_filters_send_empty_filter(search):
     ],
 )
 def test_tools_refuse_injected_filters_without_searching(tool, kwargs, field, search):
-    with pytest.raises(ValueError, match=f"Invalid {field} filter value"):
-        tool("q", **kwargs)
+    result = tool("q", **kwargs)
+    assert result.structured_content["retrieval"]["status"] == "invalid_scope"
+    assert not result.structured_content["citations"]
     search.assert_not_called()
 
 
@@ -582,9 +592,9 @@ def test_resource_retry_is_bounded_and_survives_failure(search, monkeypatch):
 def test_missing_sdk_source_does_not_cite_manifests(search):
     search.return_value = []
     result = server.search_kubeflow_code("Check the SDK source for this API")
-    assert "sdk/" in search.call_args.kwargs["filter_expr"]
+    assert "file_path" not in search.call_args.kwargs["filter_expr"]
     assert not result.structured_content["citations"]
-    assert "could not be verified" in text_of(result)
+    assert result.structured_content["retrieval"]["status"] == "no_match"
 
 
 def test_exact_issue_page_skips_pr_and_preserves_next_page(monkeypatch):
@@ -617,18 +627,129 @@ def test_issue_listing_does_not_contact_unknown_repositories(monkeypatch):
     get.assert_not_called()
 
 
-def test_code_config_preference_preserves_repo_and_falls_back(search):
-    search.return_value = []
+def test_code_defaults_are_not_bound_to_filenames(search):
     server.search_kubeflow_code("Notebook PVC storage defaults", repo="kubeflow/manifests")
-    filters = [c.kwargs["filter_expr"] for c in search.call_args_list]
-    assert filters == [
-        'repo_name == "kubeflow/manifests" and file_path like "%/spawner_ui_config.yaml"',
-        'repo_name == "kubeflow/manifests"',
-    ]
+    search.assert_called_once()
+    expr = search.call_args.kwargs["filter_expr"]
+    assert "kubeflow/community-distribution" in expr and "file_path" not in expr
 
 
 def test_code_config_preference_never_overrides_explicit_kind(search):
-    search.return_value = []
     server.search_kubeflow_code("katib-config", resource_kind="ConfigMap")
     assert search.call_count == 1
-    assert search.call_args.kwargs["filter_expr"] == "resource_kind == 'ConfigMap'"
+    expr = search.call_args.kwargs["filter_expr"]
+    assert 'resource_kind == "ConfigMap"' in expr and "file_path" not in expr
+
+
+def issue_row(number=12, order=0, chunk=0, text="evidence", repo="kserve/kserve"):
+    cid = order * 11
+    return dict(
+        issue_id=100 + number,
+        issue_number=number,
+        issue_state="open",
+        repo_name=repo,
+        comment_order=order,
+        comment_id=cid,
+        title="Question",
+        chunk_index=chunk,
+        citation_url=f"https://github.com/{repo}/issues/{number}" + (f"#issuecomment-{cid}" if cid else ""),
+        content_text=f"{repo} #{number} Question\n{text}",
+    )
+
+
+@pytest.fixture
+def threaded(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "supports_threads", lambda: True)
+    return search
+
+
+def test_thread_chronology_citations_and_overlap(threaded):
+    shared = "x" * 40
+    match = issue_row(order=9, chunk=1, text=shared + "answer")
+    threaded.return_value = [docs_hit(1, **match)] * 2
+    milvus_search.query_rows.return_value = [
+        issue_row(order=10, text="followup"),
+        issue_row(order=9, text="a" * 160 + shared),
+        issue_row(text="opening"),
+        issue_row(13, text="other thread"),
+        issue_row(repo="kubeflow/sdk", text="other repo"),
+    ]
+    result = server.search_github_issues("kserve/kserve#12 how did we resolve this?", state="open")
+    expr = threaded.call_args.kwargs["filter_expr"]
+    assert "issue_number == 12" in expr and 'issue_state == "open"' in expr
+    assert threaded.call_args.args[2] == 20
+    condition = milvus_search.query_rows.call_args.args[1]
+    assert "issue_id == 112" in condition and "comment_order in [0, 8, 10]" in condition
+    body = text_of(result)
+    assert body.index("opening") < body.index("answer") < body.index("followup")
+    assert "other" not in body and body.count(shared) == 1 and body.count("answer") == 1
+    assert result.structured_content["retrieval"]["partial"]
+    cites = result.structured_content["citations"]
+    assert [c["comment_id"] for c in cites] == [0, 99, 99, 110]
+    assert cites[-1]["url"].endswith("/issues/12#issuecomment-110")
+
+
+def test_thread_exact_url_and_context_failure(threaded):
+    milvus_search.query_rows.side_effect = [[issue_row()], RuntimeError("unavailable")]
+    result = server.issue_evidence("https://github.com/kserve/kserve/issues/12")
+    threaded.assert_not_called()
+    assert result.structured_content["retrieval"]["context_degraded"]
+    assert "evidence" in text_of(result)
+    assert "kserve/kserve" in milvus_search.query_rows.call_args_list[0].args[1]
+
+
+def test_thread_diversity_and_budget(threaded, monkeypatch):
+    threaded.return_value = [docs_hit(i, **issue_row(number=n, order=i)) for i, n in enumerate([1, 1, 1, 2, 3, 4])]
+    result = server.issue_evidence("investigate", repo="kserve")
+    assert result.structured_content["retrieval"]["thread_count"] == 3
+    assert len(text_of(result).encode()) <= 2500
+    monkeypatch.setenv("ISSUE_CONTEXT_TOKENS", "1")
+    assert server.issue_evidence("investigate").structured_content["gaps"] == ["context_limit"]
+
+
+def test_issue_rejects_mismatched_comment_and_missing_scope(threaded):
+    assert server.issue_evidence("#12").structured_content["gaps"] == ["ambiguous_scope"]
+    assert server.issue_evidence("https://github.com/other/project/issues/12").structured_content["gaps"] == [
+        "invalid_scope"
+    ]
+    threaded.assert_not_called()
+    row = issue_row(order=1)
+    row["citation_url"] += "-999"
+    threaded.return_value = [docs_hit(1, **row)]
+    assert server.issue_evidence("question").structured_content["gaps"] == ["untrusted_source"]
+
+
+def test_code_scope_and_generic_ranking(search):
+    def config(path, kind, body):
+        return docs_hit(
+            path,
+            repo_name="kubeflow/trainer",
+            file_path=path,
+            resource_kind=kind,
+            content_text=body,
+            citation_url=f"https://github.com/kubeflow/trainer/blob/main/{path}",
+        )
+
+    schema = config("storage-crd.yaml", "CustomResourceDefinition", "storageClassName: {type: string}")
+    setting = config("storage.yaml", "ConfigMap", "storageClassName: local")
+    search.return_value = [schema, setting]
+    result = server.search_kubeflow_code("default storageClassName?", top_k=1, repo="training-operator")
+    expr = search.call_args.kwargs["filter_expr"]
+    assert "kubeflow/trainer" in expr and "kubeflow/training-operator" in expr
+    assert "local" in text_of(result)
+    search.return_value = [setting, schema]
+    assert "string" in text_of(server.search_kubeflow_code("storageClassName schema", top_k=1))
+    server.code_evidence("show storage.yaml")
+    assert 'file_name == "storage.yaml"' in search.call_args.kwargs["filter_expr"]
+    setting["entity"]["citation_url"] = "https://github.com/kubeflow/trainer/blob/main/wrong/storage.yaml"
+    assert server.code_evidence("show storage.yaml").structured_content["gaps"] == ["untrusted_source"]
+
+
+def test_missing_coverage_vs_no_match_and_backend_error(search):
+    assert server.code_evidence("query", repo="sdk").structured_content["gaps"] == ["missing_coverage"]
+    milvus_search.query_rows.return_value = [{"id": "x"}]
+    assert server.code_evidence("query", repo="sdk").structured_content["gaps"] == ["no_match"]
+    search.side_effect = RuntimeError("do not leak")
+    result = server.code_evidence("query")
+    assert result.structured_content["gaps"] == ["backend_error"]
+    assert "do not leak" not in text_of(result)

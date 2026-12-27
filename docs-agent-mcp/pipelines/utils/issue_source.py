@@ -3,18 +3,12 @@
 from datetime import datetime, timedelta, timezone
 import requests
 
-REPOSITORIES = {
-    "kubeflow/pipelines": 133100880,
-    "kubeflow/trainer": 95700338,
-    "kubeflow/notebooks": 795145086,
-    "kubeflow/katib": 127941481,
-    "kubeflow/sdk": 971528096,
-    "kubeflow/hub": 742622357,
-    "kubeflow/spark-operator": 116165188,
-    "kubeflow/community-distribution": 172819949,
-    "kubeflow/dashboard": 827045825,
-    "kubeflow/website": 128353922,
-}
+from github_budget import github_get
+from repo_catalog import repositories, resolve_repo
+
+
+class IncompleteThread(RuntimeError):
+    """The retrieved comments cannot yet be reconciled with the issue."""
 
 
 def utc(value):
@@ -31,21 +25,25 @@ WINDOW_PAGES = 40
 
 class GitHub:
     def __init__(self, repo, token):
-        self.repo_id = REPOSITORIES[repo]
-        self.repo = repo
+        self.repo = resolve_repo(repo, "issues")
+        self.repo_id = repositories("issues")[self.repo]["id"]
         self.session = requests.Session()
         self.session.headers.update({"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-        info = self.get("")
-        if info["id"] != self.repo_id or info["private"] or info["full_name"] != repo:
-            raise RuntimeError("Review repository identity before ingestion")
+        try:
+            info = self.get("")
+            if (
+                info["id"] != self.repo_id
+                or info["private"]
+                or info["full_name"] != self.repo
+                or not info["has_issues"]
+            ):
+                raise RuntimeError("Review repository identity or issue availability before ingestion")
+        except Exception:
+            self.session.close()
+            raise
 
     def get(self, path, **params):
-        response = self.session.get(
-            f"https://api.github.com/repos/{self.repo}{path}", params=params, timeout=45, allow_redirects=False
-        )
-        if response.status_code != 200:
-            raise RuntimeError(f"GitHub returned {response.status_code}, checkpoint retained")
-        return response.json()
+        return github_get(self.session, f"https://api.github.com/repos/{self.repo}{path}", params=params).json()
 
     def pages(self, path, **params):
         page = 1
@@ -100,15 +98,17 @@ class GitHub:
         if not count:
             return []
         path = f"/issues/{int(row['number'])}"
-        for attempt in range(2):
+        for _ in range(2):
             comments = list(self.pages(path + "/comments"))
             if len(comments) == count and len({c["id"] for c in comments}) == count:
                 break
-        else:
-            raise RuntimeError(
-                f"Incomplete comment thread {self.repo}#{row['number']}: expected {count}, received {len(comments)}"
-            )
         current = self.get(path)
-        if (current["id"], current["updated_at"], current["comments"]) != (row["id"], row["updated_at"], count):
-            raise RuntimeError("Thread changed during retrieval")
+        if not isinstance(current, dict) or (current["id"], current["updated_at"], current["comments"]) != (
+            row["id"],
+            row["updated_at"],
+            count,
+        ):
+            raise IncompleteThread("Incomplete thread: issue changed during retrieval")
+        if len(comments) != count or len({c["id"] for c in comments}) != count:
+            raise IncompleteThread("Incomplete comment thread")
         return comments

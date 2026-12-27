@@ -1,0 +1,20 @@
+# Canonical GitHub repository: stable ID, expected default branch, optional aliases.
+# Set code: false, issues: false or enabled: false on an entry to limit indexing.
+# Use pin: true only for an intentional non-default code branch.
+repositories:
+  kubeflow/pipelines: {id: 133100880, branch: main}
+  kubeflow/trainer: {id: 95700338, branch: master, aliases: [kubeflow/training-operator]}
+  kubeflow/notebooks: {id: 795145086, branch: notebooks-v2}
+  kubeflow/katib: {id: 127941481, branch: master}
+  kubeflow/sdk: {id: 971528096, branch: main}
+  kubeflow/hub: {id: 742622357, branch: main, aliases: [kubeflow/model-registry]}
+  kubeflow/spark-operator: {id: 116165188, branch: master}
+  kubeflow/community-distribution: {id: 172819949, branch: master, aliases: [kubeflow/manifests]}
+  kubeflow/dashboard: {id: 827045825, branch: main}
+  kubeflow/website: {id: 128353922, branch: master}
+  kubeflow/kubeflow: {id: 112647343, branch: master}
+  kubeflow/mcp-server: {id: 1205015175, branch: main}
+  kubeflow/docs-agent: {id: 1022405598, branch: main}
+  kubeflow/mpi-operator: {id: 134986009, branch: master}
+  kubeflow/pipelines-components: {id: 1089678621, branch: main}
+  kserve/kserve: {id: 178075572, branch: master}

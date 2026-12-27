@@ -9,6 +9,20 @@ data:
   {{- if not (has .Values.mcp.config.issuesSearchMode (list "dense" "hybrid")) }}
   {{- fail "issuesSearchMode must be dense or hybrid" }}
   {{- end }}
+  {{- $config := .Values.mcp.config }}
+  {{- $limits := dict
+    "CODE_CANDIDATES" (list $config.codeCandidates 100)
+    "ISSUE_CANDIDATES" (list $config.issueCandidates 100)
+    "ISSUE_MAX_THREADS" (list $config.issueMaxThreads 10)
+    "ISSUE_CHUNKS_PER_THREAD" (list $config.issueChunksPerThread 12)
+    "ISSUE_CONTEXT_TOKENS" (list $config.issueContextTokens 16000) }}
+  {{- range $name, $spec := $limits }}
+  {{- $value := index $spec 0 }}
+  {{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $value))) (gt (int $value) (index $spec 1)) }}
+  {{- fail (printf "%s must be an integer between 1 and %d" $name (index $spec 1)) }}
+  {{- end }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}
   ISSUES_SEARCH_MODE: {{ .Values.mcp.config.issuesSearchMode | quote }}
   ISSUES_COLLECTION_NAME: {{ .Values.mcp.config.issuesCollection | quote }}
   CODE_COLLECTION_NAME: {{ .Values.mcp.config.codeCollection | quote }}

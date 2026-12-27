@@ -1,6 +1,7 @@
 kfp==2.17.0
 kfp-kubernetes==2.17.0
 pymilvus==2.6.14
+pyyaml==6.0.2
 langchain-text-splitters==1.1.2
 beautifulsoup4==4.15.0
 toml==0.10.2

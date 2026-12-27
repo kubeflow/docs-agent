@@ -16,6 +16,11 @@ mcp:
     issuesCollection: issues_rag
     issuesSearchMode: dense
     codeCollection: code_rag
+    codeCandidates: 20
+    issueCandidates: 20
+    issueMaxThreads: 3
+    issueChunksPerThread: 6
+    issueContextTokens: 2500
     embeddingsUrl: http://embeddings-service-predictor.ml-infra.svc.cluster.local/embed
     # Cross-encoder reranker (deploy/platform/reranker). Empty = no reranking.
     rerankerUrl: http://reranker-service-predictor.ml-infra.svc.cluster.local/rerank
@@ -185,6 +190,8 @@ ingest:
     tag: ""
   kfpHost: http://ml-pipeline.kubeflow.svc.cluster.local:8888
   experiment: flo-ingest
+  # Refuse changes to existing triggers during an additive registration.
+  preserveExisting: false
   # cron has six fields, seconds first (UTC). arguments override the pipeline defaults
   # in docs-agent-mcp/pipelines/{kubeflow,issues,code}-pipeline.py.
   schedules:
@@ -211,10 +218,10 @@ ingest:
       cron: "0 0 */6 * * *"
       arguments:
         updated_within_hours: 24
-    # Manifests and Helm charts, weekly.
+    # Check each repository for a changed commit daily.
     - name: code
       pipeline: code
-      cron: "0 0 3 * * 0"
+      cron: "0 0 3 * * *"
       arguments: {}
 
 tests:

@@ -326,3 +326,27 @@ def search_collection(
         kind = "hybrid_search" if use_hybrid else "search"
         raise RuntimeError(f"Milvus {kind} failed for {collection_name}: {exc}") from exc
     return hits
+
+
+def query_rows(collection_name: str, expr: str, fields: list[str], limit: int) -> list[dict]:
+    """Bounded metadata/neighbor lookup; skip query embedding for exact issue IDs."""
+    try:
+        _load(collection_name)
+        return [
+            dict(row)
+            for row in client.query(
+                collection_name=collection_name, filter=expr, output_fields=fields, limit=limit, timeout=5
+            )
+        ]
+    except Exception as exc:
+        raise RuntimeError("Metadata lookup failed") from exc
+
+
+def supports_threads() -> bool:
+    # Legacy reads must not ask Milvus for fields that do not exist.
+    if ISSUES_COLLECTION_NAME == ISSUES_COLLECTION:
+        return False
+    try:
+        return {"issue_id", "comment_id", "comment_order", "chunk_index", "title"} <= _fields(ISSUES_COLLECTION_NAME)
+    except Exception as exc:
+        raise RuntimeError("Issue collection unavailable") from exc
