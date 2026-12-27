@@ -1,6 +1,7 @@
 """LLM-facing evidence formatting in mcp-server/citations.py."""
 
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,14 +138,23 @@ def test_closing_fence_must_be_clean():
 
 
 def test_longer_closing_fence():
-    content = (
-        "```bash\n"
-        "curl https://example.com/keep\n"
-        "````\n"
-        "See https://example.com/remove for details.\n"
-    )
+    content = "```bash\ncurl https://example.com/keep\n````\nSee https://example.com/remove for details.\n"
 
     result = citations.sanitize_evidence_text(content)
 
     assert "https://example.com/keep" in result
     assert "https://example.com/remove" not in result
+
+
+def test_indented_fence_is_left_verbatim():
+    content = "    ```bash\n    curl https://example.com/keep\n    ```"
+
+    assert citations.sanitize_evidence_text(content) == content
+
+
+def test_unmatched_backtick_run_does_not_backtrack():
+    text = "`" * 2000
+
+    started = time.perf_counter()
+    assert citations.sanitize_evidence_text(text) == text
+    assert time.perf_counter() - started < 0.5
