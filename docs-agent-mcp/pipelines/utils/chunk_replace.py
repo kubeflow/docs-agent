@@ -1,6 +1,7 @@
 """Replace a document's chunks without a window where they are missing."""
 
-QUERY_LIMIT = 16384
+# Rows per page; the iterator reads past Milvus's 16384-row query window
+QUERY_BATCH = 1000
 
 
 def _quoted(values):
@@ -13,16 +14,23 @@ def _chunks(items, size):
 
 
 def find_chunk_ids(collection, document_ids, field, batch_size=100):
+    """Return every stored chunk id for these documents, however many there are.
+
+    A failed cleanup can leave more duplicates than one query returns, so the
+    old ids are read page by page instead of refusing the run.
+    """
     ids = []
     for batch in _chunks(document_ids, batch_size):
-        hits = collection.query(
+        iterator = collection.query_iterator(
+            batch_size=QUERY_BATCH,
             expr=f"{field} in [{_quoted(batch)}]",
             output_fields=["id"],
-            limit=QUERY_LIMIT,
         )
-        if len(hits) >= QUERY_LIMIT:
-            raise RuntimeError(f"too many chunks for {len(batch)} documents; refusing partial replace")
-        ids.extend(hit["id"] for hit in hits)
+        try:
+            while page := iterator.next():
+                ids.extend(hit["id"] for hit in page)
+        finally:
+            iterator.close()
     return ids
 
 

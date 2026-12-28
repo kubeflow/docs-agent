@@ -581,14 +581,17 @@ def store_issues_milvus(
             old_ids = []
             for i in range(0, len(document_ids), 100):
                 quoted = ", ".join(f'"{uid}"' for uid in document_ids[i:i + 100])
-                hits = collection.query(
+                # Iterator pages past the 16384-row query window, so leftover duplicates never block a run
+                iterator = collection.query_iterator(
+                    batch_size=1000,
                     expr=f"file_unique_id in [{quoted}]",
                     output_fields=["id"],
-                    limit=16384,
                 )
-                if len(hits) >= 16384:
-                    raise RuntimeError("too many chunks for one batch of issues; refusing partial replace")
-                old_ids.extend(hit["id"] for hit in hits)
+                try:
+                    while page := iterator.next():
+                        old_ids.extend(hit["id"] for hit in page)
+                finally:
+                    iterator.close()
 
         for i in range(0, len(records), batch_size):
             collection.insert(records[i:i + batch_size])

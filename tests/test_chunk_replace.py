@@ -11,6 +11,24 @@ import chunk_replace  # noqa: E402
 from chunk_replace import replace_chunks  # noqa: E402
 
 
+class FakeIterator:
+    """Pages through matches the way pymilvus QueryIterator does: empty page means done."""
+
+    def __init__(self, hits, batch_size):
+        self.hits = hits
+        self.batch_size = batch_size
+        self.pos = 0
+        self.closed = False
+
+    def next(self):
+        page = self.hits[self.pos : self.pos + self.batch_size]
+        self.pos += len(page)
+        return page
+
+    def close(self):
+        self.closed = True
+
+
 class FakeCollection:
     def __init__(self, rows):
         self.rows = [dict(r) for r in rows]
@@ -18,9 +36,10 @@ class FakeCollection:
         self.fail_insert_on_call = None
         self.insert_calls = 0
 
-    def query(self, expr, output_fields, limit):
+    def query_iterator(self, batch_size, expr, output_fields):
         wanted = set(re.findall(r'"([^"]+)"', expr))
-        return [{"id": r["id"]} for r in self.rows if r["file_unique_id"] in wanted][:limit]
+        hits = [{"id": r["id"]} for r in self.rows if r["file_unique_id"] in wanted]
+        return FakeIterator(hits, batch_size)
 
     def insert(self, batch):
         self.insert_calls += 1
@@ -84,16 +103,36 @@ def test_failed_second_batch_keeps_old_chunks():
     assert "a old" in stored(coll, "issue-a")
 
 
-def test_refuses_partial_replace_when_query_truncates(monkeypatch):
-    monkeypatch.setattr(chunk_replace, "QUERY_LIMIT", 2)
-    coll = FakeCollection(
-        [
-            {"id": 1, "file_unique_id": "issue-a", "content_text": "a 1"},
-            {"id": 2, "file_unique_id": "issue-a", "content_text": "a 2"},
-        ]
-    )
+def test_finds_ids_across_pages(monkeypatch):
+    monkeypatch.setattr(chunk_replace, "QUERY_BATCH", 2)
+    coll = FakeCollection([{"id": i, "file_unique_id": "issue-a", "content_text": f"a {i}"} for i in range(1, 6)])
 
-    with pytest.raises(RuntimeError):
-        replace_chunks(coll, [chunk("issue-a", "a new")], "file_unique_id")
+    assert sorted(chunk_replace.find_chunk_ids(coll, ["issue-a"], "file_unique_id")) == [1, 2, 3, 4, 5]
 
-    assert stored(coll, "issue-a") == ["a 1", "a 2"]
+
+def test_replace_recovers_after_failed_cleanup(monkeypatch):
+    # Leftover duplicates from a failed cleanup must not block later runs
+    monkeypatch.setattr(chunk_replace, "QUERY_BATCH", 2)
+    rows = [{"id": i, "file_unique_id": "issue-a", "content_text": f"dup {i}"} for i in range(1, 21)]
+    coll = FakeCollection(rows)
+
+    removed = replace_chunks(coll, [chunk("issue-a", "a new")], "file_unique_id")
+
+    assert removed == 20
+    assert stored(coll, "issue-a") == ["a new"]
+
+
+def test_iterator_is_closed_after_use():
+    coll = FakeCollection([{"id": 1, "file_unique_id": "issue-a", "content_text": "a"}])
+    seen = []
+    original = coll.query_iterator
+
+    def spy(**kwargs):
+        iterator = original(**kwargs)
+        seen.append(iterator)
+        return iterator
+
+    coll.query_iterator = spy
+    chunk_replace.find_chunk_ids(coll, ["issue-a"], "file_unique_id")
+
+    assert seen and all(it.closed for it in seen)
