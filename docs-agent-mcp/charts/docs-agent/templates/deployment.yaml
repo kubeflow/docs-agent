@@ -43,6 +43,13 @@ spec:
             {{- with .Values.mcp.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: mcp
+            periodSeconds: {{ .Values.mcp.startupProbe.periodSeconds }}
+            timeoutSeconds: {{ .Values.mcp.startupProbe.timeoutSeconds }}
+            failureThreshold: {{ .Values.mcp.startupProbe.failureThreshold }}
           readinessProbe:
             tcpSocket:
               port: mcp

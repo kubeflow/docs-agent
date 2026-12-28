@@ -8,7 +8,7 @@ import threading
 from pymilvus import AnnSearchRequest, MilvusClient, RRFRanker, WeightedRanker
 
 import flo_tracing
-from embeddings_client import embed_query
+from embeddings_client import embed_query, embed_texts
 from intent_router import (
     downgrade_plan_for_collection,
     merge_release_and_general_hits,
@@ -104,6 +104,24 @@ def _require_embedding(query: str) -> list[float]:
     if len(embedding) != DENSE_DIM:
         raise RuntimeError(f"Embedding dimension mismatch: expected {DENSE_DIM}, got {len(embedding)}")
     return embedding
+
+
+def startup_problem() -> str | None:
+    """Why searches cannot work yet, or None once Milvus and the embeddings service have answered.
+
+    Uses embed_texts because embed_query would add a Langfuse trace for every probe.
+    """
+    try:
+        _fields(COLLECTION_NAME)
+    except Exception as exc:
+        return f"Milvus check failed for {COLLECTION_NAME}: {exc}"
+    try:
+        embedding = embed_texts(["startup check"], url=EMBEDDINGS_URL or None, timeout=5)[0]
+    except Exception as exc:
+        return f"Embeddings service check failed: {exc}"
+    if len(embedding) != DENSE_DIM:
+        return f"Embedding dimension mismatch: expected {DENSE_DIM}, got {len(embedding)}"
+    return None
 
 
 def _ranker():

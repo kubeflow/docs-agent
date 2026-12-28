@@ -4,11 +4,13 @@ Milvus and the embeddings service are mocked; no network or live Milvus.
 Routing and reranking rules are covered in test_intent_router.py.
 """
 
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from starlette.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "docs-agent-mcp" / "mcp-server"))
@@ -102,6 +104,68 @@ class TestConnect:
 
         self.factory.assert_called_once_with(uri="http://milvus:19530", user="root", password="secret")
         assert milvus_search.client is self.factory.return_value
+
+
+# --- startup check -----------------------------------------------------------
+
+
+@pytest.fixture
+def embed(monkeypatch):
+    embed_texts = MagicMock(return_value=[EMBEDDING])
+    monkeypatch.setattr(milvus_search, "embed_texts", embed_texts)
+    return embed_texts
+
+
+@pytest.fixture
+def http():
+    return TestClient(server.mcp.http_app())
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs-agent-mcp/charts/docs-agent/templates/deployment.yaml",
+        "docs-agent-mcp/manifests/mcp-server/mcp-server.yaml",
+    ],
+)
+def test_startup_probe_path_answers_ok_when_dependencies_do(path, milvus, embed, http):
+    probe = re.search(r"startupProbe:\s+httpGet:\s+path: (\S+)", (ROOT / path).read_text(encoding="utf-8"))
+    assert http.get(probe.group(1)).status_code == 200
+    milvus.describe_collection.assert_called_once_with(milvus_search.COLLECTION_NAME)
+    milvus_search.embed_query.assert_not_called()  # it is traced; probes must stay out of Langfuse
+
+
+def test_readyz_fails_until_milvus_accepts_a_connection(milvus, embed, http, monkeypatch):
+    monkeypatch.setattr(milvus_search, "client", None)
+    monkeypatch.setattr(milvus_search, "MILVUS_URI", "http://milvus:19530")
+    monkeypatch.setattr(milvus_search, "MILVUS_PASSWORD", "secret")
+    monkeypatch.setattr(milvus_search, "MilvusClient", MagicMock(side_effect=[ConnectionError("refused"), milvus]))
+
+    first = http.get("/readyz")
+    assert (first.status_code, "Milvus" in first.text, "refused" in first.text) == (503, True, True)
+    assert http.get("/readyz").status_code == 200
+
+
+def test_readyz_fails_when_the_docs_collection_is_missing(milvus, embed, http):
+    milvus.describe_collection.side_effect = RuntimeError("can't find collection")
+    response = http.get("/readyz")
+    assert response.status_code == 503
+    assert milvus_search.COLLECTION_NAME in response.text
+
+
+@pytest.mark.parametrize(
+    "result, reason",
+    [
+        ({"side_effect": ConnectionError("refused")}, "refused"),
+        ({"return_value": [[0.1] * 384]}, "expected 768, got 384"),
+    ],
+)
+def test_readyz_fails_when_embeddings_are_unusable(result, reason, milvus, embed, http, capsys):
+    embed.configure_mock(**result)
+    response = http.get("/readyz")
+    assert response.status_code == 503
+    assert reason in response.text
+    assert f"Not ready: {response.text}" in capsys.readouterr().out  # kubelet events show only the status code
 
 
 # --- collection capabilities and modes ---------------------------------------

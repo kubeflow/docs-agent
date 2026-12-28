@@ -5,6 +5,9 @@ import re
 
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 
 from citations import (
     format_code_hits,
@@ -168,6 +171,16 @@ def search_kubeflow_code(query: str, top_k: int = 5, resource_kind: str = "", re
 
     body, citations = format_code_hits(hits)
     return search_tool_result(body, citations)
+
+
+@mcp.custom_route("/readyz", methods=["GET"])
+async def readyz(request: Request) -> PlainTextResponse:
+    """For the startup probe only: as a readiness probe, a Milvus outage would take every pod out of the Service."""
+    problem = await run_in_threadpool(milvus_search.startup_problem)
+    if problem:
+        print(f"Not ready: {problem}")
+        return PlainTextResponse(problem, status_code=503)
+    return PlainTextResponse("ok")
 
 
 if __name__ == "__main__":

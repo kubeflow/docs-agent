@@ -27,6 +27,11 @@ CI sets the MCP image on every deploy. A manual upgrade without
 `mcp.image.repository` and `mcp.image.tag` falls back to the chart default
 image, so pass the image that is live (see below).
 
+A new MCP pod becomes Ready only after `GET /readyz` has reached Milvus and the
+embeddings service; until then the old pod keeps serving. If a rollout stalls,
+`kubectl logs` on the new pod shows the reason on a `Not ready:` line. Images
+built before this route existed fail the check, so upgrade chart and image together.
+
 ## Install or upgrade
 
 ```bash

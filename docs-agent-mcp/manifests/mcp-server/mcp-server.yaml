@@ -60,6 +60,14 @@ spec:
                 secretKeyRef:
                   name: mcp-server-secret
                   key: MILVUS_PASSWORD
+          # Passes once Milvus and the embeddings service have answered (server.py).
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 15
+            failureThreshold: 30
           readinessProbe:
             tcpSocket:
               port: 8000
