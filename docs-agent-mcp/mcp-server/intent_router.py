@@ -29,7 +29,13 @@ VERSION_NUMBER = re.compile(
 )
 DOTTED_CONFIG_KEY = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,}\b", re.I)
 ERROR_WORDS = re.compile(
-    r"\b(?:error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
+    r"\b(?:error|exception|errno|failed|failure|timeout|crashloop|oom"
+    # Kubernetes status reasons are exact tokens users paste into search;
+    # \boom\b / \bcrashloop\b never match inside OOMKilled / CrashLoopBackOff.
+    r"|oomkilled|crashloopbackoff|imagepullbackoff|errimagepull"
+    r"|errimageneverpull|createcontainererror|createcontainerconfigerror"
+    r"|invalidimagename|runcontainererror|containercannotrun"
+    r"|containerstatusunknown|deadlineexceeded)\b",
     re.I,
 )
 
