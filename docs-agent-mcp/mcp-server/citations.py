@@ -5,7 +5,11 @@ from fastmcp.tools import ToolResult
 
 MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\(\s*https?://[^)]+\)")
 BARE_HTTP_URL = re.compile(r"https?://[^\s<>()]+")
-FENCED_BLOCK = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?^[ \t]*\1[`~]*[ \t]*$", re.DOTALL | re.MULTILINE)
+# Closing fence must use the same character and be at least as long as the opener (CommonMark)
+FENCED_BLOCK = re.compile(
+    r"^[ \t]*(?P<fence>(?P<char>[`~])(?P=char){2,}).*?^[ \t]*(?P=fence)(?P=char)*[ \t]*$",
+    re.DOTALL | re.MULTILINE,
+)
 
 
 def _strip_urls(text: str) -> str:

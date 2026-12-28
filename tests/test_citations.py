@@ -57,6 +57,12 @@ def test_tilde_fence_keeps_link():
     assert citations.sanitize_evidence_text(text) == "Run:\n~~~sh\ncurl -O https://example.com/a.yaml\n~~~\nSee "
 
 
+def test_mismatched_closing_fence_does_not_close_block():
+    text = "```bash\ncurl -O https://example.com/a.yaml\n```~~~\n"
+
+    assert "https://" not in citations.sanitize_evidence_text(text)
+
+
 def test_unclosed_fence_still_strips_links():
     text = "```bash\nkubectl apply -f https://example.com/a.yaml"
 
