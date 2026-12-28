@@ -1489,7 +1489,10 @@ document.addEventListener('DOMContentLoaded', async function () {
                 console.error('Error sending message to API:', error);
                 removeTypingIndicator();
                 removeToolStatus();
-                addMessage('Sorry, there was an error processing your request. Please try again.', 'bot');
+                // Same rule as answers: only the chat that asked gets the message
+                if (isStreamOwnerShown()) {
+                    addMessage('Sorry, there was an error processing your request. Please try again.', 'bot');
+                }
             }
         } finally {
             currentAbortController = null;
@@ -1556,8 +1559,11 @@ document.addEventListener('DOMContentLoaded', async function () {
         activeStatuses.forEach(el => el.remove());
     }
 
+    // Shown only if the owner still exists: deleting it must not hand its answer to the chat on screen
     function isStreamOwnerShown() {
-        return streamOwnerId !== null && streamOwnerId === currentContextId;
+        return streamOwnerId !== null
+            && streamOwnerId === currentContextId
+            && chatsStack.some(chat => chat.contextId === streamOwnerId);
     }
 
     // Store an assistant turn in the chat that asked for it, even if the user has switched away
@@ -1692,7 +1698,8 @@ document.addEventListener('DOMContentLoaded', async function () {
             autoSaveCurrentChat();
         } else if (response.type === 'error') {
             removeTypingIndicator();
-            addMessage('Error: ' + response.content, 'bot');
+            // Only show the error in the chat that asked, never in the one on screen
+            if (isStreamOwnerShown()) addMessage('Error: ' + response.content, 'bot');
             currentMessageDiv = null;
             currentMessageContent = '';
         }
