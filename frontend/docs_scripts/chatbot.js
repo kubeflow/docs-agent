@@ -1259,6 +1259,10 @@ document.addEventListener('DOMContentLoaded', async function () {
     // Send message to API
     async function sendMessageToAPI(message) {
         streamOwnerId = currentContextId;
+        // Drop any partial answer left by a failed stream, so switching chats mid-request can't show it
+        currentMessageDiv = null;
+        currentMessageContent = '';
+        pendingCitations = [];
         currentAbortController = new AbortController();
         currentTaskId = null;
         setStopButtonState(true);
