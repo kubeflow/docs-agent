@@ -1,7 +1,11 @@
 """Deterministic tests for the pre-merge PR eval (comparison, readiness, report)."""
 
+import http.client
 import sys
+import urllib.error
 from pathlib import Path
+
+import pytest
 
 EVAL_DIR = Path(__file__).parent / "eval"
 sys.path.insert(0, str(EVAL_DIR))
@@ -163,3 +167,26 @@ def test_report_lists_only_changed_cases_with_both_traces(monkeypatch):
     # Unchanged cases are not listed.
     assert "`b`" not in text and "b-pr" not in text
     assert "weak evidence" in text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        urllib.error.URLError("connection refused"),
+        TimeoutError("timed out"),
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
+        ConnectionResetError("reset by peer"),
+        http.client.IncompleteRead(b""),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_failed_agent_request_is_an_error_row_not_an_aborted_eval(monkeypatch, error):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(pr_eval.se, "http", fail)
+
+    out = pr_eval.se.ask({"q": "What is Kubeflow?", "agent": "docs"}, "ctx")
+
+    assert out["error"]
+    assert (out["calls"], out["answer"]) == ([], "")

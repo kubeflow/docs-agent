@@ -42,6 +42,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from http.client import HTTPException
 from pathlib import Path
 
 AGENT_BASE = os.getenv("AGENT_BASE", "http://kagent-controller.docs-agent.svc.cluster.local:8083")
@@ -118,7 +119,9 @@ def ask(case: dict, context_id: str, namespace: str = AGENT_NS) -> dict:
             {"jsonrpc": "2.0", "id": "1", "method": "message/send", "params": {"message": msg}},
             timeout=300,
         )
-    except (urllib.error.URLError, TimeoutError) as e:
+    # URLError only covers sending the request; a connection dropped before the reply
+    # raises RemoteDisconnected, ConnectionResetError or IncompleteRead.
+    except (OSError, HTTPException) as e:
         return {
             "error": str(e),
             "latency": time.time() - t0,
