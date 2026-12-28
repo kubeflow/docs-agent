@@ -36,6 +36,9 @@ env:
   REPORT_MARKER: "<!-- flo-pr-eval -->"
   # An eval that has held the preview this long has died without cleaning up.
   STALE_HOURS: "3"
+  # Optional repository variable: the account whose token is in pr-eval-github.
+  # When set, only its reports end an eval (in both `release` and pr_eval_queue.py).
+  REPORTER: ${{ vars.PR_EVAL_REPORTER }}
 
 jobs:
   request:
@@ -98,20 +101,21 @@ jobs:
     permissions:
       issues: write
       pull-requests: write
+    outputs:
+      released: ${{ steps.release.outputs.released }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       PR: ${{ github.event.issue.number }}
       AUTHOR: ${{ github.event.comment.user.login }}
       BODY: ${{ github.event.comment.body }}
-      # Optional repository variable: the account whose token is in pr-eval-github.
-      # When set, only its reports end an eval.
-      REPORTER: ${{ vars.PR_EVAL_REPORTER }}
     steps:
       - name: Remove the eval labels
+        id: release
         run: |
           set -euo pipefail
           if [[ -n "$REPORTER" && "${AUTHOR,,}" != "${REPORTER,,}" ]]; then
             echo "::notice::report marker from ${AUTHOR}, not ${REPORTER}; ignoring"
+            echo "released=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           sha=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
@@ -123,23 +127,26 @@ jobs:
               --jq '[.labels[].name | select(startswith("eval-run:"))] | join(",")')
             [[ -z "$leftover" ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$leftover"
             echo "No eval-sha label on #${PR}; nothing else to release"
+            echo "released=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Only the report for the commit under eval ends it, not a late one for an older commit.
           if [[ "$BODY" != *"\`${sha::8}\`"* ]]; then
             echo "Report is not for ${sha::8}; leaving the labels"
+            echo "released=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels \
             --jq '[.labels[].name | select(. == env.LABEL or startswith("eval-sha:") or startswith("eval-run:"))] | join(",")')
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$labels"
           echo "Released the preview: removed ${labels} from #${PR}"
+          echo "released=true" >> "$GITHUB_OUTPUT"
 
   start:
     needs: [request, release]
     if: >-
       !cancelled() &&
-      (github.event_name == 'schedule' || needs.request.outputs.ok == 'true' || needs.release.result == 'success')
+      (github.event_name == 'schedule' || needs.request.outputs.ok == 'true' || needs.release.outputs.released == 'true')
     runs-on: ubuntu-latest
     # Job-level, so ordinary PR comments (skipped above) never wait behind it. A waiting
     # run may be cancelled by a newer one; that one starts the same oldest request.
