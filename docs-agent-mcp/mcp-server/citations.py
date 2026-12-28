@@ -19,7 +19,7 @@ def sanitize_evidence_text(value: object) -> str:
     parts: list[str] = []
     pos = 0
     for block in FENCED_BLOCK.finditer(text):
-        parts.append(_strip_urls(text[pos:block.start()]))
+        parts.append(_strip_urls(text[pos : block.start()]))
         parts.append(block.group(0))
         pos = block.end()
     parts.append(_strip_urls(text[pos:]))

@@ -44,7 +44,10 @@ def test_docs_code_block_keeps_download_link():
 
     text, _ = citations.format_docs_hits(hits)
 
-    assert "kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml" in text
+    assert (
+        "kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.18.2/cert-manager.yaml"
+        in text
+    )
     assert "Install cert-manager first. See \n" in text
 
 
