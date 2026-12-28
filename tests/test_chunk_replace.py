@@ -47,12 +47,16 @@ def stored(collection, uid):
 
 
 def test_replace_swaps_old_chunks_for_new():
-    coll = FakeCollection([
-        {"id": 1, "file_unique_id": "issue-a", "content_text": "a old 1"},
-        {"id": 2, "file_unique_id": "issue-a", "content_text": "a old 2"},
-        {"id": 3, "file_unique_id": "issue-b", "content_text": "b kept"},
-    ])
-    removed = replace_chunks(coll, [chunk("issue-a", "a new 1"), chunk("issue-a", "a new 2"), chunk("issue-a", "a new 3")], "file_unique_id")
+    coll = FakeCollection(
+        [
+            {"id": 1, "file_unique_id": "issue-a", "content_text": "a old 1"},
+            {"id": 2, "file_unique_id": "issue-a", "content_text": "a old 2"},
+            {"id": 3, "file_unique_id": "issue-b", "content_text": "b kept"},
+        ]
+    )
+    removed = replace_chunks(
+        coll, [chunk("issue-a", "a new 1"), chunk("issue-a", "a new 2"), chunk("issue-a", "a new 3")], "file_unique_id"
+    )
 
     assert removed == 2
     assert stored(coll, "issue-a") == ["a new 1", "a new 2", "a new 3"]
@@ -82,10 +86,12 @@ def test_failed_second_batch_keeps_old_chunks():
 
 def test_refuses_partial_replace_when_query_truncates(monkeypatch):
     monkeypatch.setattr(chunk_replace, "QUERY_LIMIT", 2)
-    coll = FakeCollection([
-        {"id": 1, "file_unique_id": "issue-a", "content_text": "a 1"},
-        {"id": 2, "file_unique_id": "issue-a", "content_text": "a 2"},
-    ])
+    coll = FakeCollection(
+        [
+            {"id": 1, "file_unique_id": "issue-a", "content_text": "a 1"},
+            {"id": 2, "file_unique_id": "issue-a", "content_text": "a 2"},
+        ]
+    )
 
     with pytest.raises(RuntimeError):
         replace_chunks(coll, [chunk("issue-a", "a new")], "file_unique_id")
