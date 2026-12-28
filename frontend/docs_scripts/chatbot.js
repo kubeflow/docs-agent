@@ -615,6 +615,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     let chatsStack = []; // Stack of all chats: [{name: string, messages: array}, ...]
     let currentChatIndex = -1; // Index of current chat in stack, -1 for new unsaved chat
     let currentContextId = generateUUID(); // KAgent session ID
+    let streamOwnerId = null; // Chat that sent the in-flight message, so its answer lands there
     let currentPersona = 'docs';
     let thinkingEnabled = false; // Docs persona only; selects the thinking agent
 
@@ -870,6 +871,8 @@ document.addEventListener('DOMContentLoaded', async function () {
                 attachFeedback(chatMessages && chatMessages.lastElementChild, msg.turn, msg);
             }
         });
+
+        attachLiveAnswer();
 
         // Update sidebar to show active chat
         updateSidebar();
@@ -1229,7 +1232,7 @@ document.addEventListener('DOMContentLoaded', async function () {
             if (pendingCitations.length > 0) {
                 historyEntry.citations = cloneCitationsForHistory(pendingCitations);
             }
-            messagesHistory.push(historyEntry);
+            recordAssistantTurn(() => historyEntry);
         } else if (currentMessageDiv) {
             // Cancelled before any text tokens were generated
             currentMessageDiv.remove();
@@ -1254,7 +1257,8 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
 
     // Send message to API
-    async function sendMessageToAPI(message, messagesHistory) {
+    async function sendMessageToAPI(message) {
+        streamOwnerId = currentContextId;
         currentAbortController = new AbortController();
         currentTaskId = null;
         setStopButtonState(true);
@@ -1355,7 +1359,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
                     try {
                         if (dataStr === '[DONE]') {
-                            finalizeAssistantTurn(messagesHistory);
+                            finalizeAssistantTurn();
                             return;
                         }
 
@@ -1461,7 +1465,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                         const turnComplete = messageObj && messageObj.metadata && messageObj.metadata.turn_complete;
 
                         if (isFinal || turnComplete) {
-                            finalizeAssistantTurn(messagesHistory);
+                            finalizeAssistantTurn();
                             return;
                         }
                     } catch (parseError) {
@@ -1471,7 +1475,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
                 if (done) {
                     if (currentMessageContent || pendingCitations.length > 0) {
-                        finalizeAssistantTurn(messagesHistory);
+                        finalizeAssistantTurn();
                     }
                     break;
                 }
@@ -1552,7 +1556,30 @@ document.addEventListener('DOMContentLoaded', async function () {
         activeStatuses.forEach(el => el.remove());
     }
 
-    function finalizeAssistantTurn(messagesHistory) {
+    function isStreamOwnerShown() {
+        return streamOwnerId !== null && streamOwnerId === currentContextId;
+    }
+
+    // Store an assistant turn in the chat that asked for it, even if the user has switched away
+    function recordAssistantTurn(buildEntry) {
+        const history = isStreamOwnerShown()
+            ? messagesHistory
+            : (chatsStack.find(chat => chat.contextId === streamOwnerId) || {}).messages;
+        if (!history) return null; // Owner chat was deleted while answering
+        const entry = buildEntry(history);
+        history.push(entry);
+        if (!isStreamOwnerShown()) saveChatsToStorage();
+        return entry;
+    }
+
+    // Show the live answer bubble only while its chat is on screen
+    function attachLiveAnswer() {
+        if (currentMessageDiv && !currentMessageDiv.isConnected && isStreamOwnerShown() && chatMessages) {
+            chatMessages.appendChild(currentMessageDiv);
+        }
+    }
+
+    function finalizeAssistantTurn() {
         removeToolStatus();
         if (currentMessageDiv && pendingCitations.length > 0) {
             renderCitationsOnDiv(currentMessageDiv, pendingCitations);
@@ -1560,17 +1587,22 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         const rawContent = currentMessageContent.trim();
         if (rawContent) {
-            const historyEntry = {
-                role: 'assistant',
-                content: rawContent,
-                // One trace per user message in this chat's session.
-                turn: messagesHistory.filter(m => m.role === 'user').length - 1
-            };
-            if (pendingCitations.length > 0) {
-                historyEntry.citations = cloneCitationsForHistory(pendingCitations);
+            const citations = pendingCitations;
+            const historyEntry = recordAssistantTurn(history => {
+                const entry = {
+                    role: 'assistant',
+                    content: rawContent,
+                    // One trace per user message in this chat's session.
+                    turn: history.filter(m => m.role === 'user').length - 1
+                };
+                if (citations.length > 0) {
+                    entry.citations = cloneCitationsForHistory(citations);
+                }
+                return entry;
+            });
+            if (historyEntry && currentMessageDiv) {
+                attachFeedback(currentMessageDiv, historyEntry.turn, historyEntry);
             }
-            messagesHistory.push(historyEntry);
-            attachFeedback(currentMessageDiv, historyEntry.turn, historyEntry);
         }
 
         currentMessageDiv = null;
@@ -1621,7 +1653,7 @@ document.addEventListener('DOMContentLoaded', async function () {
                 currentMessageDiv.appendChild(contentDiv);
                 contentDiv.appendChild(paragraph);
 
-                chatMessages.appendChild(currentMessageDiv);
+                attachLiveAnswer();
                 removeTypingIndicator();
             }
 
@@ -1650,10 +1682,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (response.type === 'end') {
             // Store the complete bot response in conversation history
             if (currentMessageContent.trim()) {
-                messagesHistory.push({
+                recordAssistantTurn(() => ({
                     role: 'assistant',
                     content: currentMessageContent.trim()
-                });
+                }));
             }
             currentMessageDiv = null;
             currentMessageContent = '';
@@ -1999,7 +2031,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
         // Send message to API
         if (isConnected) {
-            sendMessageToAPI(message, messagesHistory);
+            sendMessageToAPI(message);
         } else {
             console.error('API not connected');
             removeTypingIndicator();
