@@ -301,16 +301,20 @@ def search_collection(
     top_k: int,
     output_fields: list[str],
     filter_expr: str = "",
+    *,
+    rerank: bool = True,
 ) -> list[dict]:
-    """Search a collection, optionally reranking issue and code results before returning the top hits."""
+    """Search a collection. Pass rerank=False when the caller will rerank combined results."""
     mode = (
         "hybrid" if _search_mode_for(collection_name) == "hybrid" and collection_has_bm25(collection_name) else "dense"
     )
     _load(collection_name)
     embedding = _require_embedding(query)
     use_hybrid = mode == "hybrid"
-    rerank = collection_name in (ISSUES_COLLECTION_NAME, CODE_COLLECTION_NAME) and reranker_client.enabled()
-    fetch_limit = max(top_k, RERANK_CANDIDATE_DEPTH) if rerank else top_k
+    should_rerank = (
+        rerank and collection_name in (ISSUES_COLLECTION_NAME, CODE_COLLECTION_NAME) and reranker_client.enabled()
+    )
+    fetch_limit = max(top_k, RERANK_CANDIDATE_DEPTH) if should_rerank else top_k
     try:
         if use_hybrid:
             hits = hybrid_search(
@@ -326,6 +330,6 @@ def search_collection(
     except Exception as exc:
         kind = "hybrid_search" if use_hybrid else "search"
         raise RuntimeError(f"Milvus {kind} failed for {collection_name}: {exc}") from exc
-    if rerank:
+    if should_rerank:
         return reranker_client.rerank_hits(query, hits)[:top_k]
     return hits

@@ -271,26 +271,29 @@ def test_search_collection_reranks_before_trimming(milvus, monkeypatch, collecti
 
 
 @pytest.mark.parametrize(
-    ("collection", "configured"),
+    ("collection", "configured", "rerank"),
     [
-        (milvus_search.ISSUES_COLLECTION_NAME, False),
-        (milvus_search.CODE_COLLECTION_NAME, False),
-        (milvus_search.COLLECTION_NAME, True),
+        (milvus_search.ISSUES_COLLECTION_NAME, False, True),
+        (milvus_search.CODE_COLLECTION_NAME, False, True),
+        (milvus_search.COLLECTION_NAME, True, True),
+        (milvus_search.ISSUES_COLLECTION_NAME, True, False),
+        (milvus_search.CODE_COLLECTION_NAME, True, False),
     ],
 )
-def test_search_collection_skips_reranking(milvus, monkeypatch, collection, configured):
+def test_search_collection_skips_reranking(milvus, monkeypatch, collection, configured, rerank):
     if configured:
         monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", 4)
     milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
-    rerank = MagicMock()
-    monkeypatch.setattr(reranker_client, "rerank_hits", rerank)
-    milvus.search.return_value = [[docs_hit(1)]]
+    rerank_hits = MagicMock()
+    monkeypatch.setattr(reranker_client, "rerank_hits", rerank_hits)
+    milvus.search.return_value = [[docs_hit(1), docs_hit(2)]]
 
-    hits = milvus_search.search_collection(collection, "q", 1, FIELDS)
+    hits = milvus_search.search_collection(collection, "q", 2, FIELDS, rerank=rerank)
 
-    assert milvus.search.call_args.kwargs["limit"] == 1
-    assert hits == [docs_hit(1)]
-    rerank.assert_not_called()
+    assert milvus.search.call_args.kwargs["limit"] == 2
+    assert hits == [docs_hit(1), docs_hit(2)]
+    rerank_hits.assert_not_called()
 
 
 def test_dense_search_ignores_invalid_timeout_when_reranker_disabled(milvus, monkeypatch):
