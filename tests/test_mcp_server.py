@@ -117,7 +117,18 @@ def embed(monkeypatch):
 
 
 @pytest.fixture
-def http():
+def open_client(milvus, monkeypatch):
+    """The check opens its own connection; the search client must stay untouched."""
+    factory = MagicMock(return_value=milvus)
+    monkeypatch.setattr(milvus_search, "MilvusClient", factory)
+    monkeypatch.setattr(milvus_search, "MILVUS_URI", "http://milvus:19530")
+    monkeypatch.setattr(milvus_search, "MILVUS_PASSWORD", "secret")
+    monkeypatch.setattr(milvus_search, "client", None)
+    return factory
+
+
+@pytest.fixture
+def http(open_client, embed):
     return TestClient(server.mcp.http_app())
 
 
@@ -128,29 +139,44 @@ def http():
         "docs-agent-mcp/manifests/mcp-server/mcp-server.yaml",
     ],
 )
-def test_startup_probe_path_answers_ok_when_dependencies_do(path, milvus, embed, http):
+def test_startup_probe_path_answers_ok_when_dependencies_do(path, milvus, http):
     probe = re.search(r"startupProbe:\s+httpGet:\s+path: (\S+)", (ROOT / path).read_text(encoding="utf-8"))
     assert http.get(probe.group(1)).status_code == 200
-    milvus.describe_collection.assert_called_once_with(milvus_search.COLLECTION_NAME)
+    milvus.describe_collection.assert_called_once()
+    milvus.close.assert_called_once()
     milvus_search.embed_query.assert_not_called()  # it is traced; probes must stay out of Langfuse
 
 
-def test_readyz_fails_until_milvus_accepts_a_connection(milvus, embed, http, monkeypatch):
-    monkeypatch.setattr(milvus_search, "client", None)
-    monkeypatch.setattr(milvus_search, "MILVUS_URI", "http://milvus:19530")
-    monkeypatch.setattr(milvus_search, "MILVUS_PASSWORD", "secret")
-    monkeypatch.setattr(milvus_search, "MilvusClient", MagicMock(side_effect=[ConnectionError("refused"), milvus]))
-
-    first = http.get("/readyz")
-    assert (first.status_code, "Milvus" in first.text, "refused" in first.text) == (503, True, True)
-    assert http.get("/readyz").status_code == 200
-
-
-def test_readyz_fails_when_the_docs_collection_is_missing(milvus, embed, http):
-    milvus.describe_collection.side_effect = RuntimeError("can't find collection")
+def not_ready_reason(http, capsys):
+    """The reason goes to the pod log only: the body must not show internal addresses to callers."""
     response = http.get("/readyz")
-    assert response.status_code == 503
-    assert milvus_search.COLLECTION_NAME in response.text
+    assert (response.status_code, response.text) == (503, "not ready")
+    log = capsys.readouterr().out
+    assert log.startswith("Not ready: ")
+    return log
+
+
+def test_readyz_fails_until_milvus_accepts_a_connection(milvus, open_client, http, capsys):
+    open_client.side_effect = [ConnectionError("refused"), milvus]
+    assert "Milvus check failed" in not_ready_reason(http, capsys)
+    assert http.get("/readyz").status_code == 200
+    # pymilvus never reopens a shared connection that broke while Milvus was down.
+    assert open_client.call_args.kwargs["dedicated"] is True
+    assert milvus_search.client is None
+
+
+def test_readyz_fails_when_the_docs_collection_is_missing(milvus, http, capsys):
+    milvus.describe_collection.side_effect = RuntimeError("can't find collection")
+    assert milvus_search.COLLECTION_NAME in not_ready_reason(http, capsys)
+
+
+def test_readyz_checks_milvus_again_after_a_failed_attempt(milvus, embed, http, capsys):
+    embed.side_effect = ConnectionError("refused")
+    assert "Embeddings" in not_ready_reason(http, capsys)
+
+    embed.side_effect = None
+    milvus.describe_collection.side_effect = RuntimeError("Milvus went away")
+    assert "Milvus went away" in not_ready_reason(http, capsys)
 
 
 @pytest.mark.parametrize(
@@ -158,14 +184,13 @@ def test_readyz_fails_when_the_docs_collection_is_missing(milvus, embed, http):
     [
         ({"side_effect": ConnectionError("refused")}, "refused"),
         ({"return_value": [[0.1] * 384]}, "expected 768, got 384"),
+        ({"return_value": [None]}, "expected 768, got NoneType"),
+        ({"return_value": ["x" * 768]}, "expected 768, got str"),
     ],
 )
-def test_readyz_fails_when_embeddings_are_unusable(result, reason, milvus, embed, http, capsys):
+def test_readyz_fails_when_embeddings_are_unusable(result, reason, embed, http, capsys):
     embed.configure_mock(**result)
-    response = http.get("/readyz")
-    assert response.status_code == 503
-    assert reason in response.text
-    assert f"Not ready: {response.text}" in capsys.readouterr().out  # kubelet events show only the status code
+    assert reason in not_ready_reason(http, capsys)
 
 
 # --- collection capabilities and modes ---------------------------------------

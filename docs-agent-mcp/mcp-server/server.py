@@ -179,7 +179,7 @@ async def readyz(request: Request) -> PlainTextResponse:
     problem = await run_in_threadpool(milvus_search.startup_problem)
     if problem:
         print(f"Not ready: {problem}")
-        return PlainTextResponse(problem, status_code=503)
+        return PlainTextResponse("not ready", status_code=503)
     return PlainTextResponse("ok")
 
 

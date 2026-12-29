@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+from contextlib import closing
 
 from pymilvus import AnnSearchRequest, MilvusClient, RRFRanker, WeightedRanker
 
@@ -53,6 +54,14 @@ _connect_lock = threading.Lock()
 _schema_cache: dict[str, dict] = {}
 
 
+def _open_client(**options) -> MilvusClient:
+    if not MILVUS_URI:
+        raise RuntimeError("MILVUS_URI is required")
+    if not MILVUS_PASSWORD and not MILVUS_LOCAL_MODE:
+        raise RuntimeError("MILVUS_PASSWORD is required (set via Kubernetes secret, not ConfigMap)")
+    return MilvusClient(uri=MILVUS_URI, user=MILVUS_USER, password=MILVUS_PASSWORD, **options)
+
+
 def connect() -> None:
     """Open one Milvus client for this process."""
     global client
@@ -61,11 +70,7 @@ def connect() -> None:
     with _connect_lock:
         if client is not None:
             return
-        if not MILVUS_URI:
-            raise RuntimeError("MILVUS_URI is required")
-        if not MILVUS_PASSWORD and not MILVUS_LOCAL_MODE:
-            raise RuntimeError("MILVUS_PASSWORD is required (set via Kubernetes secret, not ConfigMap)")
-        client = MilvusClient(uri=MILVUS_URI, user=MILVUS_USER, password=MILVUS_PASSWORD)
+        client = _open_client()
 
 
 def _fields(collection_name: str) -> set[str]:
@@ -109,18 +114,22 @@ def _require_embedding(query: str) -> list[float]:
 def startup_problem() -> str | None:
     """Why searches cannot work yet, or None once Milvus and the embeddings service have answered.
 
+    Opens its own Milvus connection each time. The shared one can stay closed after an outage,
+    and the schema cache would hide an outage that began after an earlier attempt.
     Uses embed_texts because embed_query would add a Langfuse trace for every probe.
     """
     try:
-        _fields(COLLECTION_NAME)
+        with closing(_open_client(dedicated=True)) as probe:
+            probe.describe_collection(COLLECTION_NAME, timeout=5)
     except Exception as exc:
         return f"Milvus check failed for {COLLECTION_NAME}: {exc}"
     try:
         embedding = embed_texts(["startup check"], url=EMBEDDINGS_URL or None, timeout=5)[0]
     except Exception as exc:
         return f"Embeddings service check failed: {exc}"
-    if len(embedding) != DENSE_DIM:
-        return f"Embedding dimension mismatch: expected {DENSE_DIM}, got {len(embedding)}"
+    size = len(embedding) if isinstance(embedding, list) else type(embedding).__name__
+    if size != DENSE_DIM:
+        return f"Embedding dimension mismatch: expected {DENSE_DIM}, got {size}"
     return None
 
 
