@@ -49,7 +49,7 @@ def test_code_pipeline_preserves_github_canonical_citation_url(monkeypatch, tmp_
     file_api_url = "https://api.github.com/repos/kubeflow/katib/contents/random.yaml"
     yaml_text = "apiVersion: kubeflow.org/v1beta1\nkind: Experiment\nmetadata:\n  name: random\n"
 
-    def fake_get(url, params=None, headers=None):
+    def fake_get(url, params=None, headers=None, timeout=None):
         if url == contents_url:
             return FakeResponse(
                 [

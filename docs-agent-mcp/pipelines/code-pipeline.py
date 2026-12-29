@@ -64,7 +64,7 @@ def download_github_code(
         max_retries = 3
         for attempt in range(max_retries):
             try:
-                resp = requests.get(url, params=params, headers=headers)
+                resp = requests.get(url, params=params, headers=headers, timeout=60)
 
                 if resp.status_code == 403:
                     remaining = resp.headers.get("X-RateLimit-Remaining", "0")
