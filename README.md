@@ -15,7 +15,6 @@ The official LLM implementation of the Kubeflow Documentation Assistant powered 
   - [Milvus Vector Database](#milvus-vector-database)
   - [KServe Inference Service](#kserve-inference-service)
   - [Kubeflow Pipelines](#kubeflow-pipelines)
-  - [API Server](#api-server)
 - [Usage](#usage)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
@@ -27,7 +26,6 @@ The official LLM implementation of the Kubeflow Documentation Assistant powered 
 |------|---------|
 | `docs-agent-mcp/` | MCP server, Kagent manifests, RAG pipelines, and Terraform platform stack |
 | `docs/agents/` | Issue-triage instruction Markdown, labels (`area/mcp`, …), architecture map |
-| `legacy/` | Historical FastAPI servers, older manifests, and Feast-era pipeline copies |
 | `frontend/` | Docs site chatbot assets (`docs_scripts/`, `docs_styles/`) |
 | `.github/workflows/` | CI/CD (`oke-cicd.yaml` builds MCP, runs tests, deploys to OKE) |
 
@@ -46,7 +44,7 @@ Kubeflow users often struggle to find relevant information across the extensive 
 
 - 🔍 **Intelligent Search**: Semantic search across Kubeflow documentation
 - 🤖 **AI-Powered Responses**: Contextual answers using Llama 3.1-8B model
-- ⚡ **Real-time Streaming**: WebSocket and HTTP streaming support
+- ⚡ **Real-time Streaming**: Streaming responses in the documentation widget
 - 🔧 **Tool Calling**: Automatic documentation lookup when needed
 - 📊 **Vector Database**: Milvus for efficient similarity search
 - 🚀 **Kubernetes Native**: Built for cloud-native environments
@@ -230,11 +228,8 @@ spec:
 - **Resource Allocation**: GPU memory utilization set to 90% for optimal performance
 - **HuggingFace Token**: Required for accessing the model
 
-**Connection Details**:
-```python
-KSERVE_URL = os.getenv("KSERVE_URL", "http://llama.docs-agent.svc.cluster.local/openai/v1/chat/completions")
-MODEL = os.getenv("MODEL", "llama3.1-8B")
-```
+Configure the chat model through Kagent. The MCP server uses the embedding
+service for retrieval. See [MCP environment variables](#mcp-environment-variables).
 
 For more details, refer to [KServe documentation](https://kserve.github.io/website/) and [vLLM documentation](https://docs.vllm.ai/).
 
@@ -340,330 +335,47 @@ A better improvement would be using the embedding model as a service where users
 - Enable better caching and optimization
 - Improve scalability
 
-### API Server
-
-Two API implementations are provided for different use cases:
-
-#### WebSocket API (`server/app.py`)
-
-**Use Case**: Real-time chat applications, interactive interfaces
-
-**Features**:
-- Bidirectional communication
-- Real-time streaming responses
-- Tool call execution with live updates
-- Connection management and error handling
-
-**Key Components**:
-```python
-async def handle_websocket(websocket, path):
-    """Handle WebSocket connections with tool calling support"""
-    # Manages connection lifecycle
-    # Handles message routing and tool execution
-    # Provides real-time streaming responses
-
-async def stream_llm_response(payload, websocket, citations_collector):
-    """Stream LLM responses with tool call handling"""
-    # Processes streaming responses from KServe
-    # Manages tool call accumulation and execution
-    # Handles follow-up requests after tool execution
-```
-
-#### HTTPS API (`server-https/app.py`)
-
-**Use Case**: RESTful integrations, server-to-server communication, web applications
-
-**Key Features**:
-- **Dual Response Modes**: Both streaming (Server-Sent Events) and non-streaming JSON responses
-- **RAG Integration**: Automatic tool calling for Kubeflow documentation search
-- **CORS Support**: Full cross-origin resource sharing for web applications
-- **FastAPI Framework**: Automatic OpenAPI documentation and type validation
-- **Production Ready**: Health checks, error handling, and Kubernetes integration
-- **Citation Management**: Automatic collection and deduplication of source citations
-
-**API Endpoints**:
-
-**Main Chat Endpoint**:
-```python
-@app.post("/chat")
-async def chat(request: ChatRequest):
-    """Main chat endpoint with RAG capabilities"""
-    # Supports both streaming and non-streaming responses
-    # Handles tool calling and citation collection
-    # Returns structured JSON responses
-```
-
-**Health Check Endpoint**:
-```python
-@app.get("/health")
-async def health_check():
-    """Health check for Kubernetes probes"""
-    # Essential for production deployments
-    # Used by readiness and liveness probes
-```
-
-**Request/Response Models**:
-```python
-class ChatRequest(BaseModel):
-    message: str
-    stream: Optional[bool] = True  # Default to streaming
-
-# Streaming Response (SSE)
-data: {"type": "content", "content": "response text"}
-data: {"type": "tool_result", "tool_name": "search_kubeflow_docs", "content": "search results"}
-data: {"type": "citations", "citations": ["url1", "url2"]}
-data: {"type": "done"}
-
-# Non-streaming Response
-{
-    "response": "Complete response text",
-    "citations": ["url1", "url2"]  # or null if no citations
-}
-```
-
-**Advanced Features**:
-
-- **Intelligent Tool Calling**: Automatically determines when to search documentation based on query context
-- **Streaming Tool Execution**: Real-time tool call execution with live updates
-- **Citation Tracking**: Automatic collection and deduplication of source URLs
-- **Error Handling**: Comprehensive error handling with detailed error messages
-- **CORS Configuration**: Full CORS support for web application integration
-- **Resource Management**: Proper connection pooling and cleanup for Milvus and KServe
-
-#### SSL Certificate Requirements
-
-**Critical**: Both APIs require SSL certificates from a trusted Certificate Authority. Without proper SSL certificates, browsers will block WebSocket connections and HTTPS requests.
-
 ## Usage
 
-### Starting the Services
+The documentation widget sends chat requests to Kagent. The agent uses the
+[MCP server](docs-agent-mcp/mcp-server/server.py) to retrieve sources.
 
-1. **Deploy Milvus and KServe** (as described above)
-
-2. **Run the Pipeline**:
-   ```bash
-   python docs-agent-mcp/pipelines/kubeflow-pipeline.py
-   ```
-
-3. **Start the API Server**:
-   ```bash
-   # WebSocket API
-   python server/app.py
-
-   # HTTPS API
-   python server-https/app.py
-   ```
-
-### API Usage Examples
-
-#### WebSocket API
-
-```javascript
-const ws = new WebSocket('wss://your-domain.com:8000');
-
-ws.onmessage = function(event) {
-    const data = JSON.parse(event.data);
-    switch(data.type) {
-        case 'content':
-            // Handle streaming content
-            break;
-        case 'citations':
-            // Handle citations
-            break;
-        case 'done':
-            // Handle completion
-            break;
-    }
-};
-
-ws.send(JSON.stringify({
-    message: "How do I create a Kubeflow pipeline?"
-}));
-```
-
-#### HTTPS API
-
-**Streaming Request (Server-Sent Events)**:
-```bash
-curl -X POST "https://your-domain.com/chat" \
-  -H "Content-Type: application/json" \
-  -H "Accept: text/event-stream" \
-  -d '{"message": "What is KServe?", "stream": true}'
-```
-
-**Non-streaming Request (JSON Response)**:
-```bash
-curl -X POST "https://your-domain.com/chat" \
-  -H "Content-Type: application/json" \
-  -d '{"message": "What is KServe?", "stream": false}'
-```
-
-**JavaScript Integration Example**:
-```javascript
-// Streaming request
-const response = await fetch('https://your-domain.com/chat', {
-  method: 'POST',
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'text/event-stream'
-  },
-  body: JSON.stringify({
-    message: 'How do I create a Kubeflow pipeline?',
-    stream: true
-  })
-});
-
-const reader = response.body.getReader();
-const decoder = new TextDecoder();
-
-while (true) {
-  const { done, value } = await reader.read();
-  if (done) break;
-  
-  const chunk = decoder.decode(value);
-  const lines = chunk.split('\n');
-  
-  for (const line of lines) {
-    if (line.startsWith('data: ')) {
-      const data = JSON.parse(line.slice(6));
-      switch(data.type) {
-        case 'content':
-          console.log('Content:', data.content);
-          break;
-        case 'tool_result':
-          console.log('Tool:', data.tool_name, data.content);
-          break;
-        case 'citations':
-          console.log('Citations:', data.citations);
-          break;
-        case 'done':
-          console.log('Response complete');
-          break;
-      }
-    }
-  }
-}
-```
-
-**Python Integration Example**:
-```python
-import requests
-import json
-
-# Non-streaming request
-response = requests.post(
-    'https://your-domain.com/chat',
-    json={
-        'message': 'What is KServe?',
-        'stream': False
-    }
-)
-
-data = response.json()
-print(f"Response: {data['response']}")
-if data.get('citations'):
-    print(f"Sources: {data['citations']}")
-```
+- Follow the [deployment guide](docs-agent-mcp/charts/docs-agent/README.md) to configure the agent and MCP service.
+- See the [pipeline guide](docs-agent-mcp/pipelines/README.md) to build and refresh the search indexes.
 
 ## Configuration
 
-### Environment Variables
+### MCP environment variables
 
-<table>
-<thead>
-<tr>
-<th>Variable</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>KSERVE_URL</code></td>
-<td><code>http://llama.docs-agent.svc.cluster.local/openai/v1/chat/completions</code></td>
-<td>KServe endpoint URL</td>
-</tr>
-<tr>
-<td><code>MODEL</code></td>
-<td><code>llama3.1-8B</code></td>
-<td>Model name</td>
-</tr>
-<tr>
-<td><code>PORT</code></td>
-<td><code>8000</code></td>
-<td>API server port</td>
-</tr>
-<tr>
-<td><code>MILVUS_HOST</code></td>
-<td><code>my-release-milvus.docs-agent.svc.cluster.local</code></td>
-<td>Milvus host</td>
-</tr>
-<tr>
-<td><code>MILVUS_PORT</code></td>
-<td><code>19530</code></td>
-<td>Milvus port</td>
-</tr>
-<tr>
-<td><code>MILVUS_COLLECTION</code></td>
-<td><code>kubeflow_docs</code></td>
-<td>Milvus collection name</td>
-</tr>
-<tr>
-<td><code>EMBEDDING_MODEL</code></td>
-<td><code>sentence-transformers/all-mpnet-base-v2</code></td>
-<td>Embedding model</td>
-</tr>
-</tbody>
-</table>
+These settings apply to the [MCP server](docs-agent-mcp/mcp-server/server.py).
+The [Helm chart](docs-agent-mcp/charts/docs-agent/values.yaml) supplies deployment-specific values.
+
+| Variable | Server default | Purpose |
+| --- | --- | --- |
+| PORT | 8000 | HTTP listening port |
+| MILVUS_URI | Unset | Milvus connection URI including the port, required for remote search |
+| MILVUS_USER | Unset | Username for authenticated Milvus connections |
+| MILVUS_PASSWORD | Unset | Password supplied through a Kubernetes Secret |
+| COLLECTION_NAME | kubeflow_docs | Documentation collection |
+| ISSUES_COLLECTION_NAME | issues_rag | GitHub issues collection |
+| CODE_COLLECTION_NAME | code_rag | Source code collection |
+| EMBEDDINGS_URL | Unset | Embedding endpoint including the /embed path, required for vector search |
 
 ### Pipeline Parameters
 
-<table>
-<thead>
-<tr>
-<th>Parameter</th>
-<th>Default</th>
-<th>Description</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>repo_owner</code></td>
-<td><code>kubeflow</code></td>
-<td>GitHub repository owner</td>
-</tr>
-<tr>
-<td><code>repo_name</code></td>
-<td><code>website</code></td>
-<td>GitHub repository name</td>
-</tr>
-<tr>
-<td><code>directory_path</code></td>
-<td><code>content/en</code></td>
-<td>Documentation directory path</td>
-</tr>
-<tr>
-<td><code>chunk_size</code></td>
-<td><code>1000</code></td>
-<td>Text chunk size for embedding</td>
-</tr>
-<tr>
-<td><code>chunk_overlap</code></td>
-<td><code>100</code></td>
-<td>Overlap between chunks</td>
-</tr>
-<tr>
-<td><code>base_url</code></td>
-<td><code>https://www.kubeflow.org/docs</code></td>
-<td>Base URL for citations</td>
-</tr>
-<tr>
-<td><code>milvus_host</code></td>
-<td><code>milvus-standalone-final.docs-agent.svc.cluster.local</code></td>
-<td>Milvus host (used by <code>kubeflow-pipeline.py</code> and <code>incremental-pipeline.py</code>)</td>
-</tr>
-</tbody>
-</table>
+The [docs pipeline](docs-agent-mcp/pipelines/kubeflow-pipeline.py) accepts these
+inputs separately from the MCP environment.
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| repo_owner | kubeflow | GitHub repository owner |
+| repo_name | website | Repository to ingest |
+| directory_path | content/en/docs | Documentation directory |
+| target_tokens | 350 | Target tokens per chunk |
+| overlap_tokens | 50 | Overlap between chunks |
+| base_url | https://www.kubeflow.org/docs | Citation base URL |
+| milvus_host | milvus-milvus.ml-infra.svc.cluster.local | Milvus service hostname |
+| milvus_port | 19530 | Milvus port |
 
 ## Chat History and Persistence
 
@@ -697,8 +409,8 @@ kubectl get pods -n docs-agent | grep milvus
 # Check KServe status
 kubectl get inferenceservice -n docs-agent
 
-# Check API server logs
-kubectl logs -f deployment/docs-assistant-api
+# Check MCP server logs
+kubectl logs -n docs-agent -f deployment/mcp-kubeflow-docs
 
 # Test Milvus connection
 python -c "from pymilvus import connections; connections.connect('default', host='your-milvus-host', port='19530'); print('Connected!')"

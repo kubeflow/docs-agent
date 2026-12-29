@@ -49,7 +49,6 @@ reviews:
       enabled: false
 
   path_filters:
-    - "!legacy/**"
     - "!proposal/**"
     - "!**/*.docx"
     - "!**/*.lock"

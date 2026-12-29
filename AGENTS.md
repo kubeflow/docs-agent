@@ -16,7 +16,6 @@ Flo, the Kubeflow docs assistant: an agentic RAG system on Kubernetes.
 | `deploy/argocd/` | Argo CD Applications for prod, staging and PR previews |
 | `frontend/` | Chat widget embedded in kubeflow.org |
 | `tests/`, `tests/eval/` | Unit tests; evaluation harness and datasets |
-| `legacy/` | Archived; do not change |
 
 ## Pull requests
 
