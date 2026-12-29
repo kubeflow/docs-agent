@@ -54,3 +54,45 @@ def test_report_groups_by_owner():
         ]
     )
     assert "## kubeflow/docs-agent" in md and "## kserve/kserve" in md and 'User said: "missing"' in md
+
+
+def _stub_diagnosis(monkeypatch, probe_result):
+    trace = {"question": "How do I set Katib trial limits?", "answer": "", "chunks": [], "tool_calls": [{"tool": "x"}]}
+    monkeypatch.setattr(triage, "extract", lambda trace_id: trace)
+    monkeypatch.setattr(triage, "probe", lambda question: probe_result)
+    monkeypatch.setattr(triage, "relevant", lambda question, chunks: [])
+    monkeypatch.setattr(triage, "answer_check", lambda question, answer, chunks: {})
+
+
+def test_budget_excluded_probe_is_a_retrieval_problem(monkeypatch):
+    _stub_diagnosis(monkeypatch, {"docs": [], "issues": [], "docs_budget_excluded": True})
+
+    d = triage.diagnose("t1")
+
+    assert d["layer"] == "retrieval"
+    assert triage.owner(d) == "kubeflow/docs-agent"
+
+
+def test_empty_probe_is_still_a_content_gap(monkeypatch):
+    _stub_diagnosis(monkeypatch, {"docs": [], "issues": []})
+
+    assert triage.diagnose("t1")["layer"].startswith("content_gap")
+
+
+def test_probe_flags_budget_excluded_docs_reply(monkeypatch):
+    # Same wording as BUDGET_EXCLUDED_MESSAGE in mcp-server/server.py; test_mcp_server
+    # checks that the message keeps the prefix and phrase that triage matches on.
+    message = (
+        "Search found 3 matching document(s), but every passage was too long "
+        "for the context budget, so none are included. Try a more specific query."
+    )
+
+    def fake_post(body, session):
+        if body.get("method") != "tools/call":
+            return {}, "sid"
+        text = message if body["params"]["name"] == "search_kubeflow_docs" else ""
+        return {"result": {"content": [{"type": "text", "text": text}]}}, "sid"
+
+    monkeypatch.setattr(triage, "_mcp_post", fake_post)
+
+    assert triage.probe("q").get("docs_budget_excluded") is True

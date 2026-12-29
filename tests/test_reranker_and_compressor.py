@@ -156,3 +156,95 @@ def test_wrapped_sentence_is_not_cut():
         "Katib searches the latest reported `accuracy` metrics for each Trial.",
         "Check the metrics strategies example.",
     ]
+
+
+def test_allocate_budgets_never_negative_or_over_cap():
+    # Regression: the per-hit floor must not push any budget negative or the
+    # total above max_chars, even when many hits compete for a modest budget
+    # (i.e. top_k * floor > max_chars).
+    for n, max_chars in [(12, 1000), (20, 1500), (8, 500), (20, 4000), (3, 50)]:
+        budgets = compressor._allocate_budgets([{}] * n, max_chars)
+        assert len(budgets) == n
+        assert all(b >= 0 for b in budgets), (n, max_chars, budgets)
+        assert sum(budgets) <= max_chars, (n, max_chars, budgets)
+
+
+def test_compressor_respects_budget_with_many_hits():
+    # Regression: with many hits and a modest cap the assembled output must stay
+    # within max_chars. Previously the top-ranked hit received a negative budget
+    # and the joined output overshot the cap it exists to enforce.
+    hits = [
+        {
+            "entity": {
+                "content_text": (
+                    f"Section {i}. Kubeflow Pipelines orchestrates ML workflows on "
+                    f"Kubernetes. Paragraph {i} covers deployment, scaling and serving. "
+                )
+                * 2
+            }
+        }
+        for i in range(12)
+    ]
+    max_chars = 1000
+    compressed = compressor.compress_hits("kubeflow pipelines serving", hits, max_chars)
+    total = sum(len(h["entity"]["content_text"]) for h in compressed)
+    assert total <= max_chars, total
+
+
+def test_compressor_skips_oversized_atomic_code_block():
+    oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
+    hits = [{"entity": {"content_text": f"Intro sentence about the requested example.\n\n{oversized_code}"}}]
+    max_chars = 120
+
+    compressed = compressor.compress_hits("python example", hits, max_chars)
+
+    assert sum(len(hit["entity"]["content_text"]) for hit in compressed) <= max_chars
+    assert all(oversized_code not in hit["entity"]["content_text"] for hit in compressed)
+
+
+def test_compressor_skips_oversized_atomic_table():
+    oversized_table = "| col | value |\n| --- | --- |\n" + "| item | " + ("x" * 40) + " |\n" * 20
+    hits = [{"entity": {"content_text": f"Intro sentence about a table.\n\n{oversized_table}"}}]
+    max_chars = 100
+
+    compressed = compressor.compress_hits("table values", hits, max_chars)
+
+    assert sum(len(hit["entity"]["content_text"]) for hit in compressed) <= max_chars
+    assert all(oversized_table not in hit["entity"]["content_text"] for hit in compressed)
+
+
+def test_compressor_truncates_top_hit_code_block_at_line_boundary():
+    oversized_code = "```yaml\n" + ("key: value\n" * 80) + "```"
+    hits = [{"entity": {"content_text": oversized_code}}]
+    max_chars = 120
+
+    compressed = compressor.compress_hits("yaml example", hits, max_chars)
+
+    text = compressed[0]["entity"]["content_text"]
+    assert len(text) <= max_chars
+    assert text.startswith("```yaml\n") and text.endswith("\n```")
+    assert all(line == "key: value" for line in text.split("\n")[1:-1])
+
+
+def test_compressor_drops_lower_ranked_hit_when_every_block_is_oversized():
+    oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
+    small = "Short answer about the requested example."
+    hits = [{"entity": {"content_text": small}}, {"entity": {"content_text": oversized_code}}]
+
+    compressed = compressor.compress_hits("python example", hits, 120)
+
+    assert [hit["entity"]["content_text"] for hit in compressed] == [small]
+
+
+def test_compressor_passes_budget_of_dropped_hit_to_next_hit():
+    oversized_code = "```python\n" + ("print('oversized')\n" * 80) + "```"
+    small = "Short answer about the requested example."
+    hits = [
+        {"entity": {"content_text": small}},
+        {"entity": {"content_text": oversized_code}},
+        {"entity": {"content_text": small}},
+    ]
+
+    compressed = compressor.compress_hits("python example", hits, 200)
+
+    assert [hit["entity"]["content_text"] for hit in compressed] == [small, small]

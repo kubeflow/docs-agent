@@ -462,6 +462,27 @@ def test_tools_report_empty_results(tool, message, search, monkeypatch):
     assert text_of(tool("q")) == message
 
 
+def test_docs_tool_reports_budget_exclusion_when_compression_drops_every_hit(search, monkeypatch):
+    monkeypatch.setattr(milvus_search, "SEARCH_MODE", "hybrid")
+    search.return_value = [docs_hit(1), docs_hit(2)]
+    monkeypatch.setattr("compressor.compress_hits", lambda query, hits, max_chars: [])
+
+    result = server.search_kubeflow_docs("q")
+
+    assert text_of(result) == server.BUDGET_EXCLUDED_MESSAGE.format(count=2)
+    assert text_of(result) != "No results found for your query."
+    # tests/feedback/triage.py recognises this reply by its prefix and phrase.
+    assert text_of(result).startswith("Search found ")
+    assert "context budget" in text_of(result)
+    assert result.structured_content["citations"] == []
+    assert result.structured_content["retrieval"] == {
+        "retrieval_mode": "hybrid",
+        "intent": "explicit",
+        "reason": "SEARCH_MODE=hybrid",
+        "excluded_by_context_budget": 2,
+    }
+
+
 def test_tools_report_search_failures_as_text(search, monkeypatch):
     monkeypatch.setattr(milvus_search, "SEARCH_MODE", "dense")
     search.side_effect = RuntimeError("Milvus search failed for kubeflow_docs: down")
