@@ -112,6 +112,7 @@ kagent:
       toolNames:
         - search_kubeflow_docs
         - search_github_issues
+        - search_kubeflow_all
     docsThink:
       name: kubeflow-docs-agent-think
       enabled: true
@@ -121,6 +122,7 @@ kagent:
       toolNames:
         - search_kubeflow_docs
         - search_github_issues
+        - search_kubeflow_all
     debug:
       name: kubeflow-debug-agent
       enabled: true
@@ -131,6 +133,7 @@ kagent:
         - search_kubeflow_code
         - search_github_issues
         - search_kubeflow_docs
+        - search_kubeflow_all
 
 # End-to-end eval as an Argo CD PostSync hook (staging only). See templates/eval-job.yaml.
 eval:

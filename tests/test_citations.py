@@ -31,3 +31,21 @@ def test_release_date_epoch_renders_as_iso_date():
 def test_release_date_passes_through_non_epoch_values():
     assert citations.format_release_date("2024-07-22") == "2024-07-22"
     assert citations.format_release_date(None) == "None"
+
+
+def test_format_all_hits_tags_sources_and_numbers_citations():
+    hits = [
+        {
+            "source": "docs",
+            "distance": 0.9,
+            "entity": {"citation_url": "https://example.com/docs", "content_text": "Docs text."},
+        },
+        {"source": "code", "distance": 0.8, "entity": {"content_text": "kind: Deployment"}},
+    ]
+
+    text, cites = citations.format_all_hits(hits)
+
+    assert [c["id"] for c in cites] == ["c1", "c2"]
+    assert [c["source"] for c in cites] == ["docs", "code"]
+    assert "**Source:** docs" in text
+    assert "**Source:** code" in text

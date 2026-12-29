@@ -120,6 +120,16 @@ TOOL_SCHEMAS = {
             "state": {"type": "string", "default": ""},
         },
     },
+    "search_kubeflow_all": {
+        "description": "Search Kubeflow docs, GitHub issues and code together, ranked as one result set.",
+        "properties": {
+            "query": {"type": "string"},
+            "top_k": {"type": "integer", "default": 5},
+            "repo": {"type": "string", "default": ""},
+            "state": {"type": "string", "default": ""},
+            "resource_kind": {"type": "string", "default": ""},
+        },
+    },
     "search_kubeflow_code": {
         "description": "Search Kubeflow code and YAML manifests.",
         "properties": {
