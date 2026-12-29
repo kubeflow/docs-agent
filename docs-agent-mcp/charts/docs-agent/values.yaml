@@ -57,6 +57,14 @@ mcp:
     allowPrivilegeEscalation: false
     capabilities:
       drop: ["ALL"]
+  # GET /readyz passes once Milvus and the embeddings service have answered, so a
+  # rollout keeps the old pod until the new one can search. It runs only at startup:
+  # a later outage does not take running pods out of the Service.
+  startupProbe:
+    periodSeconds: 5
+    # An unreachable Milvus takes 10s to fail.
+    timeoutSeconds: 15
+    failureThreshold: 30
   readinessProbe:
     initialDelaySeconds: 10
     periodSeconds: 5
