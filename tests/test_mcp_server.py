@@ -4,6 +4,7 @@ Milvus and the embeddings service are mocked; no network or live Milvus.
 Routing and reranking rules are covered in test_intent_router.py.
 """
 
+import importlib
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -292,8 +293,26 @@ def test_search_collection_skips_reranking(milvus, monkeypatch, collection, conf
     rerank.assert_not_called()
 
 
+def test_dense_search_ignores_invalid_timeout_when_reranker_disabled(milvus, monkeypatch):
+    monkeypatch.setenv("RERANKER_TIMEOUT_SEC", "abc")
+    monkeypatch.setenv("ISSUES_SEARCH_MODE", "dense")
+    # Import both modules from scratch to exercise startup with the reranker disabled.
+    monkeypatch.delitem(sys.modules, "reranker_client")
+    monkeypatch.delitem(sys.modules, "milvus_search")
+    search = importlib.import_module("milvus_search")
+    search.client = milvus
+    search.embed_query = milvus_search.embed_query
+    milvus.search.return_value = [[docs_hit(1)]]
+
+    hits = search.search_collection(search.ISSUES_COLLECTION_NAME, "q", 1, FIELDS)
+
+    assert hits == [docs_hit(1)]
+    milvus.search.assert_called_once()
+
+
 def test_search_collection_keeps_top_k_on_reranker_failure(milvus, monkeypatch):
     monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setenv("RERANKER_TIMEOUT_SEC", "5")
     monkeypatch.setattr(milvus_search, "ISSUES_SEARCH_MODE", "hybrid")
     monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", 3)
     monkeypatch.setattr(reranker_client.requests, "post", MagicMock(side_effect=TimeoutError))
@@ -304,6 +323,7 @@ def test_search_collection_keeps_top_k_on_reranker_failure(milvus, monkeypatch):
     hits = milvus_search.search_collection(milvus_search.ISSUES_COLLECTION_NAME, "q", 2, FIELDS, filter_expr="a == 1")
 
     reranker_client.requests.post.assert_called_once()
+    assert reranker_client.requests.post.call_args.kwargs["timeout"] == 5
     assert milvus.search.call_args.kwargs["filter"] == "a == 1"
     assert milvus.search.call_args.kwargs["limit"] == 3
     assert hits == candidates[:2]
