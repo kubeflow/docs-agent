@@ -54,9 +54,9 @@ variable "enforce_session_auth" {
 }
 
 variable "session_issuer_image" {
-  description = "Container image for the session-token issuer"
+  description = "Container image for the session-token issuer. CI publishes only short-SHA tags."
   type        = string
-  default     = "ghcr.io/kubeflow/kubeflow-session-issuer:latest"
+  default     = "ghcr.io/kubeflow/kubeflow-session-issuer:b506c14"
 }
 
 # RS256 signing key for session JWTs, generated in-state and delivered as the
