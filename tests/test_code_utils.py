@@ -414,6 +414,9 @@ def make_fake_pymilvus(indexed_ids):
     """A minimal in-memory stand-in for the pymilvus ORM API the store step uses."""
     state = {"ids": set(indexed_ids), "deleted_exprs": [], "inserted": []}
 
+    def _quoted_ids(expr):
+        return [json.loads(f'"{raw}"') for raw in re.findall(r'"((?:\\.|[^"\\])*)"', expr)]
+
     class FakeCollection:
         description = "RAG collection (v=1)"
         indexes = [object()]
@@ -439,9 +442,9 @@ def make_fake_pymilvus(indexed_ids):
 
         def _matching_ids(self, expr):
             if " like " in expr:
-                prefix = expr.split('"')[1].rstrip("%")
+                prefix = _quoted_ids(expr)[0].rstrip("%")
                 return sorted(uid for uid in state["ids"] if uid.startswith(prefix))
-            wanted = set(re.findall(r'"([^"]+)"', expr))
+            wanted = set(_quoted_ids(expr))
             return sorted(state["ids"] & wanted)
 
         def query(self, expr=None, output_fields=None, limit=None, offset=0, **kwargs):
@@ -451,7 +454,7 @@ def make_fake_pymilvus(indexed_ids):
             if " like " in expr:
                 rows = [{"file_unique_id": uid} for uid in self._matching_ids(expr)]
                 return rows[start : start + limit] if limit else rows[start:]
-            wanted = set(re.findall(r'"([^"]+)"', expr))
+            wanted = set(_quoted_ids(expr))
             rows = [{"id": index} for index, uid in enumerate(sorted(state["ids"] & wanted))]
             return rows[start : start + limit] if limit else rows[start:]
 
@@ -473,7 +476,7 @@ def make_fake_pymilvus(indexed_ids):
 
         def delete(self, expr):
             state["deleted_exprs"].append(expr)
-            for uid in re.findall(r'"([^"]+)"', expr):
+            for uid in _quoted_ids(expr):
                 state["ids"].discard(uid)
 
         def insert(self, batch):
@@ -700,7 +703,7 @@ def test_store_code_milvus_scans_large_prefix_with_query_iterator(monkeypatch, t
         tmp_path / "crawl_state.json",
         files=[f"{repo}:applications/file-0.yaml"],
     )
-    with pytest.raises(RuntimeError, match="Refusing to prune"):
+    with pytest.raises(RuntimeError, match="Refusing to prune 16999 of 17000"):
         module.store_code_milvus.python_func(
             embedded_data=SimpleNamespace(path=str(embedded_path)),
             milvus_host="milvus.test",
@@ -712,3 +715,94 @@ def test_store_code_milvus_scans_large_prefix_with_query_iterator(monkeypatch, t
             crawl_state=crawl_state,
         )
     assert state["deleted_exprs"] == []
+
+
+def test_store_code_milvus_root_prefix_matches_nested_listing_failure(monkeypatch, tmp_path):
+    """A nested failed listing must suppress pruning for a repository-root crawl."""
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    indexed = {f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d", "removed")}
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, ["applications/a.yaml"])
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json",
+        files=[f"{repo}:applications/a.yaml"],
+        failed_listings=[f"{repo}:applications/sub"],
+    )
+    module.store_code_milvus.python_func(
+        embedded_data=SimpleNamespace(path=str(embedded_path)),
+        milvus_host="milvus.test",
+        milvus_port="19530",
+        collection_name="code_rag",
+        repos=repo,
+        directory_paths="",
+        prune_removed=True,
+        crawl_state=crawl_state,
+    )
+    assert f"{repo}:applications/removed.yaml" in state["ids"]
+
+
+def test_store_code_milvus_prunes_when_no_records_are_embedded(monkeypatch, tmp_path):
+    """Pruning and zero-chunk cleanup must run even if the embedding dataset is empty."""
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    indexed = {f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d", "removed")}
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    embedded_path.write_text("", encoding="utf-8")
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json",
+        files=[f"{repo}:applications/{name}.yaml" for name in ("a", "b", "c", "d")],
+    )
+    module.store_code_milvus.python_func(
+        embedded_data=SimpleNamespace(path=str(embedded_path)),
+        milvus_host="milvus.test",
+        milvus_port="19530",
+        collection_name="code_rag",
+        repos=repo,
+        directory_paths="applications",
+        prune_removed=True,
+        crawl_state=crawl_state,
+    )
+    deleted = " ".join(state["deleted_exprs"])
+    assert f"{repo}:applications/removed.yaml" in deleted
+    assert f"{repo}:applications/removed.yaml" not in state["ids"]
+    assert state["inserted"] == []
+
+
+def test_store_code_milvus_escapes_removed_ids_in_delete_expression(monkeypatch, tmp_path):
+    """A filename with a quote must not break the Milvus delete expression."""
+    module = load_code_pipeline_module()
+    repo = "kubeflow/community-distribution"
+    removed = f'{repo}:applications/say "hi".yaml'
+    current = [f"applications/f{i}.yaml" for i in range(10)]
+    indexed = {f"{repo}:{path}" for path in current} | {removed}
+    fake_pymilvus, state = make_fake_pymilvus(indexed)
+    monkeypatch.setitem(sys.modules, "pymilvus", fake_pymilvus)
+    monkeypatch.setenv("MILVUS_PASSWORD", "test-password")
+
+    embedded_path = tmp_path / "embedded.jsonl"
+    write_embedded(embedded_path, repo, current)
+    crawl_state = write_crawl_state(
+        tmp_path / "crawl_state.json",
+        files=[f"{repo}:{path}" for path in current],
+    )
+    module.store_code_milvus.python_func(
+        embedded_data=SimpleNamespace(path=str(embedded_path)),
+        milvus_host="milvus.test",
+        milvus_port="19530",
+        collection_name="code_rag",
+        repos=repo,
+        directory_paths="applications",
+        prune_removed=True,
+        crawl_state=crawl_state,
+    )
+    assert json.dumps(removed) in " ".join(state["deleted_exprs"])
+    assert removed not in state["ids"]

@@ -588,15 +588,26 @@ def store_code_milvus(
         failed_listings = [p.rstrip("/") for p in state.get("failed_listings", [])]
 
     def listing_failed(prefix: str) -> bool:
-        normalized = prefix.rstrip("/")
-        return any(
-            failed == normalized
-            or failed.startswith(normalized + "/")
-            or normalized.startswith(failed + "/")
-            for failed in failed_listings
-        )
+        repo, _, directory = prefix.partition(":")
+        directory = directory.strip("/")
+        for failed in failed_listings:
+            failed_repo, _, failed_dir = failed.partition(":")
+            if failed_repo != repo:
+                continue
+            failed_dir = failed_dir.strip("/")
+            # A repository-root prefix has no directory boundary, so any nested
+            # listing failure under that repo makes the crawl incomplete.
+            if not directory or not failed_dir:
+                return True
+            if (
+                failed_dir == directory
+                or failed_dir.startswith(directory + "/")
+                or directory.startswith(failed_dir + "/")
+            ):
+                return True
+        return False
 
-    if records:
+    if records or (collection_existed and len(collection.indexes) > 0):
         if collection_existed and len(collection.indexes) > 0:
             collection.load()
             unique_ids = sorted(set(r["file_unique_id"] for r in records))
@@ -650,7 +661,7 @@ def store_code_milvus(
                 deleted = 0
                 for i in range(0, len(ids_to_delete), DELETE_BATCH_SIZE):
                     batch_ids = ids_to_delete[i:i + DELETE_BATCH_SIZE]
-                    quoted = ", ".join(f'"{uid}"' for uid in batch_ids)
+                    quoted = ", ".join(json.dumps(uid) for uid in batch_ids)
                     expr = f"file_unique_id in [{quoted}]"
                     old = collection.query(expr=expr, output_fields=["id"], limit=16384)
                     if old:
@@ -665,31 +676,34 @@ def store_code_milvus(
                 print(f"ERROR during delete phase: {e}")
                 raise
 
-        # Insert new chunks (failure-aware)
-        batch_size = 1000
-        inserted = 0
-        try:
-            for i in range(0, len(records), batch_size):
-                batch = records[i:i + batch_size]
-                collection.insert(batch)
-                inserted += len(batch)
-            collection.flush()
-        except Exception as e:
-            print(f"ERROR during insert. Inserted={inserted}/{len(records)}. Error: {e}")
-            failed_ids = sorted(set(r["file_unique_id"] for r in records[i:i + batch_size]))
-            print(f"Failed batch starts at record {i}, file_unique_ids in failing batch: {failed_ids}")
-            raise
+        if records:
+            # Insert new chunks (failure-aware)
+            batch_size = 1000
+            inserted = 0
+            try:
+                for i in range(0, len(records), batch_size):
+                    batch = records[i:i + batch_size]
+                    collection.insert(batch)
+                    inserted += len(batch)
+                collection.flush()
+            except Exception as e:
+                print(f"ERROR during insert. Inserted={inserted}/{len(records)}. Error: {e}")
+                failed_ids = sorted(set(r["file_unique_id"] for r in records[i:i + batch_size]))
+                print(f"Failed batch starts at record {i}, file_unique_ids in failing batch: {failed_ids}")
+                raise
 
-        # Create index if not already present
-        if not collection.has_index():
-            index_params = {
-                "metric_type": "COSINE",
-                "index_type": "FLAT",
-                "params": {"nlist": min(1024, len(records))},
-            }
-            collection.create_index("vector", index_params, timeout=120)
-        collection.load()
-        print(f"Inserted {len(records)} records. Total: {collection.num_entities}")
+            # Create index if not already present
+            if not collection.has_index():
+                index_params = {
+                    "metric_type": "COSINE",
+                    "index_type": "FLAT",
+                    "params": {"nlist": min(1024, len(records))},
+                }
+                collection.create_index("vector", index_params, timeout=120)
+            collection.load()
+            print(f"Inserted {len(records)} records. Total: {collection.num_entities}")
+        else:
+            print("No records to insert")
     else:
         print("No records to insert")
 
