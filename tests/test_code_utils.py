@@ -100,6 +100,94 @@ def test_code_pipeline_preserves_github_canonical_citation_url(monkeypatch, tmp_
     assert embedded["citation_url"] == source_url
 
 
+class RawResponse:
+    def __init__(self, body, status_code=200):
+        self.content = body
+        self.status_code = status_code
+        self.headers = {}
+
+
+RAW_MEDIA_TYPE = "application/vnd.github.raw+json"
+LISTING_URL = "https://api.github.com/repos/kubeflow/community-distribution/contents/applications/spark"
+
+
+def _listing(*names):
+    return FakeResponse(
+        [
+            {
+                "type": "file",
+                "name": name,
+                "path": f"applications/spark/{name}",
+                "url": f"https://api.github.com/repos/kubeflow/community-distribution/contents/{name}",
+                "html_url": f"https://github.com/kubeflow/community-distribution/blob/master/{name}",
+            }
+            for name in names
+        ]
+    )
+
+
+def _download(module, tmp_path):
+    downloaded_path = tmp_path / "downloaded.jsonl"
+    module.download_github_code.python_func(
+        repos="kubeflow/community-distribution",
+        directory_paths="applications/spark",
+        file_extensions="yaml",
+        github_token="test-token",
+        code_data=SimpleNamespace(path=str(downloaded_path)),
+    )
+    text = downloaded_path.read_text()
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def test_code_pipeline_downloads_files_over_1mb_with_raw_media_type(monkeypatch, tmp_path):
+    """GitHub leaves `content` empty for files over 1 MB; they must be fetched raw (#364)."""
+    module = load_code_pipeline_module()
+    yaml_text = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: spark-operator\n"
+    file_url = "https://api.github.com/repos/kubeflow/community-distribution/contents/resources.yaml"
+    raw_requests = []
+
+    def fake_get(url, params=None, headers=None):
+        if url == LISTING_URL:
+            return _listing("resources.yaml")
+        if url == file_url and headers.get("Accept") == RAW_MEDIA_TYPE:
+            raw_requests.append(headers)
+            return RawResponse(yaml_text.encode("utf-8"))
+        if url == file_url:
+            return FakeResponse({"content": "", "encoding": "none", "size": 1808558, "html_url": "page"})
+        raise AssertionError(f"Unexpected GitHub URL: {url}")
+
+    monkeypatch.setattr("requests.get", fake_get)
+    downloaded = _download(module, tmp_path)
+
+    assert [record["content"] for record in downloaded] == [yaml_text]
+    assert downloaded[0]["citation_url"] == "page"
+    assert raw_requests[0]["Authorization"] == "token test-token"
+
+
+def test_code_pipeline_warns_and_continues_when_raw_download_fails(monkeypatch, tmp_path, capsys):
+    """A large file that can't be fetched is reported, not stored as an empty file."""
+    module = load_code_pipeline_module()
+    small_text = "apiVersion: v1\nkind: Service\nmetadata:\n  name: spark-ui\n"
+    base = "https://api.github.com/repos/kubeflow/community-distribution/contents/"
+
+    def fake_get(url, params=None, headers=None):
+        if url == LISTING_URL:
+            return _listing("resources.yaml", "service.yaml")
+        if url == base + "resources.yaml" and headers.get("Accept") == RAW_MEDIA_TYPE:
+            return RawResponse(b"", status_code=404)
+        if url == base + "resources.yaml":
+            return FakeResponse({"content": "", "encoding": "none", "size": 1808558})
+        if url == base + "service.yaml":
+            return FakeResponse({"content": base64.b64encode(small_text.encode()).decode()})
+        raise AssertionError(f"Unexpected GitHub URL: {url}")
+
+    monkeypatch.setattr("requests.get", fake_get)
+    downloaded = _download(module, tmp_path)
+
+    assert [record["path"] for record in downloaded] == ["applications/spark/service.yaml"]
+    assert "WARNING: skipping applications/spark/resources.yaml (1808558 bytes)" in capsys.readouterr().out
+
+
 def test_compiled_code_pipeline_injects_required_secrets(tmp_path):
     """Compilation must fail closed rather than silently omit Milvus auth."""
     module = load_code_pipeline_module()

@@ -59,12 +59,17 @@ def download_github_code(
     headers = {"Authorization": f"token {github_token}"} if github_token else {}
     extensions = [ext.strip().lstrip(".") for ext in file_extensions.split(",")]
 
-    def api_request(url, params=None):
-        """GitHub API request with rate limit handling and retries."""
+    def api_request(url, params=None, raw=False):
+        """GitHub API request with rate limit handling and retries.
+
+        raw=True returns the file's raw bytes; the default JSON response leaves
+        `content` empty for files over 1 MB.
+        """
+        request_headers = {**headers, "Accept": "application/vnd.github.raw+json"} if raw else headers
         max_retries = 3
         for attempt in range(max_retries):
             try:
-                resp = requests.get(url, params=params, headers=headers)
+                resp = requests.get(url, params=params, headers=request_headers)
 
                 if resp.status_code == 403:
                     remaining = resp.headers.get("X-RateLimit-Remaining", "0")
@@ -76,7 +81,7 @@ def download_github_code(
                         continue
 
                 if resp.status_code == 200:
-                    return resp.json()
+                    return resp.content if raw else resp.json()
                 else:
                     print(f"API error: HTTP {resp.status_code} for {url}")
                     return None
@@ -105,7 +110,19 @@ def download_github_code(
                     try:
                         file_resp = api_request(item["url"])
                         if file_resp and "content" in file_resp:
-                            content = base64.b64decode(file_resp["content"]).decode("utf-8")
+                            if file_resp.get("encoding") == "none":
+                                # Files over 1 MB come back with empty content and
+                                # are only served through the raw media type.
+                                raw_bytes = api_request(item["url"], raw=True)
+                                if raw_bytes is None:
+                                    print(
+                                        f"WARNING: skipping {item['path']} "
+                                        f"({file_resp.get('size')} bytes): raw download failed"
+                                    )
+                                    continue
+                                content = raw_bytes.decode("utf-8")
+                            else:
+                                content = base64.b64decode(file_resp["content"]).decode("utf-8")
                             files.append({
                                 "path": item["path"],
                                 "content": content,
