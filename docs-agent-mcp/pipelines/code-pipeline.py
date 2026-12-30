@@ -432,11 +432,15 @@ def store_code_milvus(
     from pymilvus import connections, utility, FieldSchema, CollectionSchema, DataType, Collection
     import json
     import os
+    import time
     from datetime import datetime
 
     SCHEMA_VERSION = 1
     SCHEMA_DESCRIPTION = f"RAG collection for Kubeflow code and manifests (v={SCHEMA_VERSION})"
     DELETE_BATCH_SIZE = 100
+    PK_DELETE_BATCH_SIZE = 1000
+    CLEANUP_ATTEMPTS = 3
+    CLEANUP_RETRY_SECONDS = 5
 
     milvus_user = os.environ.get("MILVUS_USER", "root")
     milvus_password = os.environ.get("MILVUS_PASSWORD", "")
@@ -510,42 +514,85 @@ def store_code_milvus(
                 "file_type": record.get("file_type", ""),
             })
 
+    def delete_primary_keys(keys):
+        for i in range(0, len(keys), PK_DELETE_BATCH_SIZE):
+            collection.delete(f"id in [{', '.join(str(pk) for pk in keys[i:i + PK_DELETE_BATCH_SIZE])}]")
+
     if records:
+        # Replace by inserting the new chunks before deleting the old ones, so a failed run
+        # leaves each file's previous chunks searchable instead of missing.
+        unique_ids = sorted(set(r["file_unique_id"] for r in records))
+        previous_keys = []
         if collection_existed and len(collection.indexes) > 0:
             collection.load()
-            unique_ids = sorted(set(r["file_unique_id"] for r in records))
-            deleted = 0
-            try:
-                for i in range(0, len(unique_ids), DELETE_BATCH_SIZE):
-                    batch_ids = unique_ids[i:i + DELETE_BATCH_SIZE]
-                    quoted = ", ".join(f'"{uid}"' for uid in batch_ids)
-                    expr = f"file_unique_id in [{quoted}]"
-                    old = collection.query(expr=expr, output_fields=["id"], limit=16384)
-                    if old:
-                        collection.delete(expr)
-                        deleted += len(old)
-                if deleted:
-                    collection.flush()
-                    print(f"Deleted {deleted} old chunks for {len(unique_ids)} files")
-            except Exception as e:
-                print(f"ERROR during delete phase: {e}")
-                print(f"Failed batch unique_ids: {unique_ids[i:i + DELETE_BATCH_SIZE]}")
-                raise
+            for i in range(0, len(unique_ids), DELETE_BATCH_SIZE):
+                quoted = ", ".join(f'"{uid}"' for uid in unique_ids[i:i + DELETE_BATCH_SIZE])
+                iterator = collection.query_iterator(
+                    batch_size=1000, expr=f"file_unique_id in [{quoted}]", output_fields=["id"]
+                )
+                try:
+                    while True:
+                        page = iterator.next()
+                        if not page:
+                            break
+                        previous_keys.extend(row["id"] for row in page)
+                finally:
+                    iterator.close()
 
-        # Insert new chunks (failure-aware)
+        # Insert new chunks (failure-aware: capture failing batch inside the loop)
         batch_size = 1000
         inserted = 0
+        inserted_keys = []
+        current_batch = None
+        current_batch_start = 0
         try:
             for i in range(0, len(records), batch_size):
-                batch = records[i:i + batch_size]
-                collection.insert(batch)
-                inserted += len(batch)
+                current_batch_start = i
+                current_batch = records[i:i + batch_size]
+                result = collection.insert(current_batch)
+                inserted_keys.extend(result.primary_keys)
+                err_count = getattr(result, "err_count", 0)
+                if len(result.primary_keys) != len(current_batch) or err_count:
+                    # A partial insert must not retire the old chunks of the rows it dropped.
+                    raise RuntimeError(
+                        f"Milvus inserted {len(result.primary_keys)} of {len(current_batch)} rows "
+                        f"(err_count={err_count})"
+                    )
+                inserted += len(current_batch)
+            current_batch = None  # successful insert phase
             collection.flush()
         except Exception as e:
-            print(f"ERROR during insert. Inserted={inserted}/{len(records)}. Error: {e}")
-            failed_ids = sorted(set(r["file_unique_id"] for r in records[i:i + batch_size]))
-            print(f"Failed batch starts at record {i}, file_unique_ids in failing batch: {failed_ids}")
+            print(f"ERROR during insert/flush. Inserted={inserted}/{len(records)}. Error: {e}")
+            if current_batch is not None:
+                failed_ids = sorted(set(r["file_unique_id"] for r in current_batch))
+                print(f"Failed insert batch starts at record {current_batch_start}, file_unique_ids: {failed_ids}")
+            else:
+                print("Failure occurred during flush() after all batches were submitted")
+            try:
+                delete_primary_keys(inserted_keys)
+                print(f"Removed {len(inserted_keys)} chunks inserted by this run; previous chunks are unchanged")
+            except Exception as cleanup_error:
+                # The previous chunks are still indexed. The next run deletes these duplicates
+                # for every file it still crawls.
+                print(f"Could not remove {len(inserted_keys)} partially inserted chunks: {cleanup_error}")
             raise
+
+        if previous_keys:
+            for attempt in range(1, CLEANUP_ATTEMPTS + 1):
+                try:
+                    delete_primary_keys(previous_keys)  # deleting by primary key is idempotent
+                    collection.flush()
+                    break
+                except Exception as e:
+                    if attempt == CLEANUP_ATTEMPTS:
+                        # The new chunks are indexed. The next run deletes the leftover old ones
+                        # for every file it still crawls; chunks of files that were since removed
+                        # or renamed stay, as they did before this change.
+                        print(f"ERROR deleting {len(previous_keys)} replaced chunks after {attempt} attempts: {e}")
+                        raise
+                    print(f"Deleting replaced chunks failed (attempt {attempt}/{CLEANUP_ATTEMPTS}), retrying: {e}")
+                    time.sleep(CLEANUP_RETRY_SECONDS * attempt)
+            print(f"Replaced {len(previous_keys)} old chunks for {len(unique_ids)} files")
 
         # Create index if not already present
         if not collection.has_index():
