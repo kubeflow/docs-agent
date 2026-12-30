@@ -7,11 +7,72 @@ MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\(\s*https?://[^)]+\)")
 BARE_HTTP_URL = re.compile(r"https?://[^\s<>()]+")
 
 
-def sanitize_evidence_text(value: object) -> str:
-    """Keep URLs out of LLM-facing evidence; structured citations retain them."""
-    text = str(value or "")
+def _sanitize_prose(text: str) -> str:
     text = MARKDOWN_LINK.sub(r"\1", text)
     return BARE_HTTP_URL.sub("", text)
+
+
+def sanitize_evidence_text(text):
+    """Strip URLs from prose and leave fenced code blocks as written.
+
+    A chunk is not a whole Markdown document: the ingest strips the indent of a
+    block's first line but keeps the indentation of the lines inside it, so a block
+    that sat inside a list arrives with its opening fence at the margin and its
+    closing fence still indented. The opener keeps CommonMark's three-space rule;
+    a closing fence is accepted at any indentation, which is the shape the ingest
+    leaves behind. A block whose fence never closes is still treated as prose.
+    """
+    lines = text.splitlines(keepends=True)
+    out, prose = [], []
+    i = 0
+
+    def flush():
+        if prose:
+            out.append(_sanitize_prose("".join(prose)))
+            prose.clear()
+
+    while i < len(lines):
+        line = lines[i].rstrip("\r\n")
+        m = re.match(r"^( {0,3})(`{3,}|~{3,})(.*)$", line)
+        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
+            prose.append(lines[i])
+            i += 1
+            continue
+        marker = m.group(2)
+        opener_indent = len(m.group(1))
+        # A closing fence at or above the opener's indentation wins, so an outer block
+        # that contains a deeper fence is not cut short. Only when there is none do we
+        # take a deeper one, which is the shape the ingest leaves for a block that sat
+        # inside a list item: the first line is dedented, the lines inside it are not.
+               # But a shallower fence after unindented prose is a later block's opener, not
+                # this block's closer: the deeper fence already closed this block, and the
+                # prose between the two blocks must still be sanitised.
+        close = None
+        deeper = None
+        for j in range(i + 1, len(lines)):
+            cm = re.match(r"^([ \t]*)(`{3,}|~{3,})[ \t]*$", lines[j].rstrip("\r\n"))
+            if not cm or cm.group(2)[0] != marker[0] or len(cm.group(2)) < len(marker):
+                continue
+            if len(cm.group(1)) <= opener_indent:
+                if deeper is not None and any(
+                    line.strip() and not line[0].isspace() for line in lines[deeper + 1 : j]
+                ):
+                    close = deeper
+                else:
+                    close = j
+                break
+            if deeper is None:
+                deeper = j
+        if close is None:
+            close = deeper
+        if close is None:
+            prose.extend(lines[i:])
+            break
+        flush()
+        out.extend(lines[i : close + 1])
+        i = close + 1
+    flush()
+    return "".join(out)
 
 
 def format_release_date(value: object) -> str:
