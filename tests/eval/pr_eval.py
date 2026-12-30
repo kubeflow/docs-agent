@@ -144,6 +144,8 @@ def case_state(row: dict) -> dict:
     return {
         "routing": bool(row["routing"]),
         "fidelity": row.get("fidelity"),
+        # None when the case lists no gold pages (expect.source_urls).
+        "hit": (row.get("retrieval") or {}).get("hit"),
         "grounded": judge.get("grounded"),
         "error": bool(row["out"].get("error")),
         "reason": judge.get("reason", ""),
@@ -152,11 +154,12 @@ def case_state(row: dict) -> dict:
 
 
 def case_score(state: dict) -> tuple:
-    """Higher is better: no error, then routing, then query fidelity, then groundedness."""
+    """Higher is better: no error, then routing, query fidelity, a gold page retrieved, groundedness."""
     return (
         not state["error"],
         state["routing"],
         state["fidelity"] is not False,
+        state.get("hit") is not False,
         GROUNDED_RANK.get(state["grounded"] or "", -1),
     )
 
@@ -201,7 +204,8 @@ def describe(state: dict) -> str:
         return "error"
     route = "routing ok" if state["routing"] else f"routing ✗ ({', '.join(state['tools']) or 'no tool'})"
     query = ", query lost key terms" if state["fidelity"] is False else ""
-    return f"{route}{query}, grounded {state['grounded'] or '–'}"
+    gold = ", gold page not retrieved" if state.get("hit") is False else ""
+    return f"{route}{query}{gold}, grounded {state['grounded'] or '–'}"
 
 
 def trace_link(recorded: dict, cid: str, project_id: str, label: str = "trace") -> str:
@@ -210,6 +214,37 @@ def trace_link(recorded: dict, cid: str, project_id: str, label: str = "trace") 
     if not (trace and LANGFUSE_UI and project_id):
         return ""
     return f"[{label}]({LANGFUSE_UI}/project/{project_id}/traces/{trace})"
+
+
+REPORT_ONLY = [
+    ("Gold page retrieved", "retrieval_hit"),
+    ("Retrieval recall", "retrieval_recall"),
+    ("Retrieval precision", "retrieval_precision"),
+    ("Retrieval MRR", "retrieval_mrr"),
+    ("Faithfulness (claims supported)", "faithfulness"),
+    ("ROUGE-L vs reference", "rouge_l"),
+    ("BLEU vs reference", "bleu"),
+]
+
+
+def report_only(bs: dict, ps: dict) -> list[str]:
+    """Metrics that are reported but not gated; nothing when neither run has any."""
+    rows = [(label, k) for label, k in REPORT_ONLY if bs.get(k) is not None or ps.get(k) is not None]
+    if not rows:
+        return []
+    return [
+        "",
+        f"**Not gated**: gold pages on {ps.get('retrieval_cases', 0)} cases, reference answers on"
+        f" {ps.get('reference_cases', 0)}, claims judged on {ps.get('faithfulness_cases', 0)} answers.",
+        "",
+        "| | main | this PR | Δ |",
+        "|---|---:|---:|---:|",
+        *(f"| {label} | {fmt(bs.get(k))} | {fmt(ps.get(k))} | {delta(bs.get(k), ps.get(k))} |" for label, k in rows),
+        "",
+        "<sub>Precision counts only the listed gold pages as relevant, so it is a lower bound. ROUGE-L and BLEU"
+        " measure word overlap with the reference answer: a correct paraphrase scores low, so read them as"
+        " trends.</sub>",
+    ]
 
 
 def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id: str) -> str:
@@ -239,6 +274,7 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
         "",
         f"**Gates** (routing ≥ {gates['min_routing']}, grounded ≥ {gates['min_grounded']}, no errors): "
         + ("✅ pass" if ps["passed"] else "❌ fail"),
+        *report_only(bs, ps),
         "",
         f"**{len(diff['worse'])} case(s) got worse, {len(diff['better'])} got better** out of {ps['cases']}."
         + (
