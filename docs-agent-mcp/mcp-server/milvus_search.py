@@ -207,11 +207,27 @@ def search_docs_auto(
     """Plan → search → rerank. Used when SEARCH_MODE=auto."""
     plan = pick_search_plan(query)
     _load(COLLECTION_NAME)
+    planned_mode = plan.retrieval_mode
+    planned_release = (
+        plan.filter_expr,
+        plan.rerank_by_release_date,
+        plan.add_general_hits,
+    )
     plan = downgrade_plan_for_collection(
         plan,
         has_bm25=collection_has_bm25(COLLECTION_NAME),
         has_release_fields=collection_has_release_fields(COLLECTION_NAME),
     )
+
+    degradations: list[str] = []
+    if plan.retrieval_mode != planned_mode:
+        degradations.append("dense_only_fallback")
+    elif (
+        plan.filter_expr,
+        plan.rerank_by_release_date,
+        plan.add_general_hits,
+    ) != planned_release:
+        degradations.append("release_fields_unavailable")
 
     import reranker_client
 
@@ -249,7 +265,9 @@ def search_docs_auto(
     if plan.retrieval_mode == "bm25":
         hits = rerank_hits_after_search(plan, hits, query, fetch_limit)
         if not plan.rerank_by_release_date:
-            hits = reranker_client.rerank_hits(query, hits)
+            hits, reranker_degradation = reranker_client.rerank_hits_with_status(query, hits)
+            if reranker_degradation:
+                degradations.append(reranker_degradation)
         general_added = 0
         if plan.add_general_hits and not filter_fallback:
             general_depth = max(top_k, RERANK_CANDIDATE_DEPTH) if reranker_client.enabled() else top_k
@@ -264,14 +282,20 @@ def search_docs_auto(
             except Exception as exc:
                 # The release-note hits are still a valid answer to a "latest" question.
                 print(f"General search for a latest/current query failed: {exc}")
+                degradations.append("general_search_failed")
                 general = []
-            general = reranker_client.rerank_hits(query, general)
+            general, reranker_degradation = reranker_client.rerank_hits_with_status(query, general)
+            if reranker_degradation:
+                degradations.append(reranker_degradation)
             merged = merge_release_and_general_hits(hits[:top_k], general, top_k)
             general_added = sum(1 for hit in merged if hit.get("entity", {}).get("doc_type") != "release")
             hits = merged
         hits = hits[:top_k]
+        if filter_fallback:
+            degradations.append("filter_fallback")
         meta = retrieval_metadata(
             plan,
+            degradations=degradations,
             candidate_depth=fetch_limit,
             filter_expr=filter_expr or None,
             filter_fallback=filter_fallback,
@@ -279,16 +303,21 @@ def search_docs_auto(
         )
         return hits, meta
     if plan.retrieval_mode == "hybrid":
-        hits = reranker_client.rerank_hits(query, hits)[:top_k]
+        hits, reranker_degradation = reranker_client.rerank_hits_with_status(query, hits)
+        if reranker_degradation:
+            degradations.append(reranker_degradation)
         meta = retrieval_metadata(
             plan,
+            degradations=degradations,
             candidate_depth=fetch_limit,
             filter_expr=filter_expr or None,
         )
-        return hits, meta
+        return hits[:top_k], meta
 
-    hits = reranker_client.rerank_hits(query, hits)[:top_k]
-    return hits, retrieval_metadata(plan)
+    hits, reranker_degradation = reranker_client.rerank_hits_with_status(query, hits)
+    if reranker_degradation:
+        degradations.append(reranker_degradation)
+    return hits[:top_k], retrieval_metadata(plan, degradations=degradations)
 
 
 @flo_tracing.traced(
@@ -303,9 +332,35 @@ def search_collection(
     output_fields: list[str],
     filter_expr: str = "",
 ) -> list[dict]:
+    """Search one collection, discarding degradation status."""
+    hits, _ = search_collection_with_status(
+        collection_name,
+        query,
+        top_k,
+        output_fields,
+        filter_expr=filter_expr,
+    )
+    return hits
+
+
+def search_collection_with_status(
+    collection_name: str,
+    query: str,
+    top_k: int,
+    output_fields: list[str],
+    filter_expr: str = "",
+) -> tuple[list[dict], list[str]]:
     """Embed the query and search (dense, or hybrid when that collection's mode is hybrid)."""
+    configured_mode = _search_mode_for(collection_name)
     mode = (
-        "hybrid" if _search_mode_for(collection_name) == "hybrid" and collection_has_bm25(collection_name) else "dense"
+        "hybrid"
+        if configured_mode == "hybrid" and collection_has_bm25(collection_name)
+        else "dense"
+    )
+    degradations = (
+        ["dense_only_fallback"]
+        if configured_mode == "hybrid" and mode == "dense"
+        else []
     )
     _load(collection_name)
     embedding = _require_embedding(query)
@@ -325,4 +380,4 @@ def search_collection(
     except Exception as exc:
         kind = "hybrid_search" if use_hybrid else "search"
         raise RuntimeError(f"Milvus {kind} failed for {collection_name}: {exc}") from exc
-    return hits
+    return hits, degradations

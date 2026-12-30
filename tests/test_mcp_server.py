@@ -313,8 +313,8 @@ def test_auto_keeps_release_hits_when_general_search_fails(milvus):
 def test_auto_fetches_more_candidates_when_a_reranker_is_configured(milvus, monkeypatch):
     monkeypatch.setenv("RERANKER_URL", "http://reranker")
     monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", 20)
-    rerank = MagicMock(side_effect=lambda query, hits: list(reversed(hits)))
-    monkeypatch.setattr(reranker_client, "rerank_hits", rerank)
+    rerank = MagicMock(side_effect=lambda query, hits: (list(reversed(hits)), None))
+    monkeypatch.setattr(reranker_client, "rerank_hits_with_status", rerank)
     milvus.hybrid_search.return_value = [[docs_hit(i) for i in range(20)]]
 
     hits, meta = milvus_search.search_docs_auto("how does Katib work", 5, FIELDS)

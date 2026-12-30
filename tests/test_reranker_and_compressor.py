@@ -156,3 +156,51 @@ def test_wrapped_sentence_is_not_cut():
         "Katib searches the latest reported `accuracy` metrics for each Trial.",
         "Check the metrics strategies example.",
     ]
+
+
+def test_reranker_failure_reports_degradation():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post", side_effect=RuntimeError("down")):
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
+    assert reranked == hits
+    assert degradation == "reranker_failed"
+
+
+def test_reranker_unexpected_format_reports_degradation():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post") as mock_post:
+        mock_post.return_value.json.return_value = {"not": "a list"}
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
+    assert reranked == hits
+    assert degradation == "reranker_unexpected_format"
+
+
+def test_reranker_not_configured_is_not_degradation():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch.dict("os.environ", {"RERANKER_URL": ""}):
+        reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
+    assert reranked == hits
+    assert degradation is None
+
+
+
+def test_reranker_malformed_json_reports_degradation():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post") as mock_post:
+        mock_post.return_value.json.side_effect = ValueError("bad json")
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
+    assert reranked == hits
+    assert degradation == "reranker_failed"
+
+
+def test_reranker_empty_reply_reports_degradation():
+    hits = [{"entity": {"content_text": "doc1"}}]
+    with patch("reranker_client.requests.post") as mock_post:
+        mock_post.return_value.json.return_value = []
+        with patch.dict("os.environ", {"RERANKER_URL": "http://mock"}):
+            reranked, degradation = reranker_client.rerank_hits_with_status("query", hits)
+    assert reranked == hits
+    assert degradation == "reranker_unexpected_format"

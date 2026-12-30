@@ -254,11 +254,22 @@ def merge_release_and_general_hits(
     return release_hits[:release_slots] + general[:general_slots]
 
 
-def retrieval_metadata(plan: RetrievalPlan, **extra: object) -> dict:
+def retrieval_metadata(
+    plan: RetrievalPlan, degradations: list[str] | None = None, **extra: object
+) -> dict:
+    """Structured retrieval metadata, including an explicit health signal.
+
+    degraded/degradations surface successful-but-degraded retrieval (reranker
+    failure, dense-only fallback, filter fallback) instead of letting the
+    response look fully healthy. Healthy responses carry degraded=False.
+    """
+    degradations = list(dict.fromkeys(degradations or []))
     meta = {
         "retrieval_mode": plan.retrieval_mode,
         "intent": plan.intent,
         "reason": plan.reason,
+        "degraded": bool(degradations),
+        "degradations": degradations,
     }
     meta.update(extra)
     return meta

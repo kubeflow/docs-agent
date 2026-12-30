@@ -320,9 +320,20 @@ def test_retrieval_metadata_reports_plan_and_extras():
         "retrieval_mode": "bm25",
         "intent": "temporal",
         "reason": TEMPORAL.reason,
+        "degraded": False,
+        "degradations": [],
         "candidate_depth": 50,
         "filter_fallback": True,
     }
+
+
+def test_retrieval_metadata_surfaces_degradations():
+    meta = retrieval_metadata(
+        TEMPORAL, degradations=["dense_only_fallback", "reranker_failed", "reranker_failed"]
+    )
+
+    assert meta["degraded"] is True
+    assert meta["degradations"] == ["dense_only_fallback", "reranker_failed"]
 
 
 def test_configmap_aliases_match_fetch_limits():
