@@ -47,6 +47,9 @@ def embed_texts(
                 f"Embeddings service returned {len(payload) if isinstance(payload, list) else type(payload)} "
                 f"vectors for batch of {len(batch)}"
             )
+        for vec in payload:
+            if not isinstance(vec, list) or not vec or not all(isinstance(x, (int, float)) for x in vec):
+                raise RuntimeError("Embeddings service returned an invalid vector")
         vectors.extend(payload)
 
     return vectors
