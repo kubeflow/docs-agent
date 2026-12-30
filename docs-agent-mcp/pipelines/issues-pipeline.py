@@ -204,6 +204,11 @@ def download_github_issues(
                 params["since"] = since
 
             issues = api_request(url, params)
+            if issues is None:
+                raise RuntimeError(
+                    f"Failed to fetch issues from {owner}/{name} (page {page}); "
+                    f"refusing to ingest a partial dataset"
+                )
             if not issues:
                 break
 
