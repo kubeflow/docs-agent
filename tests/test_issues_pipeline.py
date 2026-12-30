@@ -382,21 +382,21 @@ class TestFetchIssueComments:
             }
         ]
 
-    def test_failed_fetch_returns_empty_and_warns(self, capsys):
+    def test_failed_fetch_returns_none_and_warns(self, capsys):
         comments = fetch_issue_comments("kubeflow", "docs-agent", 9, lambda url, params: None)
-        assert comments == []
+        assert comments is None
         captured = capsys.readouterr()
         assert "WARNING: Failed to fetch comments" in captured.out
         assert "kubeflow/docs-agent#9" in captured.out
 
-    def test_failed_second_page_keeps_first_page_and_warns(self, capsys):
+    def test_failed_second_page_returns_none_instead_of_partial_comments(self, capsys):
         def request_fn(url, params):
             if params["page"] == 1:
                 return [_api_comment("a", "2026-01-01T00:00:00Z", "c0", "") for _ in range(100)]
             return None
 
         comments = fetch_issue_comments("kubeflow", "docs-agent", 9, request_fn)
-        assert len(comments) == 100
+        assert comments is None
         captured = capsys.readouterr()
         assert "WARNING: Failed to fetch comments" in captured.out
 

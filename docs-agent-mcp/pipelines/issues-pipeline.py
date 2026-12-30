@@ -78,6 +78,7 @@ def download_github_issues(
 
     headers = {"Authorization": f"token {github_token}"} if github_token else {}
     all_issues = []
+    skipped_issues = []
 
     def api_request(url, params=None):
         """Make GitHub API request with rate limit handling."""
@@ -109,7 +110,12 @@ def download_github_issues(
         return None
 
     def fetch_comments(owner, name, issue_number):
-        """Fetch all comments for a single issue as structured dicts."""
+        """Fetch all comments for a single issue as structured dicts.
+
+        Returns None if any page fails. The store step replaces every chunk of an
+        issue in the run, so indexing a partial comment list would overwrite the
+        complete chunks from an earlier run.
+        """
         comments_url = f"https://api.github.com/repos/{owner}/{name}/issues/{issue_number}/comments"
         comments_list = []
         page = 1
@@ -120,10 +126,9 @@ def download_github_issues(
                 print(
                     f"WARNING: Failed to fetch comments for "
                     f"{owner}/{name}#{issue_number} (page {page}); "
-                    f"indexing with {len(comments_list)} comments "
-                    f"fetched so far."
+                    f"skipping this issue so its indexed chunks stay unchanged."
                 )
-                break
+                return None
             if not comments:
                 break
 
@@ -223,6 +228,9 @@ def download_github_issues(
                 comments = []
                 if issue.get("comments", 0) > 0:
                     comments = fetch_comments(owner, name, issue_number)
+                    if comments is None:
+                        skipped_issues.append(f"{repo}#{issue_number}")
+                        continue
 
                 content = format_issue_markdown(
                     title, repo, issue_number, issue_url, labels_str, issue_state,
@@ -255,6 +263,11 @@ def download_github_issues(
         print(f"  Fetched {len(repo_issues)} issues from {repo}")
 
     print(f"Total issues fetched: {len(all_issues)}")
+    if skipped_issues:
+        print(
+            f"WARNING: Skipped {len(skipped_issues)} issues whose comments failed to "
+            f"download; their indexed chunks are unchanged: {', '.join(skipped_issues)}"
+        )
 
     with open(issues_data.path, 'w', encoding='utf-8') as f:
         for issue_data in all_issues:
