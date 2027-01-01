@@ -28,6 +28,14 @@ VERSION_NUMBER = re.compile(
     re.I,
 )
 DOTTED_CONFIG_KEY = re.compile(r"\b[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){1,}\b", re.I)
+# "e.g." / "i.e." match DOTTED_CONFIG_KEY ("e.g"), but they are sentence
+# abbreviations, not config keys, and are common in conceptual questions.
+# Match only standalone abbreviations: not preceded by a word character or a
+# dot (an ellipsis immediately before one still counts), so an i.e/e.g segment
+# inside a real key (foo.i.e.enabled) is kept. The final dot is consumed only
+# when not followed by a word character, so a key the abbreviation prefixes
+# (e.g.enabled) is also kept intact for the dotted-key check.
+DOTTED_ABBREVIATION = re.compile(r"(?:(?<![\w.])|(?<=\.\.\.))(?:e\.g|i\.e)(?:\.(?!\w)|(?![.\w]))", re.I)
 ERROR_WORDS = re.compile(
     r"\b(?:error|exception|errno|failed|failure|timeout|crashloop|oom)\b",
     re.I,
@@ -127,7 +135,13 @@ def pick_search_plan(query: str) -> RetrievalPlan:
         )
 
     # Exact version, dotted config key, or error wording — keyword search.
-    if VERSION_NUMBER.search(query) or DOTTED_CONFIG_KEY.search(query) or ERROR_WORDS.search(query):
+    # Check dotted keys on a copy with sentence abbreviations removed, so
+    # "e.g." / "i.e." do not trigger this branch; real keys still match.
+    if (
+        VERSION_NUMBER.search(query)
+        or DOTTED_CONFIG_KEY.search(DOTTED_ABBREVIATION.sub(" ", query))
+        or ERROR_WORDS.search(query)
+    ):
         return RetrievalPlan(
             intent="exact",
             retrieval_mode="bm25",
