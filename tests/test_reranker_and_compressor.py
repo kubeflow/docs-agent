@@ -139,6 +139,26 @@ def test_compressor_bypasses_if_max_chars_zero():
     assert compressed == hits
 
 
+def test_query_terms_drop_edge_punctuation_but_keep_inner_dots():
+    terms = compressor._extract_query_terms("How do I use kfp.dsl in v1.2 for caching...")
+    assert terms == ["use", "kfp.dsl", "v1.2", "caching"]
+
+
+def test_query_terms_of_punctuation_only_query_are_empty():
+    assert compressor._extract_query_terms("...") == []
+
+
+def test_trailing_period_in_query_keeps_matching_block():
+    filler = " ".join(f"Step {i} of the guide covers cluster setup." for i in range(40))
+    answer = "Caching is on by default; disable it per task with set_caching_options(False)."
+    content = f"This page covers pipeline settings. {filler} {answer} {filler}"
+    hits = [{"entity": {"content_text": content}, "distance": 1.0}]
+
+    compressed = compressor.compress_hits("What about caching.", hits, 300)
+
+    assert answer in compressed[0]["entity"]["content_text"]
+
+
 def test_wrapped_list_item_stays_one_block():
     text = (
         "- **parallelTrialCount**: The maximum number of HP sets that Katib\n"
