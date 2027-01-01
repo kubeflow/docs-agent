@@ -37,10 +37,12 @@ DENSE_FIELD = "vector"
 SPARSE_FIELD = "sparse_vector"
 BM25_INPUT_FIELD = "content_text"
 DOCUMENT_ID_FIELD = "document_id"
+PRIMARY_KEY_FIELD = "id"
 DENSE_DIM = 768
 MAX_CONTENT_TEXT_CHARS = 2000
 INSERT_BATCH_SIZE = 1000
 DELETE_BATCH_SIZE = 100
+PRIMARY_KEY_DELETE_BATCH_SIZE = 1000
 
 ANALYZER_PARAMS = {
     "tokenizer": "standard",
@@ -344,6 +346,65 @@ def find_stale_document_ids(
     return stale
 
 
+def find_primary_keys(milvus: MilvusClient, collection_name: str, document_ids: Sequence[str]) -> list[int]:
+    """Primary keys of the chunks currently indexed for document_ids."""
+    keys: list[int] = []
+    for start in range(0, len(document_ids), DELETE_BATCH_SIZE):
+        batch_ids = document_ids[start : start + DELETE_BATCH_SIZE]
+        iterator = milvus.query_iterator(
+            collection_name=collection_name,
+            filter=f"{DOCUMENT_ID_FIELD} in [{_quoted(batch_ids)}]",
+            output_fields=[PRIMARY_KEY_FIELD],
+            batch_size=1000,
+        )
+        try:
+            while True:
+                batch = iterator.next()
+                if not batch:
+                    break
+                keys.extend(row[PRIMARY_KEY_FIELD] for row in batch)
+        finally:
+            iterator.close()
+    return keys
+
+
+def delete_primary_keys(milvus: MilvusClient, collection_name: str, keys: Sequence[int]) -> int:
+    deleted = 0
+    for start in range(0, len(keys), PRIMARY_KEY_DELETE_BATCH_SIZE):
+        result = milvus.delete(
+            collection_name=collection_name,
+            ids=list(keys[start : start + PRIMARY_KEY_DELETE_BATCH_SIZE]),
+        )
+        deleted += int(result.get("delete_count", 0) or 0)
+    return deleted
+
+
+def insert_rows(milvus: MilvusClient, collection_name: str, rows: Sequence[dict[str, Any]]) -> int:
+    """Insert rows in batches. If a batch fails, remove the rows this call inserted and re-raise."""
+    inserted_keys: list[int] = []
+    try:
+        for start in range(0, len(rows), INSERT_BATCH_SIZE):
+            batch = list(rows[start : start + INSERT_BATCH_SIZE])
+            result = milvus.insert(collection_name=collection_name, data=batch)
+            keys = list(result.get("ids") or [])
+            inserted_keys.extend(keys)
+            insert_count = int(result.get("insert_count", len(keys)))
+            if len(keys) != len(batch) or insert_count != len(batch):
+                # A partial insert must not retire the old chunks of the rows it dropped.
+                raise RuntimeError(
+                    f"Milvus inserted {min(len(keys), insert_count)} of {len(batch)} rows "
+                    f"(insert_count={insert_count}, ids={len(keys)})"
+                )
+    except Exception:
+        try:
+            delete_primary_keys(milvus, collection_name, inserted_keys)
+        except Exception as cleanup_exc:
+            # The previous chunks are still indexed; the next run deletes these duplicates.
+            print(f"Could not remove {len(inserted_keys)} partially inserted chunks: {cleanup_exc}")
+        raise
+    return len(rows)
+
+
 def delete_documents(milvus: MilvusClient, collection_name: str, document_ids: Sequence[str]) -> int:
     deleted = 0
     for start in range(0, len(document_ids), DELETE_BATCH_SIZE):
@@ -434,38 +495,33 @@ def store_embedded_records(
 
     rows = [prepare_v4_insert_row(record) for record in records]
 
-    pruned_documents = 0
-    if not clean_rebuild:
+    # Replace by inserting the new chunks before deleting the old ones, so a failed run
+    # leaves each document's previous chunks searchable instead of missing (#270).
+    stale_ids: list[str] = []
+    previous_keys: list[int] = []
+    if not clean_rebuild and not collection_created:
         unique_ids = sorted({row[DOCUMENT_ID_FIELD] for row in rows})
-        stale_ids: list[str] = []
-        if prune_prefix and not collection_created:
+        milvus.load_collection(collection_name)
+        if prune_prefix:
             # Checked before any write, so a refused prune leaves the index untouched.
-            milvus.load_collection(collection_name)
             stale_ids = find_stale_document_ids(
                 milvus,
                 collection_name,
                 prune_prefix=prune_prefix,
                 current_ids=set(unique_ids),
             )
-        deleted = delete_documents(milvus, collection_name, unique_ids)
-        if deleted:
-            print(f"Deleted {deleted} existing chunks for {len(unique_ids)} documents")
-        if stale_ids:
-            delete_documents(milvus, collection_name, stale_ids)
-            pruned_documents = len(stale_ids)
-            print(f"Pruned {pruned_documents} documents no longer in the source: {stale_ids[:20]}")
+        previous_keys = find_primary_keys(milvus, collection_name, unique_ids)
 
-    inserted_count = 0
-    batch: list[dict[str, Any]] = []
-    for row in rows:
-        batch.append(row)
-        if len(batch) >= INSERT_BATCH_SIZE:
-            milvus.insert(collection_name=collection_name, data=batch)
-            inserted_count += len(batch)
-            batch.clear()
-    if batch:
-        milvus.insert(collection_name=collection_name, data=batch)
-        inserted_count += len(batch)
+    inserted_count = insert_rows(milvus, collection_name, rows)
+
+    if previous_keys:
+        deleted = delete_primary_keys(milvus, collection_name, previous_keys)
+        print(f"Replaced {deleted} previous chunks with {inserted_count} new ones")
+    pruned_documents = 0
+    if stale_ids:
+        delete_documents(milvus, collection_name, stale_ids)
+        pruned_documents = len(stale_ids)
+        print(f"Pruned {pruned_documents} documents no longer in the source: {stale_ids[:20]}")
 
     milvus.flush(collection_name)
     milvus.load_collection(collection_name)
