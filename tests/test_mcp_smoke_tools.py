@@ -63,8 +63,11 @@ def test_mcp_session_without_session_id_raises(monkeypatch):
 
 def test_tools_list_accepts_all_three_tools(monkeypatch):
     names = "search_kubeflow_docs search_github_issues search_kubeflow_code"
-    _fake_post(monkeypatch, _Response(text=names))
-    smoke_tools.tools_list({})
+    calls = _fake_post(monkeypatch, _Response(text=names))
+    headers = {"Mcp-Session-Id": "abc"}
+    smoke_tools.tools_list(headers)
+    assert calls[0]["json"]["method"] == "tools/list"
+    assert calls[0]["headers"] == headers
 
 
 def test_tools_list_reports_missing_tool(monkeypatch):
