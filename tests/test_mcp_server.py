@@ -4,6 +4,7 @@ Milvus and the embeddings service are mocked; no network or live Milvus.
 Routing and reranking rules are covered in test_intent_router.py.
 """
 
+import importlib
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -242,6 +243,93 @@ def test_search_collection_falls_back_to_dense_without_bm25(milvus, monkeypatch)
 
     milvus.hybrid_search.assert_not_called()
     assert milvus.search.call_args.kwargs["filter"] == "a == 1"
+
+
+@pytest.mark.parametrize(
+    ("collection", "mode_attr", "mode", "top_k", "depth"),
+    [
+        (milvus_search.ISSUES_COLLECTION_NAME, "ISSUES_SEARCH_MODE", "dense", 2, 4),
+        (milvus_search.CODE_COLLECTION_NAME, "CODE_SEARCH_MODE", "hybrid", 2, 4),
+        (milvus_search.CODE_COLLECTION_NAME, "CODE_SEARCH_MODE", "dense", 4, 2),
+    ],
+)
+def test_search_collection_reranks_before_trimming(milvus, monkeypatch, collection, mode_attr, mode, top_k, depth):
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(milvus_search, mode_attr, mode)
+    monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", depth)
+    candidates = [docs_hit(i) for i in range(4)]
+    search = milvus.hybrid_search if mode == "hybrid" else milvus.search
+    search.return_value = [candidates]
+    rerank = MagicMock(return_value=candidates[::-1])
+    monkeypatch.setattr(reranker_client, "rerank_hits", rerank)
+
+    hits = milvus_search.search_collection(collection, "q", top_k, FIELDS)
+
+    assert search.call_args.kwargs["limit"] == 4
+    rerank.assert_called_once_with("q", candidates)
+    assert hits == candidates[::-1][:top_k]
+
+
+@pytest.mark.parametrize(
+    ("collection", "configured", "rerank"),
+    [
+        (milvus_search.ISSUES_COLLECTION_NAME, False, True),
+        (milvus_search.CODE_COLLECTION_NAME, False, True),
+        (milvus_search.COLLECTION_NAME, True, True),
+        (milvus_search.ISSUES_COLLECTION_NAME, True, False),
+        (milvus_search.CODE_COLLECTION_NAME, True, False),
+    ],
+)
+def test_search_collection_skips_reranking(milvus, monkeypatch, collection, configured, rerank):
+    if configured:
+        monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", 4)
+    milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
+    rerank_hits = MagicMock()
+    monkeypatch.setattr(reranker_client, "rerank_hits", rerank_hits)
+    milvus.search.return_value = [[docs_hit(1), docs_hit(2)]]
+
+    hits = milvus_search.search_collection(collection, "q", 2, FIELDS, rerank=rerank)
+
+    assert milvus.search.call_args.kwargs["limit"] == 2
+    assert hits == [docs_hit(1), docs_hit(2)]
+    rerank_hits.assert_not_called()
+
+
+def test_dense_search_ignores_invalid_timeout_when_reranker_disabled(milvus, monkeypatch):
+    monkeypatch.setenv("RERANKER_TIMEOUT_SEC", "abc")
+    monkeypatch.setenv("ISSUES_SEARCH_MODE", "dense")
+    # Import both modules from scratch to exercise startup with the reranker disabled.
+    monkeypatch.delitem(sys.modules, "reranker_client")
+    monkeypatch.delitem(sys.modules, "milvus_search")
+    search = importlib.import_module("milvus_search")
+    search.client = milvus
+    search.embed_query = milvus_search.embed_query
+    milvus.search.return_value = [[docs_hit(1)]]
+
+    hits = search.search_collection(search.ISSUES_COLLECTION_NAME, "q", 1, FIELDS)
+
+    assert hits == [docs_hit(1)]
+    milvus.search.assert_called_once()
+
+
+def test_search_collection_keeps_top_k_on_reranker_failure(milvus, monkeypatch):
+    monkeypatch.setenv("RERANKER_URL", "http://reranker")
+    monkeypatch.setenv("RERANKER_TIMEOUT_SEC", "5")
+    monkeypatch.setattr(milvus_search, "ISSUES_SEARCH_MODE", "hybrid")
+    monkeypatch.setattr(milvus_search, "RERANK_CANDIDATE_DEPTH", 3)
+    monkeypatch.setattr(reranker_client.requests, "post", MagicMock(side_effect=TimeoutError))
+    milvus.describe_collection.return_value = DENSE_ONLY_SCHEMA
+    candidates = [docs_hit(i) for i in range(3)]
+    milvus.search.return_value = [candidates]
+
+    hits = milvus_search.search_collection(milvus_search.ISSUES_COLLECTION_NAME, "q", 2, FIELDS, filter_expr="a == 1")
+
+    reranker_client.requests.post.assert_called_once()
+    assert reranker_client.requests.post.call_args.kwargs["timeout"] == 5
+    assert milvus.search.call_args.kwargs["filter"] == "a == 1"
+    assert milvus.search.call_args.kwargs["limit"] == 3
+    assert hits == candidates[:2]
 
 
 def test_search_collection_wraps_milvus_errors(milvus, monkeypatch):

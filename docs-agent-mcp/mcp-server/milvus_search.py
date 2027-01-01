@@ -8,6 +8,7 @@ import threading
 from pymilvus import AnnSearchRequest, MilvusClient, RRFRanker, WeightedRanker
 
 import flo_tracing
+import reranker_client
 from embeddings_client import embed_query
 from intent_router import (
     downgrade_plan_for_collection,
@@ -213,8 +214,6 @@ def search_docs_auto(
         has_release_fields=collection_has_release_fields(COLLECTION_NAME),
     )
 
-    import reranker_client
-
     fetch_limit = plan.candidate_depth or top_k
     if reranker_client.enabled() and not plan.rerank_by_release_date:
         fetch_limit = max(fetch_limit, RERANK_CANDIDATE_DEPTH)
@@ -302,29 +301,37 @@ def search_collection(
     top_k: int,
     output_fields: list[str],
     filter_expr: str = "",
+    *,
+    rerank: bool = True,
 ) -> list[dict]:
-    """Embed the query and search (dense, or hybrid when that collection's mode is hybrid)."""
+    """Search a collection. Pass rerank=False when the caller will rerank combined results."""
     mode = (
         "hybrid" if _search_mode_for(collection_name) == "hybrid" and collection_has_bm25(collection_name) else "dense"
     )
     _load(collection_name)
     embedding = _require_embedding(query)
     use_hybrid = mode == "hybrid"
+    should_rerank = (
+        rerank and collection_name in (ISSUES_COLLECTION_NAME, CODE_COLLECTION_NAME) and reranker_client.enabled()
+    )
+    fetch_limit = max(top_k, RERANK_CANDIDATE_DEPTH) if should_rerank else top_k
     try:
         if use_hybrid:
             hits = hybrid_search(
                 collection_name,
                 query,
                 embedding,
-                top_k,
+                fetch_limit,
                 output_fields,
                 filter_expr=filter_expr,
             )
         else:
-            hits = dense_search(collection_name, embedding, top_k, output_fields, filter_expr=filter_expr)
+            hits = dense_search(collection_name, embedding, fetch_limit, output_fields, filter_expr=filter_expr)
     except Exception as exc:
         kind = "hybrid_search" if use_hybrid else "search"
         raise RuntimeError(f"Milvus {kind} failed for {collection_name}: {exc}") from exc
+    if should_rerank:
+        return reranker_client.rerank_hits(query, hits)[:top_k]
     return hits
 
 

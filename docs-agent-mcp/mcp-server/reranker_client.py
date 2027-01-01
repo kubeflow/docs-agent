@@ -6,15 +6,13 @@ import os
 
 import requests
 
-DEFAULT_TIMEOUT_SEC = int(os.getenv("RERANKER_TIMEOUT_SEC", "30"))
-
 
 def enabled() -> bool:
     """True when a reranker is configured; callers then fetch extra candidates for it."""
     return bool((os.getenv("RERANKER_URL") or "").strip())
 
 
-def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC) -> list[dict]:
+def rerank_hits(query: str, hits: list[dict], timeout: int | None = None) -> list[dict]:
     """Score Milvus hits using the cross-encoder and reorder them."""
     if not hits:
         return []
@@ -28,6 +26,8 @@ def rerank_hits(query: str, hits: list[dict], timeout: int = DEFAULT_TIMEOUT_SEC
     texts = [str(hit.get("entity", {}).get("content_text", "")) for hit in hits]
 
     try:
+        if timeout is None:
+            timeout = int(os.getenv("RERANKER_TIMEOUT_SEC", "30"))
         response = requests.post(
             service_url,
             json={"query": query, "texts": texts},
