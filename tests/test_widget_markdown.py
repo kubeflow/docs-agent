@@ -240,3 +240,36 @@ def test_sse_parser_handles_single_byte_lf_frames_without_duplicates():
 
     assert parsed["events"] == [first, second]
     assert parsed["eventsAfterSecondFinish"] == []
+
+
+def test_clear_chat_removes_active_session_from_stack_without_persisting():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is required for widget tests")
+
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const source = fs.readFileSync({json.dumps(str(CHATBOT_JS))}, 'utf8');
+const prelude = source.split("document.addEventListener('DOMContentLoaded'")[0];
+const context = {{}};
+vm.createContext(context);
+vm.runInContext(prelude, context);
+const stack = [{{ name: 'first' }}, {{ name: 'second' }}];
+process.stdout.write(JSON.stringify({{
+  removedMiddle: context.removeClearedChatFromStack(stack, 0),
+  unsavedChat: context.removeClearedChatFromStack(stack, -1),
+  outOfBounds: context.removeClearedChatFromStack(stack, 5),
+}}));
+"""
+    completed = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+    result = json.loads(completed.stdout)
+
+    assert result["removedMiddle"] == [{"name": "second"}]
+    assert result["unsavedChat"] == [{"name": "first"}, {"name": "second"}]
+    assert result["outOfBounds"] == [{"name": "first"}, {"name": "second"}]
+
+    source = CHATBOT_JS.read_text(encoding="utf-8")
+    clear_block = source.split("if (optClearThread)")[1].split("if (expandBtn)")[0]
+    assert "clearCurrentChat();" in clear_block
+    assert "startNewChat();" not in clear_block
