@@ -8,6 +8,7 @@ version metadata for downstream workers.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -15,6 +16,8 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
 from hugo_ingest import parse_frontmatter, process_html_table
+
+logger = logging.getLogger(__name__)
 
 PARSER_VERSION = "1.0.0"
 CHUNKER_VERSION = "1.0.0"
@@ -495,6 +498,72 @@ def _split_table_by_tokens(table_text: str, target_tokens: int) -> list[str]:
     return chunks or [table_text]
 
 
+def _split_line_by_bytes(line: str, budget: int) -> list[str]:
+    parts: list[str] = []
+    current = ""
+    current_len = 0
+    for char in line:
+        size = len(char.encode("utf-8"))
+        if current and current_len + size > budget:
+            parts.append(current)
+            current, current_len = "", 0
+        current += char
+        current_len += size
+    if current:
+        parts.append(current)
+    return parts or [line]
+
+
+def _split_code_fence(content: str, max_chars: int = MAX_CONTENT_TEXT_CHARS) -> list[str]:
+    """Split a code fence on line boundaries, re-wrapping each piece in the original fence."""
+    lines = content.split("\n")
+    opener = lines[0]
+    stripped = opener.strip()
+    marker_char = stripped[0] if stripped[:1] in ("`", "~") else "`"
+    marker_len = 0
+    while marker_len < len(stripped) and stripped[marker_len] == marker_char:
+        marker_len += 1
+    fence_marker = marker_char * max(marker_len, 3)
+    last = lines[-1].strip() if len(lines) > 1 else ""
+    if last and len(last) >= len(fence_marker) and set(last) == {marker_char}:
+        closer, inner = lines[-1], lines[1:-1]
+    else:
+        closer, inner = fence_marker, lines[1:]
+    overhead = len(opener.encode("utf-8")) + 1 + len(closer.encode("utf-8"))
+    body_budget = max_chars - overhead - 1
+    if body_budget <= 0:
+        logger.warning(
+            "code fence delimiters (%d chars) leave no body budget "
+            "(max_chars=%d); truncating fence instead of splitting",
+            overhead,
+            max_chars,
+        )
+        return [content[:max_chars]]
+    pieces: list[str] = []
+    current: list[str] = []
+    cur_len = overhead
+
+    def flush() -> None:
+        nonlocal current, cur_len
+        if current:
+            pieces.append("\n".join([opener, *current, closer]))
+            current, cur_len = [], overhead
+
+    for line in inner:
+        line_len = len(line.encode("utf-8"))
+        if line_len > body_budget:
+            flush()
+            for part in _split_line_by_bytes(line, body_budget):
+                pieces.append("\n".join([opener, part, closer]))
+            continue
+        if current and cur_len + line_len + 1 > max_chars:
+            flush()
+        current.append(line)
+        cur_len += line_len + 1
+    flush()
+    return pieces or [content]
+
+
 def _chunk_block(
     block: CanonicalBlock,
     section: CanonicalSection,
@@ -509,9 +578,9 @@ def _chunk_block(
 
     if block.block_type == "code_fence":
         content = block.content.strip()
-        if len(content) > MAX_CONTENT_TEXT_CHARS:
-            content = content[:MAX_CONTENT_TEXT_CHARS]
-        return [("code", content, block.links)]
+        if len(content.encode("utf-8")) <= MAX_CONTENT_TEXT_CHARS:
+            return [("code", content, block.links)]
+        return [("code", piece, block.links) for piece in _split_code_fence(content)]
 
     if block.block_type == "table":
         pieces = _split_table_by_tokens(block.content, target_tokens)
@@ -760,7 +829,9 @@ def build_milvus_records(
             target_tokens=target_tokens,
             overlap_tokens=overlap_tokens,
         )
-        chunks = [chunk for chunk in chunks if not is_badge_only_chunk(chunk["content_text"])]
+        chunks = [
+            chunk for chunk in chunks if chunk["chunk_type"] == "code" or not is_badge_only_chunk(chunk["content_text"])
+        ]
 
     citation_url = build_citation_url(file_path, base_url)
     if doc_type == "redirect" and frontmatter.get("manualLink"):
