@@ -1,11 +1,8 @@
 """Tests for code and manifest chunking utilities."""
 
-import base64
 import importlib.util
-import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -28,80 +25,9 @@ def load_code_pipeline_module():
     return module
 
 
-class FakeResponse:
-    def __init__(self, payload):
-        self.payload = payload
-        self.status_code = 200
-        self.headers = {}
-
-    def json(self):
-        return self.payload
-
-    def raise_for_status(self):
-        return None
-
-
-def test_code_pipeline_preserves_github_canonical_citation_url(monkeypatch, tmp_path):
-    """Katib's master branch URL must survive download and chunking unchanged."""
-    module = load_code_pipeline_module()
-    source_url = "https://github.com/kubeflow/katib/blob/master/examples/v1beta1/hp-tuning/random.yaml"
-    contents_url = "https://api.github.com/repos/kubeflow/katib/contents/examples/v1beta1/hp-tuning"
-    file_api_url = "https://api.github.com/repos/kubeflow/katib/contents/random.yaml"
-    yaml_text = "apiVersion: kubeflow.org/v1beta1\nkind: Experiment\nmetadata:\n  name: random\n"
-
-    def fake_get(url, params=None, headers=None):
-        if url == contents_url:
-            return FakeResponse(
-                [
-                    {
-                        "type": "file",
-                        "name": "random.yaml",
-                        "path": "examples/v1beta1/hp-tuning/random.yaml",
-                        "url": file_api_url,
-                        "html_url": source_url,
-                    }
-                ]
-            )
-        if url == file_api_url:
-            return FakeResponse(
-                {
-                    "content": base64.b64encode(yaml_text.encode()).decode(),
-                    "html_url": source_url,
-                }
-            )
-        raise AssertionError(f"Unexpected GitHub URL: {url}")
-
-    monkeypatch.setattr("requests.get", fake_get)
-    downloaded_path = tmp_path / "downloaded.jsonl"
-    module.download_github_code.python_func(
-        repos="kubeflow/katib",
-        directory_paths="examples/v1beta1/hp-tuning",
-        file_extensions="yaml,yml",
-        github_token="test-token",
-        code_data=SimpleNamespace(path=str(downloaded_path)),
-    )
-
-    downloaded = json.loads(downloaded_path.read_text())
-    assert downloaded["citation_url"] == source_url
-
-    monkeypatch.setattr("requests.post", lambda *args, **kwargs: FakeResponse([[0.1, 0.2]]))
-    embedded_path = tmp_path / "embedded.jsonl"
-    module.chunk_and_embed_code.python_func(
-        code_data=SimpleNamespace(path=str(downloaded_path)),
-        chunk_size=1000,
-        chunk_overlap=100,
-        exclude_resource_kinds="CustomResourceDefinition",
-        embeddings_service_url="http://embeddings.test/embed",
-        embedding_batch_size=8,
-        embedded_data=SimpleNamespace(path=str(embedded_path)),
-    )
-
-    embedded = json.loads(embedded_path.read_text())
-    assert embedded["citation_url"] == source_url
-
-
-def test_compiled_code_pipeline_injects_required_secrets(tmp_path):
+def test_compiled_code_pipeline_injects_required_secrets(tmp_path, monkeypatch):
     """Compilation must fail closed rather than silently omit Milvus auth."""
+    monkeypatch.setenv("DOCS_INGEST_IMAGE", "example.invalid/flo-ingest:b506c14")
     module = load_code_pipeline_module()
     compiled_path = tmp_path / "code_rag_pipeline.yaml"
 
@@ -114,6 +40,11 @@ def test_compiled_code_pipeline_injects_required_secrets(tmp_path):
     assert "milvus-auth" in compiled
     assert "MILVUS_PASSWORD" in compiled
     assert "github-pat" in compiled
+    assert "flo-ingest-state" in compiled
+    assert "github_token" not in compiled
+    assert "example.invalid/flo-ingest:b506c14" in compiled
+    assert "kubeflow/docs-agent" in compiled
+    assert "enableCache: true" not in compiled
 
 
 class TestParseYamlDocuments:

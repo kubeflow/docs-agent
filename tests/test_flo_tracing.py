@@ -2,7 +2,6 @@
 
 import asyncio
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -22,12 +21,13 @@ def recorder(monkeypatch):
         def update(self, output):
             calls[-1]["output"] = output
 
-    @contextmanager
-    def fake_observe(as_type, name, input, **extra):
-        calls.append({"type": as_type, "name": name, "input": input, "extra": extra})
-        yield Obs()
+    def start(**kwargs):
+        calls.append(kwargs)
+        cm = MagicMock()
+        cm.__enter__.return_value = Obs()
+        return cm
 
-    monkeypatch.setattr(flo_tracing, "_observe", fake_observe)
+    monkeypatch.setattr(flo_tracing, "_client", lambda: MagicMock(start_as_current_observation=start))
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
     return calls
 
@@ -43,18 +43,19 @@ def test_disabled_without_keys_is_a_plain_call(monkeypatch):
 
 
 def test_records_selected_inputs_and_output(recorder):
-    @flo_tracing.traced("retriever", inputs=("query", "top_k"), output=lambda hits: {"n": len(hits)})
+    @flo_tracing.traced(
+        "retriever", inputs=("query", "top_k"), output=lambda hits: {"hit_count": len(hits), "query": "secret"}
+    )
     def search(collection, query, top_k=5, output_fields=None):
         return [{"distance": 0.9}, {"distance": 0.5}]
 
     assert len(search("docs", "katib", top_k=3, output_fields=["a"])) == 2
     assert recorder == [
         {
-            "type": "retriever",
+            "as_type": "retriever",
             "name": "search",
-            "input": {"query": "katib", "top_k": 3},
-            "extra": {},
-            "output": {"n": 2},
+            "input": {"top_k": 3},
+            "output": {"hit_count": 2},
         }
     ]
 
@@ -80,6 +81,44 @@ def test_mcp_tool_schemas_keep_their_parameters():
         return {t.name: t for t in await server.mcp.list_tools()}
 
     listed = asyncio.run(tools())
-    assert set(listed) == {"search_kubeflow_docs", "search_github_issues", "search_kubeflow_code"}
+    assert set(listed) == {
+        "search_kubeflow_docs",
+        "search_github_issues",
+        "search_kubeflow_code",
+        "list_github_issues",
+        "docs_evidence",
+        "issue_evidence",
+        "code_evidence",
+    }
     params = listed["search_kubeflow_code"].parameters["properties"]
     assert {"query", "top_k", "resource_kind", "repo"} <= set(params)
+
+
+def test_tracing_exports_counts_and_catalog_names_only(recorder):
+    @flo_tracing.traced("tool", inputs=("repo", "state", "query", "page", "filter_expr"))
+    def tool(repo, state="secret", query="secret", page=1, filter_expr="secret"):
+        return MagicMock(structured_content={"citations": [{"url": "secret"}] * 2, "retrieval": {"thread_count": 1}})
+
+    tool("trainer", "secret", "secret", 2, "secret")
+    tool("other/secret")
+    assert "secret" not in repr(recorder)
+    assert recorder[0]["input"] == {"repo": "kubeflow/trainer", "page": 2}
+    assert recorder[1]["input"] == {}
+    assert recorder[0]["output"] == {
+        "thread_count": 1,
+        "citation_count": 2,
+        "source_count": 1,
+        "status": "ok",
+        "gap_count": 0,
+    }
+
+
+def test_exception_details_are_never_passed_to_sdk(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    client = MagicMock()
+    monkeypatch.setattr(flo_tracing, "_client", lambda: client)
+    with pytest.raises(RuntimeError, match="secret"):
+        with flo_tracing.observe_embedding("embed", {"query": "secret"}, model="secret"):
+            raise RuntimeError("secret")
+    client.start_as_current_observation.return_value.__exit__.assert_called_once_with(None, None, None)
+    assert "secret" not in repr(client.mock_calls)

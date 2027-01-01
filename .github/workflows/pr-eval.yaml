@@ -188,7 +188,7 @@ jobs:
 
       - name: Build the MCP image
         if: steps.next.outputs.ok == 'true'
-        run: docker build -t "${{ steps.image.outputs.name }}" -f pr/docs-agent-mcp/mcp-server/Dockerfile pr/docs-agent-mcp/mcp-server
+        run: docker build -t "${{ steps.image.outputs.name }}" -f pr/docs-agent-mcp/mcp-server/Dockerfile pr/docs-agent-mcp
 
       - name: Push the MCP image
         if: steps.next.outputs.ok == 'true'

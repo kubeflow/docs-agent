@@ -14,7 +14,13 @@ mcp:
   config:
     docsCollection: kubeflow_docs
     issuesCollection: issues_rag
+    issuesSearchMode: dense
     codeCollection: code_rag
+    codeCandidates: 20
+    issueCandidates: 20
+    issueMaxThreads: 3
+    issueChunksPerThread: 6
+    issueContextTokens: 2500
     embeddingsUrl: http://embeddings-service-predictor.ml-infra.svc.cluster.local/embed
     # Cross-encoder reranker (deploy/platform/reranker). Empty = no reranking.
     rerankerUrl: http://reranker-service-predictor.ml-infra.svc.cluster.local/rerank
@@ -112,6 +118,7 @@ kagent:
       toolNames:
         - search_kubeflow_docs
         - search_github_issues
+        - list_github_issues
     docsThink:
       name: kubeflow-docs-agent-think
       enabled: true
@@ -121,6 +128,7 @@ kagent:
       toolNames:
         - search_kubeflow_docs
         - search_github_issues
+        - list_github_issues
     debug:
       name: kubeflow-debug-agent
       enabled: true
@@ -130,6 +138,7 @@ kagent:
       toolNames:
         - search_kubeflow_code
         - search_github_issues
+        - list_github_issues
         - search_kubeflow_docs
 
 # End-to-end eval as an Argo CD PostSync hook (staging only). See templates/eval-job.yaml.
@@ -181,6 +190,8 @@ ingest:
     tag: ""
   kfpHost: http://ml-pipeline.kubeflow.svc.cluster.local:8888
   experiment: flo-ingest
+  # Refuse changes to existing triggers during an additive registration.
+  preserveExisting: false
   # cron has six fields, seconds first (UTC). arguments override the pipeline defaults
   # in docs-agent-mcp/pipelines/{kubeflow,issues,code}-pipeline.py.
   schedules:
@@ -200,17 +211,17 @@ ingest:
         exclude_paths: ".github,tests,AGENTS.md"
         base_url: https://github.com/kubeflow/community-distribution/blob/master
         doc_type: distribution
-    # Issues updated in the last day, every six hours (the overlap covers a missed run).
-    # First backfill: ingest_schedule.py run --name issues --set updated_within_hours=0
+    # Resume from each repository checkpoint every six hours, with a one-day overlap.
+    # Missing checkpoints trigger a full scan. Set updated_within_hours=0 for a full audit.
     - name: issues
       pipeline: issues
       cron: "0 0 */6 * * *"
       arguments:
         updated_within_hours: 24
-    # Manifests and Helm charts, weekly.
+    # Check each repository for a changed commit daily.
     - name: code
       pipeline: code
-      cron: "0 0 3 * * 0"
+      cron: "0 0 3 * * *"
       arguments: {}
 
 tests:

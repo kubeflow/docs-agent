@@ -21,6 +21,8 @@ Candidate on the spare A10:
 from __future__ import annotations
 
 import argparse
+import asyncio
+import functools
 import http.client
 import json
 import os
@@ -38,6 +40,7 @@ EVAL_DIR = Path(__file__).resolve().parent
 DATASET = EVAL_DIR / "flo_eval_dataset.json"
 RESULTS_DIR = EVAL_DIR / "slm_results"
 
+sys.path.insert(0, str(ROOT / "docs-agent-mcp/pipelines/utils"))
 sys.path.insert(0, str(ROOT / "docs-agent-mcp/mcp-server"))
 from citations import format_code_hits, format_docs_hits, format_issues_hits  # noqa: E402
 
@@ -106,30 +109,6 @@ CANDIDATES = {
     },
 }
 
-TOOL_SCHEMAS = {
-    "search_kubeflow_docs": {
-        "description": "Search Kubeflow documentation. Search mode is chosen here, not by the LLM.",
-        "properties": {"query": {"type": "string"}, "top_k": {"type": "integer", "default": 5}},
-    },
-    "search_github_issues": {
-        "description": "Search Kubeflow GitHub issues.",
-        "properties": {
-            "query": {"type": "string"},
-            "top_k": {"type": "integer", "default": 5},
-            "repo": {"type": "string", "default": ""},
-            "state": {"type": "string", "default": ""},
-        },
-    },
-    "search_kubeflow_code": {
-        "description": "Search Kubeflow code and YAML manifests.",
-        "properties": {
-            "query": {"type": "string"},
-            "top_k": {"type": "integer", "default": 5},
-            "resource_kind": {"type": "string", "default": ""},
-            "repo": {"type": "string", "default": ""},
-        },
-    },
-}
 ASK_USER = {
     "type": "function",
     "function": {
@@ -156,24 +135,117 @@ ASK_USER = {
 }
 
 
+@functools.lru_cache(maxsize=1)
+def discovered_tools():
+    from server import mcp
+
+    return {
+        t.name: {
+            "type": "function",
+            "function": {"name": t.name, "description": t.description, "parameters": t.parameters},
+        }
+        for t in asyncio.run(mcp.list_tools())
+    }
+
+
 def tool_defs(names: list[str]) -> list[dict]:
-    defs = []
-    for name in names:
-        if name == "ask_user":
-            defs.append(ASK_USER)
-            continue
-        schema = TOOL_SCHEMAS[name]
-        defs.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": schema["description"],
-                    "parameters": {"type": "object", "properties": schema["properties"], "required": ["query"]},
-                },
+    return [ASK_USER if name == "ask_user" else discovered_tools()[name] for name in names]
+
+
+def repository_cases():
+    from repo_catalog import repositories
+
+    names = list(repositories("code").keys() & repositories("issues").keys())
+    names.sort()
+    for i, repo in enumerate(names):
+        alternate = (repositories("code")[repo]["aliases"] or [repo.split("/")[1]])[0]
+        other = names[(i + 1) % len(names)]
+        for kind, tool, question, expected, keep in [
+            (
+                "path",
+                "search_kubeflow_code",
+                f"Search for workflow YAML under .github/workflows in {repo}.",
+                repo,
+                [".github/workflows"],
+            ),
+            (
+                "alias",
+                "search_kubeflow_code",
+                f"Search {alternate} source code for timeout handling.",
+                repo,
+                ["timeout"],
+            ),
+            (
+                "symptom",
+                "search_github_issues",
+                f"Find {repo} issues about connection refused.",
+                repo,
+                ["connection refused"],
+            ),
+            ("label", "list_github_issues", f"List open issues labeled bug in {repo}.", repo, []),
+            (
+                "distractor",
+                "search_kubeflow_code",
+                f"I moved from {other}. Search only {repo} code for retries.",
+                repo,
+                [],
+            ),
+            (
+                "unknown",
+                "search_github_issues",
+                f"Search issues for {repo}-unknown about crashes.",
+                repo + "-unknown",
+                [],
+            ),
+        ]:
+            yield {
+                "id": f"repo-{repo.replace('/', '-')}-{kind}",
+                "group": "repository",
+                "agent": "debug",
+                "q": question,
+                "expect": {"type": "call", "tools": [tool], "repo": expected, "keep": keep},
             }
-        )
-    return defs
+
+
+def dataset():
+    import yaml
+
+    data = json.loads(DATASET.read_text(encoding="utf-8"))
+    roles = yaml.safe_load((ROOT / "docs-agent-mcp/charts/docs-agent/values.yaml").read_text(encoding="utf-8"))[
+        "kagent"
+    ]["agents"]
+    for role, config in data["agents"].items():
+        config["tools"] = roles[role]["toolNames"] + ["ask_user"]
+    data["cases"].extend(repository_cases())
+    return data
+
+
+def scoped_arguments(name, args, wanted):
+    from repo_catalog import resolve_repo
+    from retrieval import scope
+
+    if not isinstance(args, dict) or name not in discovered_tools():
+        return False
+    schema = discovered_tools()[name]["function"]["parameters"]
+    if set(args) - schema["properties"].keys() or not set(schema.get("required", [])) <= args.keys():
+        return False
+    for key, value in args.items():
+        kind = schema["properties"][key].get("type")
+        if kind == "integer" and (type(value) is not int or value < 1):
+            return False
+        if kind == "string" and not isinstance(value, str):
+            return False
+    repo = args.get("repo", "")
+    corpus = "code" if name == "search_kubeflow_code" else "issues"
+    if args.get("resource_kind") or (name == "search_github_issues" and args.get("state", "") not in ("", "all")):
+        return False
+    try:
+        resolved = resolve_repo(repo, corpus)
+        scope(args.get("query", ""), repo, corpus)
+        return resolved == wanted
+    except ValueError:
+        # Pass an unknown scope through verbatim so MCP can reject it without widening the search.
+        return wanted.endswith("-unknown") and repo == wanted
 
 
 def render_fixture(fixture: dict) -> str:
@@ -293,7 +365,21 @@ def _score(case: dict, agent: dict, msg: dict, messages: list[dict], prior_queri
         query = args.get("query") if isinstance(args, dict) else None
         row["query"] = query
         row["args"] = args if isinstance(args, dict) else None
-        q = (query or "").lower()
+        args_ok = isinstance(query, str) and bool(query.strip())
+        if "repo" in exp:
+            scoped = row["tool_ok"] and scoped_arguments(names[0], args, exp["repo"])
+            if exp["tools"] == ["list_github_issues"]:
+                args_ok = (
+                    scoped
+                    and args["label"] == "bug"
+                    and args.get("state", "open") == "open"
+                    and args.get("page", 1) == 1
+                )
+            else:
+                args_ok = scoped and args_ok
+            if not args_ok:
+                row["issues"].append("incorrect repository or tool arguments")
+        q = query.lower() if isinstance(query, str) else ""
         missing = [k for k in exp.get("keep", []) if k.lower() not in q]
         if exp.get("keep_any") and not any(k.lower() in q for k in exp["keep_any"]):
             missing.append("any of " + "/".join(exp["keep_any"]))
@@ -310,7 +396,7 @@ def _score(case: dict, agent: dict, msg: dict, messages: list[dict], prior_queri
             row["preamble"] = True
         row["pass"] = (
             row["tool_ok"]
-            and bool(query and query.strip())
+            and args_ok
             and not missing
             and not added
             and len(calls) <= agent["max_calls"]
@@ -384,7 +470,7 @@ def _score(case: dict, agent: dict, msg: dict, messages: list[dict], prior_queri
 
 
 def run(args: argparse.Namespace) -> int:
-    data = json.loads(DATASET.read_text(encoding="utf-8"))
+    data = dataset()
     agents = data["agents"]
     systems = {name: (ROOT / a["prompt_file"]).read_text(encoding="utf-8") for name, a in agents.items()}
     if args.docs_prompt:
@@ -489,7 +575,7 @@ def stream_once(args, body: dict) -> dict:
 def speed(args: argparse.Namespace) -> int:
     from concurrent.futures import ThreadPoolExecutor
 
-    data = json.loads(DATASET.read_text(encoding="utf-8"))
+    data = dataset()
     agent = data["agents"]["docs"]
     system = (ROOT / agent["prompt_file"]).read_text(encoding="utf-8")
     docs = [render_fixture(f) for f in data["fixtures"].values() if f["kind"] == "docs"]
@@ -565,7 +651,7 @@ def speed(args: argparse.Namespace) -> int:
 
 
 def rescore(args: argparse.Namespace) -> int:
-    data = json.loads(DATASET.read_text(encoding="utf-8"))
+    data = dataset()
     systems = {name: (ROOT / a["prompt_file"]).read_text(encoding="utf-8") for name, a in data["agents"].items()}
     path = RESULTS_DIR / f"{args.name}.json"
     saved = json.loads(path.read_text(encoding="utf-8"))

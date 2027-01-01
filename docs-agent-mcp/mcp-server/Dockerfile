@@ -2,10 +2,11 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-COPY requirements.txt .
+COPY mcp-server/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY citations.py compressor.py embeddings_client.py flo_tracing.py intent_router.py milvus_search.py rag_collections.py reranker_client.py server.py smoke_tools.py .
+COPY pipelines/utils/repo_catalog.py pipelines/utils/repositories.yaml ./
+COPY mcp-server/*.py ./
 
 ENV PORT=8000
 

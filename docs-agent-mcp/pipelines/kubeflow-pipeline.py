@@ -29,15 +29,14 @@ INGEST_IMAGE = os.getenv(
 )
 
 @dsl.component(
-    base_image="docker.io/library/python:3.11-slim",
-    packages_to_install=["requests==2.33.0", "beautifulsoup4==4.15.0"],
+    base_image=INGEST_IMAGE,
+    install_kfp_package=False,
 )
 def download_github_directory(
     repo_owner: str,
     repo_name: str,
     directory_path: str,
     exclude_paths: str,
-    github_token: str,
     github_data: dsl.Output[dsl.Dataset],
 ):
     """Download every .md/.html file under directory_path at the default branch head.
@@ -48,42 +47,15 @@ def download_github_directory(
     """
     import json
     import os
-    import time
-
     import requests
     from bs4 import BeautifulSoup
+    from github_budget import github_get, raw_blob
 
-    token = ""
-    for candidate in (github_token, os.environ.get("Github_Pat"), os.environ.get("GITHUB_TOKEN")):
-        if candidate and str(candidate).strip():
-            token = str(candidate).strip()
-            break
-    if not token:
-        print("WARNING: no github_token or Github_Pat; GitHub allows 60 API requests per hour")
-    headers = {"Authorization": f"token {token}"} if token else {}
+    session = requests.Session()
+    session.headers.update({"Authorization": f"Bearer {os.environ['Github_Pat']}"})
 
     def get(url, **kwargs):
-        last_error = ""
-        for attempt in range(4):
-            try:
-                resp = requests.get(url, headers=headers, timeout=60, **kwargs)
-            except requests.RequestException as exc:
-                last_error = str(exc)
-                time.sleep(2**attempt)
-                continue
-            if resp.status_code == 200:
-                return resp
-            last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
-            if resp.status_code in (403, 429) and resp.headers.get("X-RateLimit-Remaining") == "0":
-                reset = int(resp.headers.get("X-RateLimit-Reset", "0") or 0)
-                wait = min(max(reset - int(time.time()), 30), 600)
-                print(f"GitHub rate limit reached; waiting {wait}s")
-                time.sleep(wait)
-            elif resp.status_code >= 500 or resp.status_code == 429:
-                time.sleep(2**attempt)
-            else:
-                break
-        raise RuntimeError(f"GET {url} failed: {last_error}")
+        return github_get(session, url, **kwargs)
 
     repo_api = f"https://api.github.com/repos/{repo_owner}/{repo_name}"
     branch = get(repo_api).json()["default_branch"]
@@ -108,8 +80,7 @@ def download_github_directory(
 
     with open(github_data.path, "w", encoding="utf-8") as out:
         for path in paths:
-            raw_url = f"https://raw.githubusercontent.com/{repo_owner}/{repo_name}/{commit_sha}/{path}"
-            content = get(raw_url).content.decode("utf-8", errors="replace")
+            content = raw_blob(repo_owner, repo_name, commit_sha, path).decode("utf-8", errors="replace")
             if path.endswith(".html"):
                 content = BeautifulSoup(content, "html.parser").get_text(separator=" ", strip=True)
             record = {
@@ -199,7 +170,6 @@ def github_rag_pipeline(
     directory_path: str = "content/en/docs",
     # Comma-separated paths (files or directories) to skip under directory_path.
     exclude_paths: str = "",
-    github_token: str = "",
     base_url: str = "https://www.kubeflow.org/docs",
     # Empty = infer from the Hugo path (documentation, release, nav, redirect). Set it for
     # other sources, e.g. "distribution" for kubeflow/community-distribution.
@@ -226,7 +196,6 @@ def github_rag_pipeline(
         repo_name=repo_name,
         directory_path=directory_path,
         exclude_paths=exclude_paths,
-        github_token=github_token,
     )
 
     if k8s is not None:

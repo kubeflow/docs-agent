@@ -42,3 +42,21 @@ resource "null_resource" "kfp_standalone" {
 
   depends_on = [kubernetes_namespace.kubeflow]
 }
+
+# Per-repository sync progress only. KFP and manual runs share one writer lock.
+resource "kubernetes_persistent_volume_claim_v1" "ingest_state" {
+  metadata {
+    name      = "flo-ingest-state"
+    namespace = kubernetes_namespace.kubeflow.metadata[0].name
+  }
+  spec {
+    access_modes = ["ReadWriteOnce"]
+    resources {
+      requests = { storage = "1Gi" }
+    }
+  }
+  wait_until_bound = false
+  lifecycle {
+    prevent_destroy = true
+  }
+}
