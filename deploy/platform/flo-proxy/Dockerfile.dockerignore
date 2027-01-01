@@ -1,0 +1,5 @@
+**
+!flo_decision/
+!flo_decision/*.py
+!deploy/platform/flo-proxy/*.py
+**/__pycache__/

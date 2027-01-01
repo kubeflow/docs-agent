@@ -46,6 +46,13 @@ so the upgrade does not delete it.
 Session tokens are enforced (`sessionAuth.enforce: true`) on `/a2a/*` and
 `/api/a2a/*`: a request without a valid token from `POST /api/session` gets a 403.
 
+Both A2A paths serve only `kubeflow-docs-agent`, `kubeflow-docs-agent-think`,
+`kubeflow-debug-agent` and `flo-research` in `namespaces.docsAgent`. Each accepts
+the agent URL with or without a trailing slash and the discovery documents
+`.well-known/agent.json` and `.well-known/agent-card.json`. Research requires
+its own deployment. Internal workers stay off the public gateway even when a
+client has a valid session. Apply this gateway revision before enabling Research.
+
 Tuning examples:
 
 ```bash
