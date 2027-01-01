@@ -7,11 +7,7 @@ REPO="${1:-$(gh repo view --json nameWithOwner -q .nameWithOwner)}"
 
 create_label() {
   local name="$1" color="$2" description="$3"
-  if gh label list --repo "$REPO" --json name -q '.[].name' | grep -Fxq "$name"; then
-    gh label edit "$name" --repo "$REPO" --color "$color" --description "$description" >/dev/null
-  else
-    gh label create "$name" --repo "$REPO" --color "$color" --description "$description" >/dev/null
-  fi
+  gh label create "$name" --repo "$REPO" --color "$color" --description "$description" --force >/dev/null
 }
 
 create_label "kind/bug" "D93F0B" "Something is broken"
