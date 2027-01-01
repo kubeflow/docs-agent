@@ -194,6 +194,126 @@ def _load(collection_name: str) -> None:
         raise RuntimeError(f"Milvus load_collection failed for {collection_name}: {exc}") from exc
 
 
+def _escape_filter_str(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def fetch_chunks(
+    collection_name: str,
+    filter_expr: str,
+    output_fields: list[str],
+    limit: int = 100,
+) -> list[dict]:
+    """Fetch chunks matching a Milvus boolean filter expression."""
+    connect()
+    rows = client.query(
+        collection_name=collection_name,
+        filter=filter_expr,
+        output_fields=output_fields,
+        limit=limit,
+    )
+    return list(rows or [])
+
+
+def expand_adjacent_chunks(
+    collection_name: str,
+    hits: list[dict],
+    output_fields: list[str],
+) -> list[dict]:
+    """Expand hits with adjacent sibling chunks (chunk_index ± 1) within the same heading."""
+    if not hits:
+        return hits
+
+    claimed: set[tuple[str, int]] = set()
+    needed_by_file: dict[str, set[int]] = {}
+
+    for hit in hits:
+        entity = hit.get("entity") or {}
+        fp = entity.get("file_path")
+        idx = entity.get("chunk_index")
+        if isinstance(fp, str) and fp and isinstance(idx, int) and not isinstance(idx, bool):
+            claimed.add((fp, idx))
+
+    for hit in hits:
+        entity = hit.get("entity") or {}
+        fp = entity.get("file_path")
+        idx = entity.get("chunk_index")
+        if not (isinstance(fp, str) and fp and isinstance(idx, int) and not isinstance(idx, bool)):
+            continue
+        for adj in (idx - 1, idx + 1):
+            if adj >= 0 and (fp, adj) not in claimed:
+                needed_by_file.setdefault(fp, set()).add(adj)
+
+    if not needed_by_file:
+        return hits
+
+    clauses = [
+        f'(file_path == "{_escape_filter_str(fp)}" and chunk_index in {sorted(indices)})'
+        for fp, indices in needed_by_file.items()
+    ]
+    filter_expr = " or ".join(clauses)
+
+    required_fields = ["content_text", "file_path", "chunk_index", "section_path"]
+    query_fields = list(dict.fromkeys([*output_fields, *required_fields]))
+
+    try:
+        rows = fetch_chunks(
+            collection_name,
+            filter_expr,
+            query_fields,
+            limit=sum(len(v) for v in needed_by_file.values()),
+        )
+    except Exception as exc:
+        print(f"Adjacent chunk expansion failed for {collection_name}: {exc}")
+        return hits
+
+    fetched: dict[tuple[str, int], dict] = {}
+    for row in rows:
+        data = row.get("entity", row) if isinstance(row, dict) else {}
+        fp = data.get("file_path")
+        idx = data.get("chunk_index")
+        if isinstance(fp, str) and fp and isinstance(idx, int) and not isinstance(idx, bool):
+            fetched[(fp, idx)] = data
+
+    expanded: list[dict] = []
+    for hit in hits:
+        entity = hit.get("entity") or {}
+        fp = entity.get("file_path")
+        idx = entity.get("chunk_index")
+        if not (isinstance(fp, str) and fp and isinstance(idx, int) and not isinstance(idx, bool)):
+            expanded.append(hit)
+            continue
+
+        hit_section = entity.get("section_path")
+
+        def _claim_neighbor(key: tuple[str, int]) -> str | None:
+            row = fetched.get(key)
+            if row is None or key in claimed:
+                return None
+            if hit_section is not None and row.get("section_path") != hit_section:
+                return None
+            text = row.get("content_text", "")
+            if not text:
+                return None
+            claimed.add(key)
+            return text
+
+        prev_text = _claim_neighbor((fp, idx - 1))
+        next_text = _claim_neighbor((fp, idx + 1))
+
+        if prev_text is None and next_text is None:
+            expanded.append(hit)
+            continue
+
+        parts = [p for p in (prev_text, entity.get("content_text", ""), next_text) if p]
+        hit_copy = hit.copy()
+        hit_copy["entity"] = entity.copy()
+        hit_copy["entity"]["content_text"] = "\n\n".join(parts)
+        expanded.append(hit_copy)
+
+    return expanded
+
+
 @flo_tracing.traced(
     "retriever",
     inputs=("query", "top_k"),
