@@ -12,7 +12,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from hugo_ingest import parse_frontmatter, process_html_table
 
@@ -193,18 +193,53 @@ def _strip_hugo_artifacts(text: str) -> str:
     return text
 
 
+def _stash_fenced_blocks(text: str, stash: Callable[[str, str], str]) -> str:
+    """Stash fenced code blocks found with the same rules as parse_canonical_document.
+
+    Scanning lines in document order means a fence of one character inside an open
+    block of the other cannot start or end a block. An unclosed fence runs to the
+    end of the text, as in the parser.
+    """
+    lines = text.split("\n")
+    out: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        fence_match = FENCE_START_RE.match(lines[idx].strip())
+        if not fence_match:
+            out.append(lines[idx])
+            idx += 1
+            continue
+        fence = fence_match.group(1)
+        end = idx + 1
+        while end < len(lines):
+            closing = lines[end].strip()
+            if len(closing) >= len(fence) and set(closing) == {fence[0]}:
+                break
+            end += 1
+        out.append(stash("FENCE", "\n".join(lines[idx : end + 1])))
+        idx = end + 1
+    return "\n".join(out)
+
+
 def _stash_for_html(text: str) -> str:
     """Protect code and tables before HTML parsing (see hugo_ingest ordering)."""
     stashes: dict[str, str] = {}
+    # Keys must not occur in the input, or restoring could replace literal text
+    # that looks like a key (e.g. `%%FENCE0%%` written in the docs).
+    marker = "%%"
+    while marker in text:
+        marker += "%"
 
-    def stash(prefix: str, match: re.Match[str]) -> str:
-        key = f"%%{prefix}{len(stashes)}%%"
-        stashes[key] = match.group(0)
+    def stash(prefix: str, value: str) -> str:
+        key = f"{marker}{prefix}{len(stashes)}{marker}"
+        stashes[key] = value
         return key
 
-    text = re.sub(r"```.*?```", lambda m: stash("FENCE", m), text, flags=re.DOTALL)
-    text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m), text)
-    text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m), text)
+    # html.parser strips tag-like text (e.g. `a<b and c>d`) from unprotected fences.
+    text = _stash_fenced_blocks(text, stash)
+    text = re.sub(r"```.*?```", lambda m: stash("FENCE", m.group(0)), text, flags=re.DOTALL)
+    text = re.sub(r"`[^`\n]+`", lambda m: stash("CODE", m.group(0)), text)
+    text = re.sub(r"(?:\|.*\|[\r\n]+)+", lambda m: stash("GFM", m.group(0)), text)
 
     if "<table" in text:
         text = process_html_table(text)
@@ -217,7 +252,9 @@ def _stash_for_html(text: str) -> str:
         soup = BeautifulSoup(text, "html.parser")
         text = soup.get_text(separator="\n", strip=False)
 
-    for key, value in stashes.items():
+    # Later stashes can contain earlier placeholders (inline code inside a table),
+    # so restore newest first.
+    for key, value in reversed(stashes.items()):
         text = text.replace(key, value)
     return text
 
