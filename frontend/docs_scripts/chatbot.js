@@ -478,6 +478,10 @@ function formatChatMarkdown(text, isStreaming = false) {
     return formatted;
 }
 
+function resolveStoredPersona(storedValue) {
+    return storedValue === 'debug' ? 'debug' : 'docs';
+}
+
 function createSSEFrameParser() {
     let buffer = '';
     let finished = false;
@@ -1669,6 +1673,14 @@ document.addEventListener('DOMContentLoaded', async function () {
     // Load chats from storage and initialize
     loadChatsFromStorage();
 
+    // Restore saved persona preference before rendering the welcome message
+    try {
+        currentPersona = resolveStoredPersona(localStorage.getItem('chatbot_current_persona'));
+    } catch (error) {
+        currentPersona = 'docs';
+    }
+    applyPersonaUI(currentPersona);
+
     // Load theme state
     if (localStorage.getItem('chatbot_dark_theme') === 'enabled') {
         if (chatbotContainer) chatbotContainer.classList.add('dark-theme');
@@ -1847,13 +1859,7 @@ document.addEventListener('DOMContentLoaded', async function () {
     });
 
     // Persona Switch Logic
-    function selectPersona(persona) {
-        if (persona !== 'docs' && persona !== 'debug') return;
-        if (currentPersona === persona) return;
-
-        currentPersona = persona;
-        localStorage.setItem('chatbot_current_persona', persona);
-
+    function applyPersonaUI(persona) {
         // Update pill-based selector active state
         [personaOptionDocs, personaOptionDebug].forEach(el => {
             if (!el) return;
@@ -1888,9 +1894,16 @@ document.addEventListener('DOMContentLoaded', async function () {
                 : `<span class="mascot-badge docs-badge"><svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg> Flo AI Companion</span>`;
         }
 
-
-
         updateThinkToggle();
+    }
+
+    function selectPersona(persona) {
+        if (persona !== 'docs' && persona !== 'debug') return;
+        if (currentPersona === persona) return;
+
+        currentPersona = persona;
+        localStorage.setItem('chatbot_current_persona', persona);
+        applyPersonaUI(persona);
 
         // Start fresh session for the new persona
         startNewChat();
