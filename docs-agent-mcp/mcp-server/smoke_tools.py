@@ -105,7 +105,7 @@ def tools_call(headers: dict[str, str], name: str, arguments: dict) -> str:
     text = "\n".join(text_parts).strip()
     if not text:
         raise RuntimeError(f"tools/call {name} returned empty text")
-    if text.startswith("Search failed:"):
+    if text.startswith(("Search failed:", "Search rejected:")):
         raise RuntimeError(text)
     return text
 
