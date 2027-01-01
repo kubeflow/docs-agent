@@ -151,14 +151,21 @@ def case_state(row: dict) -> dict:
     }
 
 
-def case_score(state: dict) -> tuple:
+def judge_failed(state: dict) -> bool:
+    """The judge was called but gave no usable verdict (timeout, unparseable reply)."""
+    return state["grounded"] is not None and state["grounded"] not in GROUNDED_RANK
+
+
+def case_score(state: dict, with_grounded: bool = True) -> tuple:
     """Higher is better: no error, then routing, then query fidelity, then groundedness."""
-    return (
+    score = (
         not state["error"],
         state["routing"],
         state["fidelity"] is not False,
-        GROUNDED_RANK.get(state["grounded"] or "", -1),
     )
+    if with_grounded:
+        score += (GROUNDED_RANK.get(state["grounded"] or "", -1),)
+    return score
 
 
 def compare(base_rows: list[dict], pr_rows: list[dict]) -> dict:
@@ -168,7 +175,9 @@ def compare(base_rows: list[dict], pr_rows: list[dict]) -> dict:
     for cid in pr:
         if cid not in base:
             continue
-        b, p = case_score(base[cid]), case_score(pr[cid])
+        # A failed judge call is not evidence either way, so compare without groundedness.
+        with_grounded = not (judge_failed(base[cid]) or judge_failed(pr[cid]))
+        b, p = case_score(base[cid], with_grounded), case_score(pr[cid], with_grounded)
         if p < b:
             worse.append(cid)
         elif p > b:
@@ -221,6 +230,7 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
         ("Grounded (judge)", "grounded"),
         ("Answers the question (judge)", "answers"),
         ("Errors", "errors"),
+        ("Judge errors", "judge_errors"),
         ("Latency p50 (s)", "latency_p50_s"),
         ("Latency p95 (s)", "latency_p95_s"),
     ]
@@ -237,7 +247,9 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
     gates = ps["gates"]
     lines += [
         "",
-        f"**Gates** (routing ≥ {gates['min_routing']}, grounded ≥ {gates['min_grounded']}, no errors): "
+        f"**Gates** (routing ≥ {gates['min_routing']}, grounded ≥ {gates['min_grounded']}, no errors"
+        + (f", judge errors ≤ {gates['max_judge_errors']:.0%} of judge calls" if "max_judge_errors" in gates else "")
+        + "): "
         + ("✅ pass" if ps["passed"] else "❌ fail"),
         "",
         f"**{len(diff['worse'])} case(s) got worse, {len(diff['better'])} got better** out of {ps['cases']}."
