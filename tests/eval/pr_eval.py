@@ -32,6 +32,12 @@ Environment (besides staging_eval's):
                              the labels then stay until removed by hand or by the
                              /eval workflow after 3 hours.
   EVAL_LABEL                 default eval
+  REPEAT_MAIN                "1" runs main a second time, after the PR, and marks the cases
+                             whose verdict changed between the two runs of main (default off).
+                             It is not recorded as a Langfuse experiment; the agents still
+                             send their own traces
+  JOB_TIMEOUT                the Job's activeDeadlineSeconds (default 5400); a second run of
+                             main still going 15 minutes before it is dropped
   LANGFUSE_UI_URL            public Langfuse URL used in links
 """
 
@@ -43,6 +49,7 @@ import re
 import signal
 import ssl
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -61,6 +68,11 @@ READY_TIMEOUT = int(os.getenv("READY_TIMEOUT", "1200"))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 EVAL_LABEL = os.getenv("EVAL_LABEL", "eval")
 LANGFUSE_UI = os.getenv("LANGFUSE_UI_URL", "").rstrip("/")
+REPEAT_MAIN = os.getenv("REPEAT_MAIN", "") == "1"
+JOB_TIMEOUT = int(os.getenv("JOB_TIMEOUT", "5400"))
+# Kept free at the end of the Job, to post the report and for the Pod startup before STARTED.
+REPORT_RESERVE = 900
+STARTED = time.time()
 MARKER = "<!-- flo-pr-eval -->"
 
 GROUNDED_RANK = {"yes": 2, "partial": 1, "no": 0}
@@ -136,6 +148,21 @@ def baseline_revision() -> str:
         return ""
 
 
+def baseline_snapshot() -> dict | None:
+    """What staging runs (uid, generation and image per Deployment), or None if that is not settled."""
+    try:
+        items = kube_get(f"/apis/apps/v1/namespaces/{BASELINE_NS}/deployments")["items"]
+        by_name = {d["metadata"]["name"]: d for d in items}
+        deployments = [by_name[name] for name in (MCP_DEPLOYMENT, *se.AGENTS.values())]
+        if not all(rolled_out(d) for d in deployments):
+            return None
+        meta = [d["metadata"] for d in deployments]
+        return {m["name"]: (m["uid"], m["generation"], image_tag(d)) for m, d in zip(meta, deployments, strict=True)}
+    except Exception as e:  # only the optional second run needs this
+        print(f"warn: cannot read the staging Deployments: {e}", file=sys.stderr)
+        return None
+
+
 # ----- Comparison ----------------------------------------------------------------------
 
 
@@ -176,6 +203,18 @@ def compare(base_rows: list[dict], pr_rows: list[dict]) -> dict:
     return {"base": base, "pr": pr, "worse": worse, "better": better}
 
 
+def unstable_cases(first_rows: list[dict], second_rows: list[dict]) -> set[str]:
+    """Cases that scored differently in two runs of main. Without an answer or a valid verdict there is no score."""
+    diff = compare(first_rows, second_rows)
+
+    def scored(cid: str) -> bool:
+        states = (diff["base"][cid], diff["pr"][cid])
+        # None: a case the judge does not grade, compared on routing only.
+        return all(not s["error"] and s["grounded"] in (None, *GROUNDED_RANK) for s in states)
+
+    return {cid for cid in diff["worse"] + diff["better"] if scored(cid)}
+
+
 def fmt(v, digits=2) -> str:
     return "–" if v is None else f"{v:.{digits}f}" if isinstance(v, float) else str(v)
 
@@ -212,9 +251,12 @@ def trace_link(recorded: dict, cid: str, project_id: str, label: str = "trace") 
     return f"[{label}]({LANGFUSE_UI}/project/{project_id}/traces/{trace})"
 
 
-def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id: str) -> str:
+def render(
+    pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id: str, repeat: dict | None = None
+) -> str:
     bs, ps = base["summary"], cand["summary"]
     diff = compare(base["rows"], cand["rows"])
+    unstable = unstable_cases(base["rows"], repeat["rows"]) if repeat else set()
     metrics = [
         ("Tool routing", "routing"),
         ("Query fidelity", "query_fidelity"),
@@ -248,6 +290,13 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
             else ""
         ),
     ]
+    if repeat:
+        rs = repeat["summary"]
+        lines += [
+            "",
+            f"**main vs main:** {len(unstable)} case(s) changed between two runs of main"
+            f" (grounded {fmt(bs.get('grounded'))} and {fmt(rs.get('grounded'))}). They are marked ⚠️ if listed below.",
+        ]
     for title, ids in (("Got worse", diff["worse"]), ("Got better", diff["better"])):
         if not ids:
             continue
@@ -269,7 +318,8 @@ def render(pr: str, head: str, base_rev: str, base: dict, cand: dict, project_id
                 )
                 if t
             )
-            lines.append(f"| `{cid}` | {describe(b)} | {describe(p)} | {reason} | {traces} |")
+            mark = " ⚠️" if cid in unstable else ""
+            lines.append(f"| `{cid}`{mark} | {describe(b)} | {describe(p)} | {reason} | {traces} |")
         lines += ["", "</details>"]
     links = []
     if LANGFUSE_UI and project_id and (cand.get("recorded") or {}).get("dataset_id"):
@@ -327,6 +377,43 @@ def langfuse_project_id() -> str:
         return ""
 
 
+def repeat_main(base_rev: str, before: dict | None) -> dict | None:
+    """A second run of main, or None. Nothing that happens here may cost the finished report.
+
+    All of it runs in a daemon thread. This one only waits, until the cutoff or until SIGTERM
+    (the Job deadline), which from here on sets a flag instead of raising: the report still has
+    to be posted. The result only counts when staging is still the deployment the first run
+    measured (before, from baseline_snapshot()).
+    """
+    if not REPEAT_MAIN:
+        return None
+    stop_at = STARTED + JOB_TIMEOUT - REPORT_RESERVE
+    terminated, result = [], {}
+    signal.signal(signal.SIGTERM, lambda *_: terminated.append(True))
+
+    def run():
+        try:
+            if before is None or baseline_snapshot() != before:
+                print("warn: staging changed or is rolling out, main not repeated", file=sys.stderr)
+                return
+            second = se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main repeat ", stop_at=stop_at)
+            if baseline_snapshot() == before:
+                result["run"] = second
+            else:
+                print("warn: staging changed during the second run of main, not compared", file=sys.stderr)
+        except Exception as e:
+            print(f"warn: second run of main failed: {e}", file=sys.stderr)
+
+    worker = threading.Thread(target=run, daemon=True)
+    if time.time() < stop_at:
+        worker.start()
+    while worker.is_alive() and not terminated and time.time() < stop_at:
+        worker.join(1)
+    if "run" not in result:
+        print("warn: no second run of main to compare", file=sys.stderr)
+    return result.get("run")
+
+
 # ----- Main ----------------------------------------------------------------------------
 
 
@@ -342,9 +429,12 @@ def main() -> int:
         base_rev = baseline_revision()
         # Recorded apart from the post-merge staging runs that promotions are judged on.
         se.ENVIRONMENT, se.PUBLIC_TRACES = "pr-eval", True
+        before = baseline_snapshot() if REPEAT_MAIN else None
         base = se.evaluate(BASELINE_NS, base_rev, run_prefix=f"pr-{PR_NUMBER} main ")
         cand = se.evaluate(PREVIEW_NS, HEAD_SHA, run_prefix=f"pr-{PR_NUMBER} ")
-        comment(render(PR_NUMBER, HEAD_SHA, base_rev, base, cand, langfuse_project_id()))
+        project_id = langfuse_project_id()
+        repeat = repeat_main(base_rev, before)  # last: everything the report needs is ready
+        comment(render(PR_NUMBER, HEAD_SHA, base_rev, base, cand, project_id, repeat))
         return 0
     except (Exception, SystemExit) as e:
         traceback.print_exc()
