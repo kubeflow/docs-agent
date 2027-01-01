@@ -90,8 +90,71 @@ STOP_WORDS = {
     "they",
 }
 
-# Regex to detect fenced code blocks (```...```)
-CODE_BLOCK_RE = re.compile(r"(```[a-zA-Z0-9_\-\.]*\n[\s\S]*?\n```)", re.MULTILINE)
+# CommonMark fenced code block opener (``` or ~~~, optionally indented).
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})")
+
+# List item marker, used to find the content column of the container holding a fence.
+_LIST_ITEM_RE = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
+
+
+def _container_column(lines: list[str], index: int, open_indent: int) -> int:
+    """Return the content column of the list container holding an opener.
+
+    Scans back over the block holding the opener, including continuation lines
+    and blank lines, to the nearest list item the whole block reaches. A less
+    indented line above means the block left the list there, so the fence is a
+    document-level block with a container column of 0.
+    """
+    min_indent = open_indent
+    for line in reversed(lines[:index]):
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent >= min_indent:
+            continue
+        match = _LIST_ITEM_RE.match(line)
+        if match and match.end() <= min_indent:
+            return match.end()
+        min_indent = indent
+    return 0
+
+
+def _fence_spans(text: str) -> list[tuple[int, int]]:
+    """Return (start, end) spans of fenced code blocks, including their info strings."""
+    spans: list[tuple[int, int]] = []
+    lines = text.splitlines(keepends=True)
+    open_char = ""
+    open_len = 0
+    container = 0
+    start = 0
+    pos = 0
+    for index, line in enumerate(lines):
+        line_start = pos
+        pos += len(line)
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if not open_char:
+            match = _FENCE_OPEN_RE.match(line)
+            if not match:
+                continue
+            fence = match.group("fence")
+            # A backtick fence info string may not contain backticks, so an
+            # inline ```code``` line is not an opener (CommonMark 4.5).
+            if fence[0] == "`" and "`" in line[match.end() :]:
+                continue
+            open_char, open_len, start = fence[0], len(fence), line_start
+            container = _container_column(lines, index, indent)
+            continue
+        # A closing fence uses the opening character, at least as many times,
+        # and is not indented more than three spaces beyond the container's
+        # content column. A fence opened at document level only closes within
+        # three spaces, however far the opener itself is indented, while a fence
+        # inside a list item closes up to three spaces past the item's column.
+        if stripped and len(stripped) >= open_len and set(stripped) == {open_char} and indent <= container + 3:
+            spans.append((start, pos))
+            open_char = ""
+    return spans
+
 
 # Sentence boundary regex
 SENTENCE_SPLIT_RE = re.compile(r'(?<=[.?!])\s+(?=[A-Z0-9"`\'])')
@@ -120,6 +183,29 @@ def _logical_lines(para: str) -> list[str]:
     return out
 
 
+def _strip_block_indent(segment: str) -> str:
+    """Drop the opener's indentation from every line so opener and closer match.
+
+    Fenced blocks indented under a list item keep that indentation on every line.
+    Removing it from all lines keeps the closer aligned with the opener and keeps
+    the code lines' indentation relative to the fence.
+    """
+    lines = segment.splitlines(keepends=True)
+    if not lines:
+        return segment
+    first = lines[0]
+    indent = len(first) - len(first.lstrip())
+    if indent == 0:
+        return segment
+    out: list[str] = []
+    for line in lines:
+        removed = 0
+        while removed < indent and removed < len(line) and line[removed] in " \t":
+            removed += 1
+        out.append(line[removed:])
+    return "".join(out)
+
+
 def _split_into_blocks(text: str) -> list[str]:
     """Split text into atomic blocks (fenced code blocks, tables, list items, sentences)."""
     if not text:
@@ -128,11 +214,10 @@ def _split_into_blocks(text: str) -> list[str]:
     # 1. Separate code blocks from non-code text
     segments: list[tuple[bool, str]] = []
     last_end = 0
-    for match in CODE_BLOCK_RE.finditer(text):
-        start, end = match.span()
+    for start, end in _fence_spans(text):
         if start > last_end:
             segments.append((False, text[last_end:start]))
-        segments.append((True, match.group(0)))
+        segments.append((True, text[start:end]))
         last_end = end
     if last_end < len(text):
         segments.append((False, text[last_end:]))
@@ -140,7 +225,7 @@ def _split_into_blocks(text: str) -> list[str]:
     blocks: list[str] = []
     for is_code, segment in segments:
         if is_code:
-            stripped = segment.strip()
+            stripped = _strip_block_indent(segment).strip()
             if stripped:
                 blocks.append(stripped)
             continue
@@ -311,7 +396,7 @@ def compress_hits(query: str, hits: list[dict], max_chars: int) -> list[dict]:
         surplus_budget = max(0, allocated_budget - used_chars)
 
         parts = [b["text"] for b in selected]
-        combined_text = "\n\n".join(parts) if any(p.startswith("```") for p in parts) else " ".join(parts)
+        combined_text = "\n\n".join(parts) if any(p.startswith(("```", "~~~")) for p in parts) else " ".join(parts)
 
         hit_copy = hit.copy()
         hit_copy["entity"] = hit_copy["entity"].copy()
