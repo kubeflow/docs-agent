@@ -35,6 +35,15 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 # match as a shorter `~~~` fence with language `~`.
 FENCE_START_RE = re.compile(r"^(?!`+[^`]+`)(`{3,}(?!`)|~{3,}(?!~))(?![ \t]*\|)[ \t]*([^\s{]*).*$")
 GFM_TABLE_ROW_RE = re.compile(r"^\s*\|")
+# Converted HTML tables (process_html_table) can put a multi-line fenced code
+# block in a cell, so one table row spans many lines: "| ```python", the code,
+# then "``` | ```python" ... "``` |". A cell fence opens only when a cell starts
+# with a fence marker and the line ends after its info string; it closes only on
+# a line that starts with a matching marker followed by a cell separator.
+CELL_FENCE_OPEN_RE = re.compile(r"\|[ \t]*(`{3,}|~{3,})[^`~|]*$")
+# A GFM delimiter row such as "| --- | :-: |". A table row followed by one of
+# these starts a new table, which no open cell can continue into.
+GFM_DELIMITER_ROW_RE = re.compile(r"^\s*\|\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 ALERT_RE = re.compile(
     r"\{\{%\s*alert\b[^%]*%\}\}(.*?)\{\{%\s*/alert\s*%\}\}",
     re.DOTALL | re.IGNORECASE,
@@ -250,17 +259,100 @@ def _flush_prose(
     buffer.clear()
 
 
+def _cell_fence_opener(line: str) -> str | None:
+    """Return the fence marker opened by the last cell of ``line``, if any."""
+    match = CELL_FENCE_OPEN_RE.search(line.rstrip())
+    return match.group(1) if match else None
+
+
+def _cell_fence_close_rest(line: str, marker: str) -> str | None:
+    """If ``line`` closes a cell fence opened by ``marker``, return the text after its ``|``.
+
+    The closer must use the same fence character, at least as many times as the
+    opener, followed by a cell separator, so an unrelated fence elsewhere in the
+    document is never taken as the end of the row.
+    """
+    char = re.escape(marker[0])
+    match = re.match(rf"^\s*{char}{{{len(marker)},}}(?!{char})[ \t]*\|(.*)$", line)
+    return match.group(1) if match else None
+
+def _collect_table_row(lines: Sequence[str], idx: int) -> tuple[str, int]:
+    """Return one table row starting at ``idx`` and the index after it.
+
+    A row whose last cell opens a fenced code block continues, with blank lines
+    and indentation kept, until a matching closer followed by ``|``. If no valid
+    closer is found, the row is kept to its first line so a stray fence marker
+    cannot swallow the rest of the document.
+
+    A later table row that opens a fenced cell with the same fence character
+    and at least as many characters always ends the search, so an unclosed cell
+    cannot borrow a later table's closer.
+
+       A ``|`` row followed by a ``| --- |`` delimiter row may be the start of a new
+    table or table-shaped text inside this cell. The search continues past it,
+    but from then on it stops at any row that opens a fenced cell with the same
+    fence character, whatever its length. A table-shaped example inside a
+    closed cell, blank lines included, therefore stays in the row, while a
+    shorter opener in a later table followed by a longer closer is still not
+    borrowed. Delimiter-shaped lines such as ``---|---`` and other row-shaped
+    text stay part of the cell, as CommonMark nesting allows.
+    """
+    first = lines[idx].rstrip()
+    marker = _cell_fence_opener(first)
+    if marker is None:
+        return first, idx + 1
+    row_lines = [first]
+    end = idx + 1
+    after_table_start = False
+    while end < len(lines):
+        line = lines[end].rstrip()
+        if GFM_TABLE_ROW_RE.match(line):
+            if end + 1 < len(lines) and GFM_DELIMITER_ROW_RE.match(lines[end + 1]):
+                # Either a new table or table-shaped text inside this cell.
+                # Keep going, but apply the stricter checks from here on.
+                after_table_start = True
+            inner = _cell_fence_opener(line)
+            if inner is not None and inner[0] == marker[0]:
+                if after_table_start or len(inner) >= len(marker):
+                    break
+        
+        row_lines.append(line)
+        end += 1
+        rest = _cell_fence_close_rest(line, marker)
+        if rest is None:
+            continue
+        marker = _cell_fence_opener("|" + rest)
+        if marker is None:
+            return "\n".join(row_lines), end
+    return first, idx + 1
+
+
 def _parse_gfm_table(lines: Sequence[str], start: int) -> tuple[list[str], int]:
-    table_lines: list[str] = []
+    """Collect table rows starting at ``start``; a row may span several lines."""
+    table_rows: list[str] = []
     idx = start
     while idx < len(lines) and GFM_TABLE_ROW_RE.match(lines[idx]):
-        table_lines.append(lines[idx].rstrip())
-        idx += 1
-    return table_lines, idx
+        row, idx = _collect_table_row(lines, idx)
+        table_rows.append(row)
+    return table_rows, idx
+
+
+def _logical_table_rows(table_text: str) -> list[str]:
+    """Split table text into rows, keeping multi-line rows with fenced code whole."""
+    lines = table_text.splitlines()
+    rows: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        if not lines[idx].strip():
+            idx += 1
+            continue
+        row, idx = _collect_table_row(lines, idx)
+        rows.append(row)
+    return rows
 
 
 def _table_header_and_rows(table_text: str) -> tuple[str, str, list[str]]:
-    rows = [line for line in table_text.splitlines() if line.strip()]
+    rows = _logical_table_rows(table_text)
     if not rows:
         return "", "", []
     header = rows[0]
