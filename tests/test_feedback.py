@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -64,12 +65,74 @@ class TestPickTrace:
     def test_turn_indexes_in_chat_order(self):
         assert [feedback.pick_trace(self.OBS, i) for i in range(3)] == ["t1", "t2", "t3"]
 
-    def test_latest_when_turn_missing_or_out_of_range(self):
+    def test_only_an_omitted_turn_means_latest(self):
         assert feedback.pick_trace(self.OBS, None) == "t3"
-        assert feedback.pick_trace(self.OBS, 9) == "t3"
+        assert feedback.pick_trace(self.OBS, 3) is None
+        assert feedback.pick_trace(self.OBS, 9) is None
 
     def test_no_traces(self):
         assert feedback.pick_trace([], 0) is None
+
+
+@pytest.fixture
+def recording(monkeypatch):
+    lf, sleep = Mock(), Mock()
+    monkeypatch.setattr(feedback, "_lf", lf)
+    monkeypatch.setattr(feedback.time, "sleep", sleep)
+    return lf, sleep
+
+
+@pytest.mark.parametrize(("turn", "expected"), [(0, "first"), (None, "second")])
+def test_record_available_turn_without_retry(recording, turn, expected):
+    lf, sleep = recording
+    lf.return_value = {
+        "data": [{"traceId": "second", "startTime": "10:01"}, {"traceId": "first", "startTime": "10:00"}]
+    }
+    fb = feedback.parse(_body(turn=turn))
+
+    assert feedback.record(fb) == expected
+    sleep.assert_not_called()
+    assert lf.call_count == 2
+    lf.assert_called_with("POST", "/scores", feedback.score_body(fb, expected))
+
+
+def test_record_waits_for_requested_turn(recording):
+    lf, sleep = recording
+    first = {"traceId": "first", "startTime": "10:00"}
+    second = {"traceId": "second", "startTime": "10:01"}
+    lf.side_effect = [{"data": [first]}, {"data": [second, first]}, {}]
+    fb = feedback.parse(_body(turn=1, value="down"))
+
+    assert feedback.record(fb) == "second"
+    sleep.assert_called_once_with(2)
+    assert [c.args[:2] for c in lf.call_args_list] == [
+        ("GET", "/v2/observations"),
+        ("GET", "/v2/observations"),
+        ("POST", "/scores"),
+    ]
+    lf.assert_called_with("POST", "/scores", feedback.score_body(fb, "second"))
+
+
+def test_record_keeps_pending_vote_on_session_after_retries(recording):
+    lf, sleep = recording
+    lf.return_value = {"data": [{"traceId": "first", "startTime": "10:00"}]}
+    fb = feedback.parse(_body(turn=1, value="down", comment="wrong SDK"))
+
+    assert feedback.record(fb) is None
+    assert sleep.call_args_list == [call(2), call(2)]
+    assert [c.args[0] for c in lf.call_args_list] == ["GET", "GET", "GET", "POST"]
+    lf.assert_called_with("POST", "/scores", feedback.score_body(fb, None))
+    assert lf.call_args.args[2]["metadata"]["turn"] == 1
+
+
+def test_record_does_not_index_a_partial_session(recording):
+    lf, sleep = recording
+    lf.return_value = {"data": [{"traceId": "newest"}], "meta": {"cursor": "older"}}
+    fb = feedback.parse(_body(turn=0))
+
+    assert feedback.record(fb) is None
+    sleep.assert_not_called()
+    lf.assert_called_with("POST", "/scores", feedback.score_body(fb, None))
 
 
 class TestScoreBody:

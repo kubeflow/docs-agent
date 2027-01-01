@@ -135,7 +135,7 @@ def thumbs_down(since: dt.datetime) -> list[dict]:
             name="user_feedback",
             dataType="BOOLEAN",
             value="false",
-            fields="core,subject,details",
+            fields="subject,details",
             limit=100,
             cursor=cursor,
         )
@@ -145,8 +145,12 @@ def thumbs_down(since: dt.datetime) -> list[dict]:
                 continue
             subject = s.get("subject") or {}
             trace = subject.get("id") if subject.get("kind") == "trace" else None
-            if subject.get("kind") == "session":  # vote arrived before the trace; use the session's latest
-                trace = trace_for_session(subject.get("id", ""), wait_s=0)
+            if subject.get("kind") == "session" and subject.get("id"):
+                turn = (s.get("metadata") or {}).get("turn")
+                if turn is None:
+                    trace = trace_for_session(subject["id"], wait_s=0)
+                elif isinstance(turn, int) and not isinstance(turn, bool) and 0 <= turn < 1000:
+                    trace = trace_for_turn(subject["id"], turn)
             if trace:
                 out.append({"trace_id": trace, "comment": s.get("comment") or "", "at": at})
         cursor = (page.get("meta") or {}).get("cursor")
@@ -167,6 +171,25 @@ def recent_traces(n: int) -> list[str]:
             seen.add(o["traceId"])
             out.append(o["traceId"])
     return out[:n]
+
+
+def trace_for_turn(session_id: str, turn: int) -> str | None:
+    """Resolve a pending widget vote using the gateway's first-seen trace order."""
+    first_seen: dict[str, str] = {}
+    cursor = None
+    for _ in range(50):
+        page = lf_get(
+            "/v2/observations", type="AGENT", sessionId=session_id, fields="core,basic", limit=100, cursor=cursor
+        )
+        for obs in page.get("data", []):
+            trace, start = obs.get("traceId"), obs.get("startTime") or ""
+            if trace and (trace not in first_seen or start < first_seen[trace]):
+                first_seen[trace] = start
+        cursor = (page.get("meta") or {}).get("cursor")
+        if not cursor:
+            ordered = sorted(first_seen, key=first_seen.__getitem__)
+            return ordered[turn] if turn < len(ordered) else None
+    return None  # Never guess a turn from a truncated session.
 
 
 def trace_for_session(session_id: str, wait_s: int = 90) -> str | None:

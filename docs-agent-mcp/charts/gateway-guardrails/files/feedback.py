@@ -74,9 +74,9 @@ def pick_trace(observations: list[dict], turn: int | None) -> str | None:
     ordered = [t for t, _ in sorted(first_seen.items(), key=lambda kv: kv[1])]
     if not ordered:
         return None
-    if turn is None or turn >= len(ordered):
+    if turn is None:
         return ordered[-1]
-    return ordered[turn]
+    return ordered[turn] if 0 <= turn < len(ordered) else None
 
 
 def score_body(fb: dict, trace_id: str | None) -> dict:
@@ -102,6 +102,10 @@ def record(fb: dict) -> str | None:
     trace_id = None
     for attempt in range(3):  # traces arrive a few seconds after the answer
         obs = _lf("GET", "/v2/observations", type="AGENT", sessionId=fb["contextId"], fields="core,basic", limit=100)
+        # An index into one page is not a session turn. Let offline triage
+        # read the full history rather than paginating on the request path.
+        if fb["turn"] is not None and (obs.get("meta") or {}).get("cursor"):
+            break
         trace_id = pick_trace(obs.get("data", []), fb["turn"])
         if trace_id or attempt == 2:
             break
