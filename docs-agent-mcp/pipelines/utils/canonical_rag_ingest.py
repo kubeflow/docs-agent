@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
+from urllib.parse import urljoin
 
 from hugo_ingest import parse_frontmatter, process_html_table
 
@@ -611,9 +612,10 @@ def build_citation_url(file_path: str, base_url: str) -> str:
         docs_index = path_parts.index("docs")
         url_path = "/".join(path_parts[docs_index + 1 :])
         url_path = os.path.splitext(url_path)[0]
-        if url_path.endswith("/_index"):
-            url_path = url_path[: -len("/_index")]
-        citation_url = f"{base_url.rstrip('/')}/{url_path}"
+        # Hugo serves _index.md and index.md at their directory's URL.
+        if os.path.basename(url_path) in ("_index", "index"):
+            url_path = os.path.dirname(url_path)
+        citation_url = f"{base_url.rstrip('/')}/{url_path}".rstrip("/")
     else:
         citation_url = f"{base_url.rstrip('/')}/{file_path}"
     return citation_url[:1024]
@@ -764,7 +766,8 @@ def build_milvus_records(
 
     citation_url = build_citation_url(file_path, base_url)
     if doc_type == "redirect" and frontmatter.get("manualLink"):
-        citation_url = str(frontmatter["manualLink"])[:1024]
+        # manualLink may be site-relative ("/events/").
+        citation_url = urljoin(base_url, str(frontmatter["manualLink"]).strip())[:1024]
 
     # Plain READMEs have no frontmatter title: use the first top-level heading.
     title = parsed.title
