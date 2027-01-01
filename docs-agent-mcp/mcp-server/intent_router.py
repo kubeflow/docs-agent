@@ -48,6 +48,7 @@ class RetrievalPlan:
     filter_expr: str = ""
     rerank_by_release_date: bool = False
     prefer_version_match: bool = False
+    boost_version_match: bool = False
     # Also run an unfiltered hybrid search and keep some of its hits. A "latest" question
     # is often about a component ("is X in the latest release?"), and the release notes
     # alone do not answer it.
@@ -75,6 +76,7 @@ def downgrade_plan_for_collection(
                 filter_expr="",
                 rerank_by_release_date=False,
                 prefer_version_match=False,
+                boost_version_match=False,
                 candidate_depth=None,
             )
         return plan
@@ -85,6 +87,7 @@ def downgrade_plan_for_collection(
             filter_expr="",
             rerank_by_release_date=False,
             prefer_version_match=False,
+            boost_version_match=False,
             add_general_hits=False,
         )
 
@@ -126,13 +129,23 @@ def pick_search_plan(query: str) -> RetrievalPlan:
             add_general_hits=True,
         )
 
-    # Exact version, dotted config key, or error wording — keyword search.
-    if VERSION_NUMBER.search(query) or DOTTED_CONFIG_KEY.search(query) or ERROR_WORDS.search(query):
+    # Dotted config key or error wording — keyword search.
+    if DOTTED_CONFIG_KEY.search(query) or ERROR_WORDS.search(query):
         return RetrievalPlan(
             intent="exact",
             retrieval_mode="bm25",
-            reason="exact version, config key, or error term",
+            reason="config key or error term",
             candidate_depth=KEYWORD_FETCH_LIMIT,
+        )
+
+    # Single-version component query — hybrid retrieval plus soft version boost.
+    if versions:
+        return RetrievalPlan(
+            intent="versioned",
+            retrieval_mode="hybrid",
+            reason="single-version component query",
+            candidate_depth=KEYWORD_FETCH_LIMIT,
+            boost_version_match=True,
         )
 
     # How / why / explain — meaning + keywords together.
@@ -187,32 +200,59 @@ def rerank_by_release_date(hits: list[dict], top_k: int) -> list[dict]:
     return (dated + undated)[:top_k]
 
 
+def _version_pattern(version: str) -> re.Pattern[str]:
+    """Match a version as a whole token without substring bleed (e.g. 1.1 != 1.10)."""
+    lowered = version.lower()
+    if "." in lowered:
+        normalized = lowered.lstrip("v")
+        return re.compile(r"(?<![0-9.])" + re.escape(normalized) + r"(?![0-9])")
+    return re.compile(r"(?<![0-9a-z.])" + re.escape(lowered) + r"(?![0-9])")
+
+
 def entity_matches_version(entity: dict, versions: list[str]) -> bool:
-    entity_version = str(entity.get("version", "")).lower()
-    content = str(entity.get("content_text", "")).lower()
-    file_path = str(entity.get("file_path", "")).lower()
+    """True when any queried version appears as a whole token in entity metadata or text."""
+    fields = (
+        str(entity.get("version", "")).lower(),
+        str(entity.get("section_path", "")).lower(),
+        str(entity.get("content_text", "")).lower(),
+        str(entity.get("file_path", "")).lower(),
+    )
     for version in versions:
-        normalized = version.lower().lstrip("v")
-        if (
-            normalized in entity_version
-            or normalized in content
-            or normalized in file_path
-            or version.lower() in content
-        ):
+        pattern = _version_pattern(version)
+        if any(pattern.search(field) for field in fields):
             return True
     return False
 
 
-def rerank_for_version_match(hits: list[dict], query: str, top_k: int) -> list[dict]:
-    """Keep chunks that mention the version in the query. Runs after search."""
+def _split_version_matches(hits: list[dict], query: str) -> tuple[list[dict], list[dict]]:
+    """Split hits into (version-matching, non-matching) preserving order."""
     versions = VERSION_NUMBER.findall(query)
     if not versions:
-        return hits[:top_k]
+        return [], hits
+    matched: list[dict] = []
+    other: list[dict] = []
+    for hit in hits:
+        if entity_matches_version(hit.get("entity", {}), versions):
+            matched.append(hit)
+        else:
+            other.append(hit)
+    return matched, other
 
-    matched = [hit for hit in hits if entity_matches_version(hit.get("entity", {}), versions)]
+
+def rerank_for_version_match(hits: list[dict], query: str, top_k: int) -> list[dict]:
+    """Keep chunks that mention the version in the query. Runs after search."""
+    matched, _ = _split_version_matches(hits, query)
     if matched:
         return matched[:top_k]
     return hits[:top_k]
+
+
+def boost_for_version_match(hits: list[dict], query: str, top_k: int) -> list[dict]:
+    """Move version-matching hits first without dropping non-matching hits."""
+    matched, other = _split_version_matches(hits, query)
+    if not matched:
+        return hits[:top_k]
+    return (matched + other)[:top_k]
 
 
 def rerank_hits_after_search(
@@ -228,6 +268,8 @@ def rerank_hits_after_search(
         return rerank_by_release_date(hits, top_k)
     if plan.prefer_version_match:
         return rerank_for_version_match(hits, query, top_k)
+    if plan.boost_version_match:
+        return boost_for_version_match(hits, query, top_k)
     return hits[:top_k]
 
 
