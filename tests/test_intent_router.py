@@ -102,6 +102,21 @@ def test_latest_or_current_query_filters_release_notes_and_sorts_by_date(query):
         "set spec.runPolicy.cleanPodPolicy",
         "pipeline step failed with OOM",
         "notebook spawn hits a timeout",
+        # Kubernetes status reasons are exact tokens; the bare "oom" /
+        # "crashloop" alternatives must not be the only way they match.
+        "ml-pipeline pod OOMKilled",
+        "notebook server CrashLoopBackOff",
+        "ImagePullBackOff on the predictor pod",
+        "ErrImagePull for the trainer job",
+        "CreateContainerConfigError in the notebook namespace",
+        "ErrImageNeverPull on an air-gapped cluster",
+        "CreateContainerError for the sidecar",
+        "InvalidImageName in the TrainJob spec",
+        "RunContainerError starting the worker",
+        "ContainerCannotRun for the init container",
+        "ContainerStatusUnknown after node loss",
+        "DeadlineExceeded waiting for the pipeline run",
+        "init container in Init:CrashLoopBackOff",
     ],
 )
 def test_exact_version_config_key_or_error_uses_bm25(query):
@@ -110,6 +125,11 @@ def test_exact_version_config_key_or_error_uses_bm25(query):
     assert plan.intent == "exact"
     assert plan.retrieval_mode == "bm25"
     assert plan.candidate_depth == KEYWORD_FETCH_LIMIT
+
+
+@pytest.mark.parametrize("query", ["NotOOMKilled", "CrashLoopBackOffish"])
+def test_error_words_do_not_match_inside_longer_tokens(query):
+    assert intent_router.ERROR_WORDS.search(query) is None
 
 
 @pytest.mark.parametrize("query", ["how does Katib tune hyperparameters", "explain the KServe architecture"])
