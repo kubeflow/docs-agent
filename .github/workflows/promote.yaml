@@ -1,0 +1,72 @@
+# Opens the production promotion PR every two weeks, or on demand from the Actions tab.
+# It only runs deploy/promote.sh: nothing reaches production until an approver merges the PR.
+#
+# Needs the repository setting "Allow GitHub Actions to create and approve pull requests".
+# GitHub does not start other workflows for a PR opened with this token, so close and
+# reopen the PR to run the checks.
+name: Promote
+
+on:
+  schedule:
+    # Cron has no "every two weeks": run each Monday and skip every other one below.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit on main to promote (default is the tip of main)
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: promote
+
+jobs:
+  promote:
+    if: github.repository == 'kubeflow/docs-agent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: Check out main with its history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Decide whether to promote
+        id: check
+        run: |
+          skip() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
+
+          # Whole weeks since 1970, so the two-week rhythm does not break at New Year.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ $(( $(date -u +%s) / 604800 % 2 )) -ne 0 ]; then
+            skip "Skipped: promotions run every other week."
+          fi
+
+          open=$(gh pr list --state open --limit 200 --json number,title \
+            --jq '[.[] | select(.title | startswith("chore(release): promote"))][0].number // empty')
+          [ -z "$open" ] || skip "Skipped: promotion PR #$open is still open."
+
+          # A merged promotion is itself a new commit on main; it alone is not worth a release.
+          prod=$(sed -n 's/.*targetRevision: \([0-9a-f]\{40\}\) *# prod-revision.*/\1/p' deploy/argocd/apps/docs-agent.yaml | head -1)
+          if [ -z "$COMMIT" ] && git diff --quiet "$prod" HEAD -- . ':!deploy/argocd/apps'; then
+            skip "Skipped: nothing new on main since ${prod:0:7}."
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open the promotion PR
+        if: steps.check.outputs.run == 'true'
+        env:
+          # The branch goes to this repository, not to a fork.
+          FORK: origin
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          deploy/promote.sh ${COMMIT:+"$COMMIT"} --open
