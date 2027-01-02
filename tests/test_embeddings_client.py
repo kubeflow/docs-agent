@@ -84,7 +84,7 @@ def test_embed_texts_clamps_non_positive_batch_size(monkeypatch):
     calls = []
 
     def fake_post(url, *, json, headers, timeout):
-        calls.append(json["inputs"])
+        calls.append((url, json["inputs"]))
         return _mock_response([[0.1] for _ in json["inputs"]])
 
     monkeypatch.setattr(embeddings_client.requests, "post", fake_post)
@@ -92,7 +92,10 @@ def test_embed_texts_clamps_non_positive_batch_size(monkeypatch):
     vectors = embeddings_client.embed_texts(["a", "b"], batch_size=0)
 
     assert len(vectors) == 2
-    assert calls == [["a"], ["b"]]
+    assert calls == [
+        ("http://tei:8080/embed", ["a"]),
+        ("http://tei:8080/embed", ["b"]),
+    ]
 
 
 def test_embed_texts_propagates_http_errors(monkeypatch):
@@ -105,6 +108,25 @@ def test_embed_texts_propagates_http_errors(monkeypatch):
     )
 
     with pytest.raises(requests.HTTPError, match="503"):
+        embeddings_client.embed_texts(["kubeflow"])
+
+
+@pytest.mark.parametrize(
+    "network_err",
+    [
+        requests.Timeout("request timed out"),
+        requests.ConnectionError("connection refused"),
+    ],
+)
+def test_embed_texts_propagates_network_errors(monkeypatch, network_err):
+    monkeypatch.setenv("EMBEDDINGS_URL", "http://tei:8080/embed")
+    monkeypatch.setattr(
+        embeddings_client.requests,
+        "post",
+        MagicMock(side_effect=network_err),
+    )
+
+    with pytest.raises(type(network_err)):
         embeddings_client.embed_texts(["kubeflow"])
 
 
