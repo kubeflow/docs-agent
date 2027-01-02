@@ -106,7 +106,16 @@ def run_mcp_search(row: dict[str, Any], namespace: str, deployment: str, top_k: 
     # Gate 1 evaluates the focused query the agent should send to the tool, not
     # necessarily the conversational wording the user sent to the agent.
     retrieval_query = row.get("retrieval_query", row["query"])
-    snippet = f"import server; print(server.{tool}({retrieval_query!r}, top_k={top_k}))"
+    snippet = (
+        f"import json, server; "
+        f"result = server.{tool}({retrieval_query!r}, top_k={top_k}); "
+        "print(json.dumps({"
+        "'markdown_summary': '\\n'.join("
+        "block.text for block in result.content if hasattr(block, 'text')"
+        "), "
+        "**(result.structured_content or {})"
+        "}))"
+    )
     command = [
         "kubectl",
         "exec",
@@ -122,23 +131,48 @@ def run_mcp_search(row: dict[str, Any], namespace: str, deployment: str, top_k: 
     return completed.stdout
 
 
-def score_retrieval(row: dict[str, Any], output: str) -> RetrievalResult:
-    # MCP tools now return a JSON envelope so the widget can render its
-    # structured citations. The Source lines remain inside markdown_summary
-    # and are still the authoritative retrieval gate.
+def parse_search_output(output: str) -> Any:
+    """Return the JSON object the search snippet prints, or None for plain-text output.
+
+    The snippet prints its JSON as the last line, but the MCP server can print to
+    stdout before it (the reranker logs "Reranker: scored and reordered ..."), so
+    fall back to the last non-empty line when the whole output is not JSON.
+    """
     try:
-        payload = json.loads(output)
+        return json.loads(output)
     except (json.JSONDecodeError, TypeError):
-        summary = output
-    else:
-        summary = payload.get("markdown_summary", "") if isinstance(payload, dict) else output
+        pass
+    lines = [line for line in (output or "").splitlines() if line.strip()]
+    if lines:
+        try:
+            return json.loads(lines[-1])
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+def score_retrieval(row: dict[str, Any], output: str) -> RetrievalResult:
+    payload = parse_search_output(output)
+    summary = payload.get("markdown_summary", "") if isinstance(payload, dict) else output
+
+    # Accept legacy Source lines and current structured MCP citations.
     sources = set(SOURCE_RE.findall(summary))
+
+    if isinstance(payload, dict):
+        sources.update(structured_citation_urls(payload))
+
     missing_sources = [url for url in row["expected_source_urls"] if url not in sources]
-    # Evidence coverage is diagnostic rather than a hard Gate 1 condition. It
-    # distinguishes "right document, incomplete/stale chunks" from a response
-    # generation failure when the answer later misses a required fact.
+
+    # Evidence coverage is diagnostic rather than a hard Gate 1 condition.
     missing_evidence = [value for value in row["must_appear_in_answer"] if value not in summary]
-    return RetrievalResult(row, summary, sources, missing_sources, missing_evidence)
+
+    return RetrievalResult(
+        row,
+        summary,
+        sources,
+        missing_sources,
+        missing_evidence,
+    )
 
 
 def request_json(
@@ -185,6 +219,28 @@ def message_from_event(event: dict[str, Any]) -> dict[str, Any] | None:
     return result.get("message") or (result.get("status") or {}).get("message")
 
 
+def is_tool_call_part(part: dict[str, Any]) -> bool:
+    """True for a data part that carries a tool call rather than a tool result.
+
+    A call's arguments are written by the model, so citations inside them are not
+    tool provenance. Kagent marks call parts with metadata kagent_type; without
+    that marker, a part with arguments and no result is a call, as the widget treats it.
+    """
+    if (part.get("metadata") or {}).get("kagent_type") == "function_call":
+        return True
+    data = part.get("data")
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except json.JSONDecodeError:
+            return False
+    if not isinstance(data, dict):
+        return False
+    has_args = "args" in data or "arguments" in data
+    has_result = any(key in data for key in ("response", "structuredContent", "result"))
+    return has_args and not has_result
+
+
 def widget_tool_result_payloads(event: Any):
     """Yield only tool payload paths from which the widget renders citations."""
     if not isinstance(event, dict):
@@ -197,7 +253,7 @@ def widget_tool_result_payloads(event: Any):
         return
 
     for part in message.get("parts") or []:
-        if isinstance(part, dict) and part.get("kind") == "data" and "data" in part:
+        if isinstance(part, dict) and part.get("kind") == "data" and "data" in part and not is_tool_call_part(part):
             yield part["data"]
 
     metadata = message.get("metadata") or {}
@@ -234,22 +290,31 @@ def strings_in_event(event: Any):
 
 
 def source_urls_in_event(event: Any) -> set[str]:
-    """Find Source lines, including those inside JSON-encoded MCP payloads."""
+    """Find source URLs in legacy Source lines and structured MCP citations."""
     urls: set[str] = set()
+
+    # This function receives actual tool-result payloads, not answer text.
+    urls.update(structured_citation_urls(event))
+
     if isinstance(event, str):
         urls.update(SOURCE_RE.findall(event))
+
         try:
             decoded = json.loads(event)
         except (json.JSONDecodeError, TypeError):
             return urls
+
         if decoded != event:
             urls.update(source_urls_in_event(decoded))
+
     elif isinstance(event, dict):
         for value in event.values():
             urls.update(source_urls_in_event(value))
+
     elif isinstance(event, list):
         for item in event:
             urls.update(source_urls_in_event(item))
+
     return urls
 
 
