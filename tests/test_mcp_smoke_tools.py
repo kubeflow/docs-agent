@@ -67,7 +67,7 @@ def test_tools_list_accepts_all_three_tools(monkeypatch):
     headers = {"Mcp-Session-Id": "abc"}
     smoke_tools.tools_list(headers)
     assert calls[0]["json"]["method"] == "tools/list"
-    assert calls[0]["headers"] == headers
+    assert calls[0]["headers"] == {"Mcp-Session-Id": "abc"}
 
 
 def test_tools_list_reports_missing_tool(monkeypatch):
