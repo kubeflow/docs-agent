@@ -1,0 +1,34 @@
+# Blocks the KServe model hostnames on the public gateway (apply by hand; not a Helm release).
+# Backup for kserve.controller.gateway.disableIngressCreation in docs-agent-mcp/terraform/knative.tf,
+# which stops KServe from publishing models at all. Matches only the public hostnames, so
+# calls to the in-cluster addresses are unaffected.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: deny-public-model-hosts
+  namespace: istio-system
+spec:
+  selector:
+    matchLabels:
+      istio: ingressgateway
+  action: DENY
+  rules:
+    - to:
+        - operation:
+            hosts:
+              - llm-ml-infra.example.com
+              - llm-ml-infra.example.com:*
+              - llm-predictor-ml-infra.example.com
+              - llm-predictor-ml-infra.example.com:*
+              - llm-judge-ml-infra.example.com
+              - llm-judge-ml-infra.example.com:*
+              - llm-judge-predictor-ml-infra.example.com
+              - llm-judge-predictor-ml-infra.example.com:*
+              - reranker-service-ml-infra.example.com
+              - reranker-service-ml-infra.example.com:*
+              - reranker-service-predictor-ml-infra.example.com
+              - reranker-service-predictor-ml-infra.example.com:*
+              - embeddings-service-ml-infra.example.com
+              - embeddings-service-ml-infra.example.com:*
+              - embeddings-service-predictor-ml-infra.example.com
+              - embeddings-service-predictor-ml-infra.example.com:*
