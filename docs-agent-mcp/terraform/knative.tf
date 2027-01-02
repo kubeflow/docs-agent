@@ -127,8 +127,14 @@ resource "helm_release" "kserve" {
     value = var.kserve_version
   }
   set {
-    name  = "kserve.controller.ingress.disableIstioVirtualHost"
+    name  = "kserve.controller.gateway.disableIstioVirtualHost"
     value = "false"
+  }
+  # Models are called on their in-cluster addresses. Without this, KServe publishes
+  # every InferenceService on the public Istio gateway with no authentication.
+  set {
+    name  = "kserve.controller.gateway.disableIngressCreation"
+    value = "true"
   }
 
   depends_on = [kubectl_manifest.net_istio]

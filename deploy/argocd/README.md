@@ -27,6 +27,9 @@ deploy/promote.sh 9145c31    # or a specific commit
 deploy/promote.sh --open     # also push to your fork and open the PR
 ```
 
+The `Promote` workflow (`.github/workflows/promote.yaml`) does the same every second
+Monday and opens the PR if `main` has something new. Start it by hand from the Actions tab.
+
 The script checks that both images exist, moves the `# prod-revision` lines and
 writes the PR description: the commits since the current production and a table
 for the staging eval of that commit (Langfuse project flo-eval, Experiments, run
