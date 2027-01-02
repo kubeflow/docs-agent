@@ -80,9 +80,13 @@ def eval_state(pull):
     number = pull["number"]
     since = labelled_at(number, LABEL)
     sha8 = next((name[len("eval-sha:") :][:8] for name in names(pull) if name.startswith("eval-sha:")), "")
+    reporter = os.environ.get("REPORTER", "").strip().lower()
     if since and sha8:
         for item in pages(f"/issues/{number}/comments?since={since}"):
             body = item["body"] or ""
+            author = ((item.get("user") or {}).get("login") or "").lower()
+            if reporter and author != reporter:
+                continue
             if item["created_at"] >= since and body.startswith(os.environ["REPORT_MARKER"]) and f"`{sha8}`" in body:
                 return "reported"
     if since:

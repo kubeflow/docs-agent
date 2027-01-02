@@ -47,8 +47,11 @@ class GitHub:
         self.add(number, f"eval-sha:{head}", "eval-run:1", "eval")
         q.delete_label(q.NEXT + head)
 
-    def say(self, number, body):
-        self.comments[number].append({"body": body, "created_at": self.stamp()})
+    def say(self, number, body, user="flo-eval-bot"):
+        comment = {"body": body, "created_at": self.stamp()}
+        if user is not None:
+            comment["user"] = {"login": user}
+        self.comments[number].append(comment)
 
     def said(self, number):
         return [c["body"] for c in self.comments[number]]
@@ -194,6 +197,44 @@ def test_request_label_fits_githubs_limit():
     assert len(q.NEXT + sha("a")) <= 50
 
 
+def test_report_from_unexpected_author_is_ignored_when_reporter_is_set(github, monkeypatch):
+    monkeypatch.setenv("REPORTER", "flo-eval-bot")
+    github.start(1, sha("a"))
+    q.request_eval(2, "tarek")
+    github.say(1, f"{MARKER}\n### Flo eval: #1 at `{sha('a')[:8]}` vs main", user="someone-else")
+    assert q.next_eval() is None
+    assert "eval" in github.pulls[1]["labels"]
+    q.request_eval(1, "tarek")
+    assert "already running" in github.said(1)[-1]
+
+
+def test_report_missing_user_is_ignored_when_reporter_is_set(github, monkeypatch):
+    monkeypatch.setenv("REPORTER", "flo-eval-bot")
+    github.start(1, sha("a"))
+    q.request_eval(2, "tarek")
+    github.say(1, f"{MARKER}\n### Flo eval: #1 at `{sha('a')[:8]}` vs main", user=None)
+    assert q.next_eval() is None
+    assert "eval" in github.pulls[1]["labels"]
+
+
+def test_report_author_match_is_case_insensitive(github, monkeypatch):
+    monkeypatch.setenv("REPORTER", "flo-eval-bot")
+    github.start(1, sha("a"))
+    q.request_eval(2, "tarek")
+    github.say(1, f"{MARKER}\n### Flo eval: #1 at `{sha('a')[:8]}` vs main", user="FLO-EVAL-BOT")
+    assert q.next_eval() == (2, sha("b"), "tarek")
+    assert github.pulls[1]["labels"] == []
+
+
+def test_report_from_any_author_releases_when_reporter_is_unset(github, monkeypatch):
+    monkeypatch.delenv("REPORTER", raising=False)
+    github.start(1, sha("a"))
+    q.request_eval(2, "tarek")
+    github.say(1, f"{MARKER}\n### Flo eval: #1 at `{sha('a')[:8]}` vs main", user="someone-else")
+    assert q.next_eval() == (2, sha("b"), "tarek")
+    assert github.pulls[1]["labels"] == []
+
+
 def test_start_runs_after_a_request_a_release_and_on_the_schedule():
     workflow = yaml.safe_load(WORKFLOW.read_text())
     jobs = workflow["jobs"]
@@ -202,3 +243,6 @@ def test_start_runs_after_a_request_a_release_and_on_the_schedule():
     assert "concurrency" not in jobs["request"]  # GitHub would cancel waiting requests
     assert workflow[True]["schedule"]  # yaml reads the key `on` as True
     assert workflow["env"]["REPORT_MARKER"] == MARKER
+    assert workflow["env"]["REPORTER"] == "${{ vars.PR_EVAL_REPORTER }}"
+    assert jobs["release"]["outputs"]["released"] == "${{ steps.release.outputs.released }}"
+    assert "needs.release.outputs.released == 'true'" in jobs["start"]["if"]
